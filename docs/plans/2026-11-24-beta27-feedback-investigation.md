@@ -581,3 +581,55 @@ item 46047 当时覆盖焦点修复、推送、云构建和 Windows EXE 交付�
 - β27 仍处日用反馈阶段；三组分别为体验诉求、现场体感与正面验收，只补现场，不派工、不请求实现、不构建。
 - 敏感字段核对：命中仍为历史 3 条（seq 18 / 19 / 470），本批 40 条**未新增命中**；本轮**无附件上传**（两张截图分别为课堂讨论与个人提醒清单，均不转发）。
 - 本批 40 条记 reviewed；seq 612 / 567 / 596 三条记 reported；未写 Agent Note（只读 grant）。
+
+## 2026-11-29 11:58 日用新增 22 条：回顾产物首次出现，追溯回复正面验收
+
+> 来源：本机巡检 2026-11-29 11:58 +0800，Profile `2026-11-24`，完整 history `through=686`（上一轮 612；上一节止于 612）。本批 22 条新增（seq 613–686 中的非连续 seq）。**均为现场事实与体感，不请求实现，不派工、不构建。**
+
+### 一、正面验收：回顾产物（`summary/1`）首次成批出现在档案里
+
+- 事实（用户侧回读）：本轮 `full_history_counts.summaries` 从 **0 → 14**；上一轮 11:23 同一 Profile 的 typed feeds 已声明 `summary/1` 这个 kind，但当时是 0 条，本轮起连续产出。分布：seq 620、623、626、629、632、637、642、650、653、656、661、664、668、677。
+- 逐条回读（两端样本，用 `GET /timeline/events/{id}`）：
+  - seq 620（时间块「清醒」）：`artifact_kind: "review"`，产出「报告部署完成与短暂休息」，结构为「进展 / 反馈」并带「建议」；`output.model.prompt_template = "exomind-summary/v4"`，`model = agnes-3.0-flash`，`role_config_digest` 与 `request_input_digest` 均有值，`usage` 记录 input/output tokens 与 `provider_request_id`。
+  - seq 677（时间块「整Au，导出特效用来做卷积」）：产出「时间块执行滞后与多源记录回顾」，含「时间块状态 / 近期记录 / 建议」三节。
+- 证据链字段（用户侧核对）：`snapshot.sources`（可回源 event_id + digest）、`snapshot.feedback_ids`、`snapshot.origin_heads`（各设备 cursor + hash）、`selection.block_ids` 与 `selection.from_ms/to_ms`，以及 `owner_control_event_id` / `owner_generation` / `supersedes_artifact_id`。
+- 源码对照：
+  - `SummaryArtifactKind` 的取值是 `Review`／`CompressedBlock`／`CompressedMessage`／`ExternalSummary`（`crates/exomind-core/src/summaries/model.rs:37`–`:42`）；已回读的 seq 620 是 `Review`，14 条是否同一 kind 未逐条确认。
+  - 提示模板常量：纯文本 `exomind-summary/v4`、带图片 `exomind-summary/v5-images`（`crates/exomind-beta-host/src/summary_material.rs:16`–`:17`）；seq 620 是 v4，说明该条没有读图片原件。
+  - 事实种类 `summary/1` 在时间线里渲染为「外心档案内 AI 总结」来源标签（`src/beta/BetaApp.tsx:843`）与 agent-feedback 行（`src/beta/BetaSummaryHistoryRow.tsx:33`）；卡片提供「查看引用来源 · N 条」（`:38`）、「生成依据与覆盖」（`src/beta/BetaReviewView.tsx:124`）、「查看回顾任务」「核对此版本资格」（`BetaSummaryHistoryRow.tsx:47`）。
+- 现场截图：脱敏副本 `exomind-beta27-seq679-review-card-redacted.png`（15,230 B，SHA-256 `b126b452…`）。原图 40,099 B，含三行私人内容（第三方模型用量、家宽流量），已按矩形涂黑另存；**原图未修改，仍在本机**。卡片正文「计划休息 15 分钟，实际持续约 20 分钟后结束」与 11:23 那批的 soft 块统计一致——回顾在如实报告计划 vs 实际。本节只登记附件名与字节数，不复制图像内容。
+- 未确认（不据此下结论）：14 条的产出触发条件（是否每个结束的块都产出、与 `supersedes_artifact_id` 的替换策略是否有关）、是否只在本机生成、`usage.output_tokens = 0` 是否代表输出走了别的计量口径。
+- 归属：`exomind-product`；类别：**正面验收**（回顾产物可生成、可回源、带覆盖范围）。
+
+### 二、正面验收 + 增量诉求：追溯之前的时间块做回复（seq 667 / 679）
+
+- seq 667 · event `a10f1f01-01ef-4054-865d-3f360d9798a7` · 2026-11-29 11:46:20 +0800 · 设备 `b4ceb658…`
+  - 用户原话（转述）：「✅还能追溯之前的时间块做回复，并且速度很快，挺爽」。
+  - 归属：`exomind-product`；类别：**正面验收**。追溯 + 基于被追溯记录做回复这条链路，用户明确说**快**且**爽**。
+- seq 679 · 引用了上面这条（`exomind-beta://event/<profile>/a10f1f01-…`，回读确认引用目标解析到 seq 667，profile UUID 与当前授权一致），补充：「应该很快能追溯到现在这个时间块」并附回顾卡片截图。
+  - 归属：`exomind-product`；类别：**体验诉求（增量）**。用户希望对**正在进行的当前时间块**也能追溯，而不只是已结束的历史块。
+  - 未确认：用户没说明「追溯到现在这个时间块」的具体形态（当前块实时快照／当前块的回顾卡片／在当前块里引用历史块内容），也没说这是期望还是已在等待的功能。
+- 深链链路本身在上一节（seq 596）已做过源码对照（`src/beta/message-references.ts:142`–`:158`），本条是同一链路的第二次现场使用。
+
+### 三、观察：回顾产物自己指出了一处时间线事实（seq 677）
+
+- seq 677 的回顾正文写道：「该时间块（**整Au，导出特效用来做卷积**）**实际结束时间远早于反馈提交时间**」。
+- 用户侧独立核对属实：seq 562 的 `end_action` 在 11-28 22:26:16，seq 567 的 `submit_feedback` 在 **11-29 08:02:19**，相隔约 **9.6 小时**；该块是 count_down 15m（21:52:42 起 → 22:26:16 结束，实际 33.6 分钟）。
+- 归属：`exomind-product`；类别：**观察**（回顾产物与档案事实一致，属正面证据）。它同时印证两件事：回顾读的是真实时间线；上一节 seq 567 那句「时间块早该结束了」是在块结束近 10 小时后才补写的反馈。
+- 未确认：反馈延迟 9.6 小时是用户有意次日补写，还是提交入口在别处不可达，无法从档案判断。
+
+### 四、其余 19 条：非诉求条目，只登记
+
+- seq 613 / 614 —— scheduler 到期与 `end_action`（上一个块收尾），使用状态动作。
+- seq 615 —— 时间块 `submit_feedback`：讲的是 Agent 免费额度，非外心产品。
+- seq 618 —— 「后续休息的时候，考虑上L站；以及现在这个外心的定期总结应该要接入上去了」：前半句个人安排；后半句是把定期总结接进外心的**期望**（当时档案里没有已接入的直接证据，不写成已完成）。
+- seq 649 —— 时间块 start「处理Agent」，note 写「**外心总结接入上了，非常好**；后续考虑弄火绒，继续SPC项目…」：与本轮 14 条回顾产物出现的时间吻合，是用户对同一件事的正面确认。
+- seq 686 —— 他人文章截图（作曲／音乐理论讨论）+「有趣」，第三方内容，不转发。
+- 其余未逐条列出的 seq 为个人记录与使用状态动作（start／end／submit_feedback 等）。
+
+### 五、状态与边界
+
+- β27 仍处日用反馈阶段；以上均为现场事实、体感与正面样本，**只补充现场，不派工、不请求实现**。
+- 附件 1 张（回顾卡片 UI 脱敏副本，已核对字节与 SHA-256；原图留本机，未修改）。
+- 敏感字段核对：命中仍为历史 3 条（seq 18 / 19 / 470），本批 22 条**未新增命中**。
+- 本批 22 条记 reviewed；seq 667、679 与 14 条回顾产物所反映的回顾能力记 reported；未写 Agent Note（只读 grant）。
