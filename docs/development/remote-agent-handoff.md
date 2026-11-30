@@ -9,6 +9,7 @@
 - **可以交出去的**：源码阅读与修改、文档、测试补强、方案与 demo。β28 的整体工作适合；β27 的「已定性修复」适合。
 - **必须留在本机的**：设备验收、候选出包、用户反馈分诊、任何需要真机或体感判断的结论。
 - **绝不进入包的**：凭据与 token、用户档案、原件字节、真实截图、私聊内容、`.env`、密钥文件、本机绝对路径清单。
+- **默认不随包的**：现场反馈台账（含真实设备 ID 与用户私人记录）、`references/maintenance/` 等含本机路径的维护材料。需要具体现场证据时，按单条脱敏摘录补发。
 - **单一写入方**：一轮之内同一条分支只有一个写入方。远端写、我们只读；我们写、远端只读。
 
 ## 2. 目录与角色
@@ -46,6 +47,7 @@ docs/                   # 本轮需要的文档，不是整库
   docs/product/vision.md
   docs/architecture/principles.md
   docs/plans/2026-11-30-requirements-decisions.md
+  docs/plans/2026-11-30-user-annotations.md
   docs/plans/2026-11-25-beta-iteration-after-user-review.md
   docs/development/repo-agent-workflow.md
   docs/development/beta-iteration-guards.md
@@ -88,7 +90,28 @@ ui-references/          # 文字化的界面参考；不放原始截图
 - `qiushi-skill` 上游为 `HughYau/qiushi-skill`（MIT）；打包时保留其 `LICENSE` 与 `README.md`。
 - `arc137-dev-standard` 的 `references/maintenance/` 含本机路径与判例出处，**远端包默认排除该子目录**，只发运行时加载需要的 `SKILL.md` 与 `references/` 其余部分；如需出处再单独授权。
 - 其余技能如需完整 `references/`，按同一规则复制。
-- 每次打包都要在 `package.sha256` 之外，另写一份 `SKILLS-MANIFEST.json`（名称、提交、文件数、入口哈希），供远端核对版本。
+- 每次打包都要在 `package.sha256` 之外，另写一份 `SKILLS-MANIFEST.json`（名称、提交、文件数、入口哈希），供远端核对版本。生成脚本：`G:\exomind-handoff\tools\gen_manifest.py`。
+
+## 4.1 打包前的脱敏检查
+
+`G:\exomind-handoff\tools\` 下有三个脚本，按顺序跑：
+
+| 脚本 | 作用 |
+|---|---|
+| `redact_ids.py <src> <dst>` | 把 `设备 abc12345…`／`profile …`／`原件 …` 形式的稳定 ID 前缀替换为 `DEVICE-1`／`PROFILE-1`／`ORIGINAL-1`，保留不同设备的区分 |
+| `scrub_paths.py <src> <dst>` | 把 Windows 绝对路径替换为 `LOCAL-PATH/<文件名>` |
+| `gen_manifest.py <pkg-root>` | 生成 `SKILLS-MANIFEST.json` |
+
+打包后必须复查三项，任一非零就不发：
+
+```powershell
+# 1) 绝对路径
+grep -rIl 'H:/A137442|C:/Users' <pkg> | Measure-Object -Line
+# 2) 真实设备/档案前缀
+grep -rIl '<device-prefix>|<profile-prefix>' <pkg> | Measure-Object -Line
+# 3) 令牌与明文口令
+grep -rIn 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|Bearer [A-Za-z0-9._-]{24,}' <pkg>
+```
 
 ## 5. 打包与回收命令
 
