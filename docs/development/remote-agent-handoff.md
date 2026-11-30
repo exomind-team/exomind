@@ -11,6 +11,7 @@
 - **绝不进入包的**：凭据与 token、用户档案、原件字节、真实截图、私聊内容、`.env`、密钥文件、本机绝对路径清单。
 - **默认不随包的**：现场反馈台账（含真实设备 ID 与用户私人记录）、`references/maintenance/` 等含本机路径的维护材料。需要具体现场证据时，按单条脱敏摘录补发。
 - **单一写入方**：一轮之内同一条分支只有一个写入方。远端写、我们只读；我们写、远端只读。
+- **临时合作，不带仓库**：这是任务级、一次性的协作。包里只放完成本轮任务所需的裁决与参考，**不发送仓库文档、提交历史或完整源码**。对端需要额外上下文时在回传里说明用途，由我们判断是否补发脱敏摘录。
 
 ## 2. 目录与角色
 
@@ -41,17 +42,8 @@ handoff/                      # 建议放在仓库之外，例如 G:/exomind-han
 00-START-HERE.md        # 本轮目标、非目标、允许改动路径、验收命令
 ENVIRONMENT.md          # 能力声明（能否构建/测试/运行/设备）
 job.json                # 机器可读的工作单副本
-docs/                   # 本轮需要的文档，不是整库
-  AGENTS.md
-  docs/AI-CONTEXT.md
-  docs/product/vision.md
-  docs/architecture/principles.md
-  docs/plans/2026-11-30-requirements-decisions.md
-  docs/plans/2026-11-30-user-annotations.md
-  docs/plans/2026-11-25-beta-iteration-after-user-review.md
-  docs/development/repo-agent-workflow.md
-  docs/development/beta-iteration-guards.md
-specs/                  # 任务合同（agent-spec 格式）
+docs/plans/2026-11-30-requirements-decisions.md   # 用户裁决
+docs/plans/2026-11-30-user-annotations.md         # 40 条批注原文
 skills/                 # 技能包，见第 4 节
 ui-references/          # 文字化的界面参考；不放原始截图
 ```
@@ -183,10 +175,13 @@ CLEANUP-RECEIPT.json     # 删除与遗留清单
 
 ## 10. 对接线程与联络规则（2026-11-30）
 
-远程派单的额度、窗口与回传核验由 T3 线程 [GPT交接包](t3-thread://v2/39db5963-d5de-4afe-8832-523d6ce52c9f/75d25416-3517-4a42-ac15-07e733bcfe0f) 对接。当前约定：
+远程派单的额度、窗口与回传核验由 T3 线程 [GPT交接包](t3-thread://v2/39db5963-d5de-4afe-8832-523d6ce52c9f/75d25416-3517-4a42-ac15-07e733bcfe0f) 对接。这是**临时合作**，不是长期仓库协作；**仓库文档不发送到远程**。
 
-- **包冻结**：`JOB-20261130-01` 保持 `status=packed`，sha `5b622cc7…`，不重打、不上传。
+当前约定：
+
+- **包冻结**：`JOB-20261130-01` 保持 `status=packed`，不重打、不上传。
 - **派单三条件**：对端两个专用会话出首轮结果、额度余量可接、明确回复「可派」。
+- **变更通知（主线）**：外心任务在对端的状态变更、需要裁决、产物就绪、额度/窗口变化，由对端主动发消息；我们收到即回，不等周期。
 - **主动联络**：只在包内容变更（附新 sha）或对端要补材料时发消息；日常不刷屏。
 - **拆包**：额度紧张时可拆 T1／T2／T3 三小包逐个派，默认整包。
 - **单一写入方**：对端执行期间，本仓库同一分支只读；回传先入 `inbox/` 再验收。
