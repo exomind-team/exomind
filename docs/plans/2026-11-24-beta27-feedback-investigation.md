@@ -680,3 +680,67 @@ item 46047 当时覆盖焦点修复、推送、云构建和 Windows EXE 交付�
 - seq 687（scheduler）、688（`end_action`）、689（`submit_feedback`「马哥上课要准备上到一点，因而可以继续做工作」）、692（回顾产物，对应块「处理Agent」，与 seq 649 的正面评价一致）——均为使用状态与回顾产物，无用户诉求。回顾产物计数 14 → 15。
 - 边界：以上是巡检侧独立核对的事实，**不派工、不请求实现**；三处是否算缺陷、修 prompt 还是修取数，由产品判断。复查时可直接用上面的复算方法，对任意 `summary/1` 复跑。
 - 本批 4 条记 reviewed；seq 692 与本轮核对结论记 reported；无附件；敏感命中仍为历史 3 条，未新增。
+
+## 2026-11-30 11:10 巡检：输入框卡顿/吞附件、分享接收延迟、回顾体验、交互诉求
+
+> 来源：开发线程收到的巡检报告，2026-11-30 11:10 +0800，Profile `2026-11-24`，完整 typed history `through=820`（captures 448、timeblock nodes 200、summaries 17、agent_summaries 11），相对上次（through=707）新增 99 条。15 条与外心相关，按根因分 5 簇；其余 84 条为个人、外部工具与使用状态，只登记不留正文。**只记录现场与源码对照，不派工、不请求实现、不构建。**
+
+### 一、输入框卡顿、遮挡与吞附件
+
+| seq | event_id | 分类 | 现场 |
+|---:|---|---|---|
+| 820 | `bc28a206-b9b9-4758-8bf9-600b2515f98d` | exomind-integration | 输入文本「没法反馈」并卡输入法；用户称「非常烦人」，要求**下一批迭代重点处理** |
+| 739（后半） | `4bb25f38-de8a-436b-9e64-91fd3faa08e6` | exomind-product | 高度不足时底部发送键「陷下去」；期望按钮无遮挡、输入后 UI 一步响应 |
+| 741 | `6aae6082-7c12-4d41-a115-19a2814ef47c` | exomind-product | 输入框有时吞附件：点「加入草稿」后立刻点发送，图片失败但文字发出；另求每次系统分享默认自动加入草稿 |
+| 740 | `2078eb78-cc8f-4bff-8f86-753aeae60565` | 证据索引 | 上述问题的配图，未上传 |
+
+- 优先级：seq 820 是本轮用户明示优先级最高的一条；是否纳入 β27 及范围按既有授权判断，本记录不代为推进。
+- 源码对照（只说明现状，不下结论）：
+  - **输入迟滞的可能来源**：composer 每次输入都调用 `resizeNowInputTextarea` 按 `scrollHeight` 重排，高度夹在 44–96 px 并切换 `overflowY`（`src/ui/app/components/NowInputRowView.tsx:29`–`37`）；同时 `src/beta/editable-viewport.ts` 有 `IME_SETTLEMENT_MS = 3000` 的输入法结算循环，在 3 秒内反复测量并对齐光标（`:1`、`:91`、`:107`）。两者都在输入路径上，与「卡输入法」方向一致，但**未证实**是唯一原因。
+  - **发送键「陷下去」**：发送键在 flex 行里用 `self-end` 固定在底部（`NowInputRowView.tsx:113`），文本框右侧为内嵌状态预留了 `pr-16`／`pr-20`（`:67`）。高度受限时的视觉下沉与按行尾对齐的写法一致；具体是布局还是尺寸问题需要一次现场复现。
+  - **吞附件**：发送本身是有保护的——`drafts.submit` 在任何附件缺 `original` 或处于 `preparing` 时抛 `original_preparing`，不会静默只发文字（`src/beta/drafts.ts:732`）。而「加入草稿」是逐件 `await` 添加并逐件确认的（`BetaShareHandoffInbox.tsx` 的 `addToDraft`），本地草稿快照在循环完成前并不包含这些附件。因此「点加入草稿后立刻点发送」存在一个时序窗口：提交读取到的 `draft.files` 还是空的时候，附件尚未进入草稿。**这是时序假设，未经复现验证。**
+  - **自动加入草稿**：当前没有自动导入。队列只做通知与刷新（`src/beta/share-handoff-queue.ts:51`–`:54` 的 `newlyPending`），前端收到后只切到「当下」（`src/beta/BetaApp.tsx:145` 的 `openIncomingShare`），仍需用户点「添加到草稿」。
+
+### 二、系统截图分享接收延迟
+
+| seq | event_id | 现场 |
+|---:|---|---|
+| 739（前半） | `4bb25f38-…` | 外心在前台时截图分享会延迟收到；只有切后台再切回来才有输入机会，用户自判为「明确的 bug」 |
+| 738 | `2186fea3-3f9d-4fab-88a4-89a87ae2b2f6` | 截图发出后约 30 秒到 1 分钟才出现「图片草稿」，期间无进度提示 |
+| 737 | `99ef8e2f-dac5-435f-aa32-20115fd753cd` | 推测是系统分享传输慢；诉求是能区分「已收到数据」与「系统分享尚未到达」；另提手机记录事件时只留上栏、底栏是累赘 |
+
+- 源码对照：分享队列的刷新由三处驱动——`client.onAvailable` 推送回调（`src/beta/share-handoff-queue.ts:73`）、`visibilitychange`（`:70`、`:85`）、`window.focus`（`:71`、`:86`）。**当应用已在前台、而推送事件没有到达时，剩下的触发点只有切前台或重新聚焦**，这与「切后台再切回来才收到」的现场完全吻合，是当前最贴合的机制。
+- 「无进度提示」也有对应事实：分享面板只在 `handoffs.length>0 || loading || error` 时才渲染（`src/beta/BetaApp.tsx:1154`），所以「一条都还没到」时界面上什么都没有——它不是隐藏了某种状态，而是**根本没有任何占位**。接收中状态（`receiving`）只在已列出条目上才有意义（`ShareHandoffPlugin.kt:62` 的 `receiving` 查询）。
+- 归属：`exomind-product`；类别：**缺陷现场 + 状态可辨识性诉求**。用户对 739 前半的判断（明确 bug）与源码机制一致，但「30 秒–1 分钟」的量级无法从源码推断，需实机计时。
+
+### 三、回顾 / 总结产物体验（承接 11-29 那批 14 条 review 产物）
+
+- seq 801 · `123ea865-45f3-4301-8107-4ece7916cf9b` · 三点：
+  1. **引用来源只给 ID**：确认属实——卡片渲染的是 `来源 {index+1} · {id.slice(0,8)}`（`src/beta/BetaSummaryHistoryRow.tsx:39`），只有 8 位 ID，没有内容提示。
+  2. **输出用量为 0、缺缓存命中率**：`SummaryUsage` 只有 `input_tokens`／`output_tokens`／`provider_request_id` 三个字段（`crates/exomind-core/src/summaries/model.rs:225`–`:229`），**结构上就没有缓存命中率**；`provider` 未回传 output tokens 时该值为空（`summary_material.rs` 透传 `reply.output_tokens`），与 11-29 观察到的 0 一致。
+  3. **图片识别**：能力**已存在**但受限——支持 png/jpeg/webp（`crates/exomind-beta-host/src/summary_material.rs:58`），走 `exomind-summary/v5-images` 模板（`:17`）；选原件界面把单次总量限制在 256 KiB（`src/beta/SummaryOriginalSelection.tsx:9`–`:10`、`:117`）。因此常见手机照片（数百 KB 至数 MB）**选不进去**，这是「应能读取图片」落地时最先撞到的限制，而不是模型能力缺失。
+- seq 800 · `33bcb26d-853e-4f1d-ad94-79705826b502` · **正面验收**：「外心Agent总结正常工作中」。
+- 归属：`exomind-product`；前三点为体验诉求，seq 800 为正面验收。
+
+### 四、交互与能力诉求（新增，非缺陷）
+
+| seq | event_id | 诉求 | 源码现状 |
+|---:|---|---|---|
+| 708 | `d2577878-5f68-41cd-b345-2dc331efda22` | 开机启动，且精确到具体 exe 路径；关闭时干净清理 | 无实现：`src-tauri/src/beta_native.rs:1276`–`:1283` 的插件列表里没有 autostart／开机启动插件 |
+| 721 | `50ddd940-879c-4c1f-84db-d926147ccaf6` | 直接拍照录入；「图片」应与「文件」分开 | 无实现：没有相机相关代码；选文件走 `beta_pick_attachment_files`（`src/beta/native-attachments.ts:15`）与隐藏 `<input type="file" multiple>`（`BetaApp.tsx:1153`），无 `capture` 属性、无 accept 分类 |
+| 725 | `74df7e6f-3296-41ab-adf8-1c991e40d474` | 纯键盘操作前端 UI | 部分具备：`src/beta` 内已有 24 处 `focus-visible`／`tabIndex` 标记；但没有全局命令层（同 11-28 seq 541 的结论），键盘可达性未系统验收 |
+| 751 | `b61d37da-0a40-4de8-b8a6-4a588de08db8` | 手机版性能遥测，监控「点击发送 → 前端呈现事件日志」 | 后端有有界指标 `crates/exomind-beta-host/src/diagnostics.rs`；**前端没有** send→render 的时间戳采集 |
+| 752（前半） | `a394bd50-18a3-43aa-8d2b-2855076ed820` | 手机通知直接呈现当前具体状态（时间块信息、倒计时） | 通知只投影块名与备注：`BetaDeadlineNotificationText.content` 取 `blockName` 作标题、`blockNote` 作正文，空则回退「时间块已到点，打开外心查看状态」（`crates/exomind-android-timeblock-end-alert/.../BetaDeadlineNotificationText.kt:22`–`:24`、`:14`）；没有倒计时或剩余时间 |
+
+### 五、正面验收与其余登记
+
+- seq 812 · `339193c9-b8f0-4b0c-a375-ee0720cb0a97` · **正面验收**：「外心在阔别已久后，设备同步依旧有用——至少几天内的事件同步过来了。」
+- seq 720 · `b9bdf233-6f89-4cce-aafc-9ff625ebc646` —— 只是「顺带测试电脑重启后外心能否同步」的意图记录，没有结果，**不计入缺陷**。
+- 其余 84 条为个人记录、外部工具与使用状态动作（start／end／submit_feedback／scheduler 等），按既有纪律只登记序号、不转述正文。
+
+### 六、状态与边界
+
+- 巡检 ledger 曾随临时目录被清空，已由巡检侧按开发线程历史报告重建为 reviewed 143 / reported 51 并验证；本轮数字基于重建口径。
+- β26／β27 仍处日用反馈阶段；本轮**只反馈，不派工、不构建、不扩展 β27 范围**。seq 820 的「下一批迭代重点处理」按既有授权判断，本记录不代为推进。
+- 未上传任何截图：737／739／740／741／800／801 的原件未脱敏，原图留本机。未写 Agent Note（只读 grant）。
+- 敏感命中：以巡检侧口径为准，本轮未新增。
