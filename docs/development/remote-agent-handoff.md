@@ -113,6 +113,8 @@ grep -rIl '<device-prefix>|<profile-prefix>' <pkg> | Measure-Object -Line
 grep -rIn 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|Bearer [A-Za-z0-9._-]{24,}' <pkg>
 ```
 
+已知误报（2026-11-30 对端核验）：技能测试夹具里的 `task-boundaries` 会命中 `sk-` 形态；YAML 的 `name: ...` 会被盘符正则误判。复核时按上下文排除，不改技能内容。
+
 ## 5. 打包与回收命令
 
 脚本在 `C:\Users\56506\.claude\skills\remote-agent-relay\scripts\handoff_relay.py`。
