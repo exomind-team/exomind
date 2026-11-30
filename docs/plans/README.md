@@ -12,6 +12,7 @@
 | β28 架构提案 | [同步、档案、界面与 Agent 接入的研究底稿](2026-11-25-beta28-architecture-decisions.md) · [代码简化审阅计划](2026-11-25-beta28-maintainer-simplification.md) |
 | 跨项目软件规则 | ARC137 可配置能力规则（已批准并并入本机 arc137-dev-standard 0.4.0） |
 | 跨阶段验收方法 | [工业化迭代路线图](2026-11-19-v0.6-industrial-iteration-roadmap.md) · [根因回归门禁](../development/beta-iteration-guards.md) |
+| 需求裁决与远程交接 | [D1–D34 用户裁决与原始批注](2026-11-30-requirements-decisions.md) · [邮箱协议与技能包](../development/remote-agent-handoff.md) |
 
 ## 按历史问题回查
 
