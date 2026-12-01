@@ -175,8 +175,23 @@ CLEANUP-RECEIPT.json     # 删除与遗留清单
 
 先做一个**校准轮**：挑一个小的、可逆的 β28 子项（例如某个文档或测试补强），走完整往返，观察它是否遵守边界、是否真的运行了能运行的命令、报告质量如何。校准通过后再交整块需求与五版 demo。
 
-## 10. 对接线程与联络规则（2026-11-30）
+## 9.1 Demo 并置
 
+对端回传包含多个 `index.html` 时，不直接给用户看 ZIP；先生成单文件画廊：
+
+```powershell
+python -I "G:\exomind-handoff\tools\make-demo-gallery.py" `
+  "<RETURN/T1 目录>" "G:\exomind-handoff\concepts\gallery-<job>.html" `
+  --title "<轮次 · 主题>"
+```
+
+- 每个 demo 作为一张卡片，在 `sandbox` iframe 的 `srcdoc` 中运行，互不影响；
+- 每张卡片标题取该 demo `README.md` 的第一行；
+- 支持 1/2/3 列切换；768px 以下自动单列；
+- 生成后用 `html_render` 直接在会话里呈现，用户可滚动与切换列数；
+- iframe 高度为 520px，内部滚动；若 demo 依赖 `100dvh`，在 iframe 内是固定高度，不影响。
+
+## 10. 对接线程与联络规则（2026-11-30）
 远程派单的额度、窗口与回传核验由 T3 线程 [GPT交接包](t3-thread://v2/39db5963-d5de-4afe-8832-523d6ce52c9f/75d25416-3517-4a42-ac15-07e733bcfe0f) 对接。这是**临时合作**，不是长期仓库协作；**仓库文档不发送到远程**。
 
 当前约定：
