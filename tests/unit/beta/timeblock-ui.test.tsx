@@ -1,3 +1,4 @@
+import { editComposer, readComposer } from './composer-dom';
 import { selectField } from './select-field';
 import { act,fireEvent,render,screen,waitFor,cleanup } from '@testing-library/react';
 import { afterEach,describe,expect,it,vi } from 'vitest';
@@ -247,7 +248,7 @@ describe('shared Alpha focus presentation with real Beta commands',()=>{
     const gate=deferred<void>();const values=new Map<string,string>();const journal={read:async(key:string)=>values.get(key)??null,write:vi.fn(async(key:string,raw:string)=>{await gate.promise;values.set(key,raw);})};
     const ui=render(<BetaApp client={client} intentJournal={journal}/>);
     try{
-      const input=await screen.findByRole('textbox',{name:'记录当下'});fireEvent.change(input,{target:{value:'accepted local draft'}});
+      const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'accepted local draft');
       await waitFor(()=>expect(journal.write).toHaveBeenCalled());ui.unmount();await Promise.resolve();expect(releases).toBe(0);
       gate.resolve();await waitFor(()=>expect(releases).toBe(1));
       const raw=[...values.values()].map(value=>JSON.parse(value)).find(value=>value.drafts?.[P]);expect(raw.drafts[P].text).toBe('accepted local draft');expect(client.capture).not.toHaveBeenCalled();
@@ -266,13 +267,13 @@ describe('shared Alpha focus presentation with real Beta commands',()=>{
     let fail=true;const values=new Map<string,string>();const journal={read:async(key:string)=>values.get(key)??null,write:async(key:string,raw:string)=>{if(fail)throw new Error('quota');values.set(key,raw);}};
     const ui=render(<BetaApp client={client} intentJournal={journal}/>);
     try{
-      const input=await screen.findByRole('textbox',{name:'记录当下'});fireEvent.change(input,{target:{value:'retain P'}});
+      const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'retain P');
       await screen.findByRole('button',{name:'重试记录草稿暂存'});
       const select=screen.getByRole('combobox',{name:'当前档案'});await selectField(select,Q);
-      await screen.findByText(/未切换档案/);expect(select).toHaveValue(P);expect(screen.getByRole('textbox',{name:'记录当下'})).toHaveValue('retain P');
-      expect(manager.request).toHaveBeenCalledTimes(1);fireEvent.change(input,{target:{value:'retain P and keep editing'}});
+      await screen.findByText(/未切换档案/);expect(select).toHaveValue(P);expect(readComposer(screen.getByRole('textbox',{name:'记录当下'}))).toBe('retain P');
+      expect(manager.request).toHaveBeenCalledTimes(1);editComposer(input, 'retain P and keep editing');
       fail=false;await selectField(select,Q);await waitFor(()=>expect(select).toHaveValue(Q));await screen.findByRole('textbox',{name:'记录当下'});
-      await selectField(select,P);await waitFor(()=>expect(select).toHaveValue(P));expect(await screen.findByRole('textbox',{name:'记录当下'})).toHaveValue('retain P and keep editing');
+      await selectField(select,P);await waitFor(()=>expect(select).toHaveValue(P));expect(readComposer(await screen.findByRole('textbox',{name:'记录当下'}))).toBe('retain P and keep editing');
     }finally{fail=false;ui.unmount();await act(async()=>{await Promise.resolve();});if(locks)Object.defineProperty(navigator,'locks',locks);else Reflect.deleteProperty(navigator,'locks');}
   });
 });

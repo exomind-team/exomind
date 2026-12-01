@@ -1,3 +1,4 @@
+import { editComposer, readComposer, readComposerSelection, selectComposer } from './composer-dom';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 import { asyncDraftLocks, deferred, fakeClient } from './fixtures';
 import { selectField } from './select-field';
@@ -173,7 +174,7 @@ describe('Beta message actions in the record workspace', () => {
     fireEvent.click(within(historyTarget).getByRole('button', { name: '复制消息正文' }));
     await waitFor(() => expect(writeText).toHaveBeenNthCalledWith(1, body));
     fireEvent.click(within(historyTarget).getByRole('button', { name: '引用消息' }));
-    expect(editor).toHaveValue(buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: TARGET, text: body, label }) + '\n\n');
+    expect(readComposer(editor)).toBe(buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: TARGET, text: body, label }) + '\n\n');
 
     const sourceRow = document.querySelector(`[data-event-id="${EVENT}"]`) as HTMLElement;
     fireEvent.click(within(sourceRow).getByRole('button', { name: /在外心档案内回看原文：定位摘要/ }));
@@ -235,7 +236,7 @@ describe('Beta message actions in the record workspace', () => {
     const referenceLine = buildBetaMessageReferenceLine({
       profileId: PROFILE, eventId: EVENT, text: '', label: '附件记录', metadata: '附件名：receipt.pdf',
     });
-    expect(editor).toHaveValue(referenceLine + '\n\n');
+    expect(readComposer(editor)).toBe(referenceLine + '\n\n');
     expect(referenceLine).toContain('· 元数据：附件名：receipt.pdf');
     expect(referenceLine).not.toContain(' | ');
     expect(screen.getByRole('region', { name: '草稿中的外心档案内引用' })).toHaveTextContent('附件名：receipt.pdf');
@@ -251,7 +252,8 @@ describe('Beta message actions in the record workspace', () => {
 
     const editor = await screen.findByRole('textbox', { name: '记录当下' });
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
-    fireEvent.change(editor, { target: { value: '先写下的内容' } });
+    editComposer(editor, '先写下的内容');
+    selectComposer(editor, 1, 3);
     const row = screen.getByTestId('new-mobile-user-message-row');
     fireEvent.click(within(row).getByRole('button', { name: '显示消息操作' }));
     fireEvent.click(within(row).getByRole('button', { name: '复制消息正文' }));
@@ -261,15 +263,18 @@ describe('Beta message actions in the record workspace', () => {
     fireEvent.click(within(row).getByRole('button', { name: '引用消息' }));
 
     const referenceLine = buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: EVENT, text: body });
-    expect(editor).toHaveValue(referenceLine + '\n\n先写下的内容');
+    expect(readComposer(editor)).toBe(referenceLine + '\n\n先写下的内容');
+    const prefixLength = referenceLine.length + 2;
+    await waitFor(() => expect(readComposerSelection(editor)).toEqual({ start: prefixLength + 1, end: prefixLength + 3 }));
+    expect(document.activeElement).toBe(editor);
     expect(screen.getByText('引用已加入当前草稿')).toHaveAttribute('role', 'status');
     expect(screen.getByRole('region', { name: '草稿中的外心档案内引用' })).toHaveTextContent('原消息正文');
     fireEvent.click(screen.getByRole('button', { name: '档案内引用如何保存' }));
     expect(screen.getByText(/只用于外心档案内定位/)).toBeInTheDocument();
 
-    fireEvent.change(editor, { target: { value: referenceLine + '\n期间继续输入的内容' } });
+    editComposer(editor, referenceLine + '\n期间继续输入的内容');
     fireEvent.click(screen.getByRole('button', { name: /从草稿移除引用/ }));
-    expect(editor).toHaveValue('期间继续输入的内容');
+    expect(readComposer(editor)).toBe('期间继续输入的内容');
     expect(screen.queryByRole('region', { name: '草稿中的外心档案内引用' })).not.toBeInTheDocument();
   });
 
@@ -314,12 +319,12 @@ describe('Beta message actions in the record workspace', () => {
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
     const readsBefore = client.eventsPage.mock.calls.length;
     const uri = buildBetaMessageReferenceUri({ profileId: OTHER_PROFILE, eventId: TARGET });
-    fireEvent.change(editor, { target: { value: 'keep this draft\n' + uri } });
+    editComposer(editor, 'keep this draft\n' + uri);
     fireEvent.click(screen.getByRole('button', { name: /在外心档案内回看原文/ }));
 
     expect(await screen.findByText(/此引用属于另一个外心档案/)).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(PROFILE);
-    expect(editor).toHaveValue('keep this draft\n' + uri);
+    expect(readComposer(editor)).toBe('keep this draft\n' + uri);
     expect(timelineEvent).not.toHaveBeenCalled();
     expect(client.eventsPage).toHaveBeenCalledTimes(readsBefore);
     expect(screen.getByLabelText('记录历史')).not.toBeVisible();
@@ -344,13 +349,13 @@ describe('Beta message actions in the record workspace', () => {
     await selectField(profileSelect, OTHER_PROFILE);
     await waitFor(() => expect(profileSelect).toHaveValue(OTHER_PROFILE));
     const newEditor = await screen.findByRole('textbox', { name: '记录当下' });
-    fireEvent.change(newEditor, { target: { value: '新档案的输入' } });
+    editComposer(newEditor, '新档案的输入');
     await act(async () => {
       exactRead.resolve({ kind: 'capture', record: eventRecord(PROFILE, TARGET, '迟到的旧档案原文', 1) });
       await exactRead.promise;
     });
 
-    expect(newEditor).toHaveValue('新档案的输入');
+    expect(readComposer(newEditor)).toBe('新档案的输入');
     expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(OTHER_PROFILE);
     expect(screen.queryByText('已在当前外心档案内找到引用原文')).not.toBeInTheDocument();
     expect(screen.queryByText('迟到的旧档案原文')).not.toBeInTheDocument();
@@ -403,7 +408,7 @@ describe('Beta message actions in the record workspace', () => {
     const editor = await screen.findByRole('textbox', { name: '记录当下' });
     const history = screen.getByLabelText('记录历史');
     if(visibleBefore)expect(history).toBeVisible();else expect(history).not.toBeVisible();
-    fireEvent.change(editor, { target: { value: buildBetaMessageReferenceUri({ profileId: PROFILE, eventId: TARGET }) } });
+    editComposer(editor, buildBetaMessageReferenceUri({ profileId: PROFILE, eventId: TARGET }));
     fireEvent.click(screen.getByRole('button', { name: /在外心档案内回看原文/ }));
 
     await waitFor(() => expect(screen.getByText('折叠视图中的原文')).toBeVisible());

@@ -1,3 +1,4 @@
+import { editComposer } from './composer-dom';
 import { selectField } from './select-field';
 import { act,cleanup,fireEvent,render,screen,waitFor,within } from '@testing-library/react';
 import { afterEach,describe,expect,it } from 'vitest';
@@ -28,7 +29,7 @@ describe('late profile operations stay in their original client/device generatio
   it('a late old P→Q flush cannot select old Q on a replacement device, and P bytes remain journaled',async()=>{
     const f=context();const ui=render(<BetaApp client={f.old} intentJournal={f.journal}/>);
     try{
-      const input=await screen.findByRole('textbox',{name:'记录当下'});fireEvent.change(input,{target:{value:'old P durable draft'}});
+      const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'old P durable draft');
       const select=screen.getByRole('combobox',{name:'当前档案'});await selectField(select,'old-q');
       expect(select).toHaveValue('old-p');
       await acknowledgeThenReplace(f,()=>ui.rerender(<BetaApp client={f.next} intentJournal={f.journal}/>));
@@ -49,7 +50,7 @@ describe('late profile operations stay in their original client/device generatio
       const input=await screen.findByRole('textbox',{name:'记录当下'});fireEvent.click(screen.getByRole('button',{name:/^打开档案：/}));fireEvent.change(screen.getByRole('textbox',{name:'新档案名称'}),{target:{value:'Late old profile'}});
       await waitFor(()=>expect(screen.getByRole('button',{name:'创建档案'})).toBeEnabled());fireEvent.click(screen.getByRole('button',{name:'创建档案'}));
       await waitFor(()=>expect(f.old.provisionProfile).toHaveBeenCalledTimes(1));
-      fireEvent.change(input,{target:{value:'P input while provisioning'}});
+      editComposer(input, 'P input while provisioning');
       const id=f.old.provisionProfile.mock.calls[0][0];
       await act(async()=>{provision.resolve({profile_id:id,display_name:'Late old profile'});await provision.promise;});
       await acknowledgeThenReplace(f,()=>ui.rerender(<BetaApp client={f.next} intentJournal={f.journal}/>));

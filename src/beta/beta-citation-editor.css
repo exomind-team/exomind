@@ -1,0 +1,50 @@
+.beta-citation-editor {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 2.25rem;
+  overflow: visible;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  padding: .375rem .5rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  color: inherit;
+  outline-offset: 2px;
+  border-radius: .5rem;
+}
+
+.beta-citation-editor::-webkit-scrollbar { display: none; }
+.beta-citation-editor[data-empty="true"]::before {
+  position: absolute;
+  content: attr(data-placeholder);
+  opacity: .55;
+  pointer-events: none;
+}
+
+.beta-citation-chip {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  max-width: 100%;
+  gap: .25rem;
+  padding-inline: .3rem;
+  border: 1px solid currentColor;
+  border-radius: .55rem;
+  color: var(--color-muted-foreground, inherit);
+  font-size: .8125rem;
+}
+.beta-citation-chip svg {
+  width: .95rem;
+  height: .95rem;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.beta-citation-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.beta-citation-chip button { flex: none; min-width: 1.4rem; color: inherit; border-radius: .25rem; }
+.beta-citation-chip button:hover, .beta-citation-chip button:focus-visible { background: rgba(128, 128, 128, .18); }

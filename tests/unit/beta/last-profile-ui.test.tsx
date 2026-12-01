@@ -1,3 +1,4 @@
+import { editComposer, readComposer } from './composer-dom';
 import { selectField } from './select-field';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,9 +35,7 @@ describe('Beta reopens the last successfully opened local profile', () => {
     expect(screen.getByRole('button', { name: '123456789-b · 同名档案' })).toBeVisible();
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
 
-    fireEvent.change(await screen.findByRole('textbox', { name: '记录当下' }), {
-      target: { value: '明确写入第二个同名档案' },
-    });
+    editComposer(await screen.findByRole('textbox', { name: '记录当下' }), '明确写入第二个同名档案');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await screen.findByText('本机已保存');
 
@@ -71,11 +70,11 @@ describe('Beta reopens the last successfully opened local profile', () => {
     const first = render(<BetaApp client={client} intentJournal={journal}/>); await screen.findByRole('textbox', { name: '记录当下' });
     await waitFor(() => expect(screen.getByRole('combobox', { name:'当前档案' })).toBeEnabled());
     const select = screen.getByRole('combobox', { name: '当前档案' }); await selectField(select,'q'); await waitFor(() => expect(select).toHaveValue('q'));
-    fireEvent.change(await screen.findByRole('textbox', { name: '记录当下' }), { target: { value: 'Q unsent after restart' } });
+    editComposer(await screen.findByRole('textbox', { name: '记录当下' }), 'Q unsent after restart');
     await waitFor(() => expect(JSON.parse(journal.values.get('exomind:beta:drafts:device-a')!).drafts.q.text).toBe('Q unsent after restart'));
     await act(async () => { first.unmount(); await Promise.resolve(); }); resetLocks();
     render(<BetaApp client={client} intentJournal={journal}/>);
-    expect(await screen.findByRole('combobox', { name: '当前档案' })).toHaveValue('q'); expect(await screen.findByRole('textbox', { name: '记录当下' })).toHaveValue('Q unsent after restart');
+    expect(await screen.findByRole('combobox', { name: '当前档案' })).toHaveValue('q'); expect(readComposer(await screen.findByRole('textbox', { name: '记录当下' }))).toBe('Q unsent after restart');
     expect(client.provisionProfile).not.toHaveBeenCalled(); expect(client.capture).not.toHaveBeenCalled(); expect(client.profiles.mock.results.length).toBeGreaterThanOrEqual(2);
   });
   it('remembers a confirmed creation and ignores a saved profile absent from the next authoritative list', async () => {
@@ -100,7 +99,7 @@ describe('Beta reopens the last successfully opened local profile', () => {
   it('does not persist a switch whose required draft flush failed', async () => {
     rememberLastBetaProfile('device-a', 'p', profiles); const client = fakeClient(); client.profiles.mockResolvedValue(profiles); const values = new Map<string, string>();
     let fail=true;const journal = { read: async (key: string) => values.get(key) ?? null, write: async (key:string,raw:string) => { if(fail)throw new Error('synthetic quota');values.set(key,raw); } };
-    render(<BetaApp client={client} intentJournal={journal}/>); const input = await screen.findByRole('textbox', { name: '记录当下' }); fireEvent.change(input, { target: { value: 'P must stay' } }); await screen.findByRole('button', { name: '重试记录草稿暂存' });
+    render(<BetaApp client={client} intentJournal={journal}/>); const input = await screen.findByRole('textbox', { name: '记录当下' }); editComposer(input, 'P must stay'); await screen.findByRole('button', { name: '重试记录草稿暂存' });
     await selectField(screen.getByRole('combobox', { name: '当前档案' }),'q'); await screen.findByText(/未切换档案/);
     expect(restoreLastBetaProfile('device-a', [{ profile_id: 'q' }, { profile_id: 'p' }])).toBe('p'); expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue('p');fail=false;
   });
@@ -110,7 +109,7 @@ describe('Beta reopens the last successfully opened local profile', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) { if (key.startsWith('exomind:beta:last-profile:')) throw new Error('preference write denied'); return set.call(this, key, value); });
     const client = fakeClient(); client.profiles.mockResolvedValue(profiles); render(<BetaApp client={client} intentJournal={memoryIntentJournal()}/>); await screen.findByRole('textbox', { name: '记录当下' });
     const select = screen.getByRole('combobox', { name: '当前档案' }); await selectField(select,'q'); await waitFor(() => expect(select).toHaveValue('q'));
-    fireEvent.change(await screen.findByRole('textbox', { name: '记录当下' }), { target: { value: 'record without preferences' } }); await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    editComposer(await screen.findByRole('textbox', { name: '记录当下' }), 'record without preferences'); await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(client.capture).toHaveBeenCalledTimes(1)); expect(client.capture.mock.calls[0][0].profile_id).toBe('q'); expect(await screen.findByText('本机已保存')).toBeInTheDocument(); expect(screen.queryByRole('button', { name: '重新连接' })).not.toBeInTheDocument();
   });
 });

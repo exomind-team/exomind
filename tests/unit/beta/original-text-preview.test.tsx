@@ -3,6 +3,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { describe, expect, it, vi } from 'vitest';
 import { OriginalDownloads } from '@/beta/OriginalDownloads';
 import { BetaTextPreview } from '@/beta/BetaTextPreview';
+import { BetaApiError } from '@/beta/api-error';
+import { ORIGINAL_CHUNK_BYTES } from '@/beta/original-types';
 import type { BetaOriginalAcquisitionClient, BetaOriginalTransferStatus } from '@/beta/original-acquisition';
 import type { BetaOriginalClient } from '@/beta/original-types';
 import {
@@ -122,14 +124,26 @@ describe('verified original text preview', () => {
     expect(io.readOriginal).toHaveBeenCalledWith('p', 'text-original', 0, 1);
   });
 
-  it('uses a preview-specific budget and leaves larger originals to the existing full-file actions', async () => {
-    const bytes = new TextEncoder().encode('x'.repeat(2 * 1024 * 1024));
+  it('shows only the bounded prefix after checking the entire original and keeps full-file actions', async () => {
+    const prefix = 'x'.repeat(MAX_TEXT_PREVIEW_BYTES);
+    const bytes = new TextEncoder().encode(prefix + 'outside-preview');
     const io = readerForBytes(bytes);
-    const item = original(bytes);
+    const item = original(bytes, 'note.txt');
     render(<OriginalDownloads client={{ ...fakeClient(), originals: io }} profileId="p" originals={[item]} />);
-    fireEvent.click(previewButton());
-    expect(await screen.findByRole('alert')).toHaveTextContent('1 MiB');
-    expect(io.readOriginal).not.toHaveBeenCalled();
+    fireEvent.click(previewButton('note.txt'));
+    await screen.findByText('仅预览前 1 MiB；原件保留完整。');
+    expect(screen.getByText(`分段 1 / ${textPreviewPageCount(prefix)}`)).toBeInTheDocument();
+    expect(previewBody().textContent).toBe(prefix.slice(0, TEXT_PREVIEW_PAGE_CHARACTERS));
+    expect(io.readOriginal).toHaveBeenCalledTimes(Math.ceil(bytes.length / ORIGINAL_CHUNK_BYTES));
+    expect(io.readOriginal).toHaveBeenLastCalledWith('p', item.original_id, MAX_TEXT_PREVIEW_BYTES, bytes.length - MAX_TEXT_PREVIEW_BYTES);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('button', { name: '下载 note.txt' })).toBeEnabled();
+
+    // A change outside the displayed prefix must still fail integrity verification.
+    bytes[bytes.length - 1] ^= 1;
+    fireEvent.click(previewButton('note.txt'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('原件完整性校验失败');
+    expect(screen.queryByTestId('beta-text-preview-body')).not.toBeInTheDocument();
   });
 
   it('does not decode late bytes after the preview component leaves',async()=>{
@@ -226,7 +240,7 @@ describe('verified original text preview', () => {
 
   it('reports a missing local read and keeps the original actions available', async () => {
     const bytes = new TextEncoder().encode('still here');
-    const io = originalReader(async () => { throw new Error('本机没有完整原件'); });
+    const io = originalReader(async () => { throw new BetaApiError('original_missing', 'private missing detail'); });
     render(<OriginalDownloads client={{ ...fakeClient(), originals: io }} profileId="p" originals={[original(bytes)]} />);
     fireEvent.click(previewButton());
     expect(await screen.findByRole('alert')).toHaveTextContent('本机没有完整原件');
@@ -251,6 +265,10 @@ describe('verified original text preview', () => {
     expect(screen.getByRole('button', { name: '打开 archive.opaque' })).toBeEnabled();
     expect(screen.getByRole('button', { name: '下载 archive.opaque' })).toBeEnabled();
     expect(screen.getByRole('button', { name: '预览图片 diagram.png' })).toBeEnabled();
+    fireEvent.click(screen.getByText('archive.opaque'));
+    expect(screen.getByRole('dialog', { name: '选择打开方式' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消打开' }));
+    expect(client.originalOpener.open).not.toHaveBeenCalled();
   });
 
   it('returns focus to its trigger on close and ignores a late successful read', async () => {
@@ -274,8 +292,8 @@ describe('verified original text preview', () => {
   ] as const)('after switching %s, ignores a late %s from the prior object', async (switchKind, resultKind) => {
     const bytes = new TextEncoder().encode('current scope data');
     const delayed = deferred<Uint8Array>();
-    const staleIo = originalReader(profileId => profileId === 'profile-old' ? delayed.promise : Promise.reject(new Error('new object read failed')));
-    const currentIo = originalReader(async () => { throw new Error('new object read failed'); });
+    const staleIo = originalReader(profileId => profileId === 'profile-old' ? delayed.promise : Promise.reject(new BetaApiError('forbidden', 'new object read failed')));
+    const currentIo = originalReader(async () => { throw new BetaApiError('forbidden', 'new object read failed'); });
     const item = original(bytes);
     const staleClient = { ...fakeClient(), originals: staleIo };
     const currentClient = switchKind === 'client' ? { ...fakeClient(), originals: currentIo } : staleClient;
@@ -285,13 +303,14 @@ describe('verified original text preview', () => {
     await waitFor(() => expect(staleIo.readOriginal).toHaveBeenCalledOnce());
     view.rerender(<OriginalDownloads client={currentClient} profileId={switchKind === 'client' ? 'profile-old' : 'profile-new'} deviceId={switchKind === 'client' ? 'device-old' : 'device-new'} originals={[item]} />);
     fireEvent.click(previewButton());
-    expect(await screen.findByRole('alert')).toHaveTextContent('new object read failed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('当前档案没有此原件的读取权限');
     await act(async () => {
       if (resultKind === 'success') delayed.resolve(bytes);
-      else delayed.reject(new Error('stale object read failed'));
+      else delayed.reject(new BetaApiError('original_integrity', 'stale object read failed'));
       await delayed.promise.catch(() => {});
     });
-    expect(screen.getByRole('alert')).toHaveTextContent('new object read failed');
+    expect(screen.getByRole('alert')).toHaveTextContent('当前档案没有此原件的读取权限');
+    expect(screen.queryByText(/原件完整性校验失败/)).not.toBeInTheDocument();
     expect(screen.queryByText('current scope data')).not.toBeInTheDocument();
   });
 
@@ -313,18 +332,18 @@ describe('verified original text preview', () => {
 
   it('retries only the current source and re-reads after releasing a closed preview', async () => {
     const bytes = new TextEncoder().encode('recovered');
-    const oldIo = originalReader(async () => { throw new Error('old source failed'); });
+    const oldIo = originalReader(async () => { throw new BetaApiError('original_missing', 'old source failed'); });
     const currentRead = vi.fn()
-      .mockRejectedValueOnce(new Error('current source failed'))
+      .mockRejectedValueOnce(new BetaApiError('original_incomplete', 'current source failed'))
       .mockResolvedValue(bytes);
     const currentIo = originalReader(currentRead);
     const item = original(bytes);
     const view = render(<OriginalDownloads client={{ ...fakeClient(), originals: oldIo }} profileId="p" originals={[item]} />);
     fireEvent.click(previewButton());
-    expect(await screen.findByRole('alert')).toHaveTextContent('old source failed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('本机没有完整原件');
     view.rerender(<OriginalDownloads client={{ ...fakeClient(), originals: currentIo }} profileId="p" originals={[item]} />);
     fireEvent.click(previewButton());
-    expect(await screen.findByRole('alert')).toHaveTextContent('current source failed');
+    expect(await screen.findByRole('alert')).toHaveTextContent('原件读取不完整');
     fireEvent.click(screen.getByRole('button', { name: '重试预览' }));
     expect(await screen.findByText('recovered')).toBeInTheDocument();
     expect(oldIo.readOriginal).toHaveBeenCalledTimes(1);

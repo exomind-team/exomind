@@ -7,6 +7,7 @@ import { DATE_DISPLAY_SETTING_OPTIONS, INPUT_SEND_SETTING_OPTIONS, PORTABLE_SETT
 import { QuickExitShortcutSetting } from '@/ui/app/components/settings/quick-exit-shortcut-setting';
 import { getBetaDateDisplayMode, getBetaDesktopAdaptiveEnabled, getBetaOverlayEnabled, getBetaTheme, setBetaDateDisplayMode, setBetaDesktopAdaptiveEnabled, setBetaOverlayEnabled, setBetaTheme, subscribeBetaDisplayPreference } from './preferences';
 import { getBetaInputSendMode, setBetaInputSendMode, subscribeBetaInputSendMode } from './input-preferences';
+import { getCitationMode, setCitationMode, subscribeCitationMode } from './citation-display';
 import { betaDesktopPreferences } from './desktop-preferences';
 
 /** Stable custom slots preserve the model editor's component lifetime while
@@ -210,6 +211,11 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
       controlTestId: 'new-settings-mobile-fullscreen-switch',
       get: bindings.fullscreen.get, set: bindings.fullscreen.set,
       errorMessagePrefix: '全屏模式切换失败',
+    },
+    {
+      id: 'beta-citation-display', label: '引用呈现', category: 'input', icon: Command, type: 'enum',
+      options: [{ value: 'inline', label: '气泡内' }, { value: 'below', label: '气泡下方' }, { value: 'compact', label: '紧凑批注' }],
+      get: getCitationMode, set: setCitationMode, subscribe: subscribeCitationMode,
     },
     {
       ...PORTABLE_SETTINGS.sendMode, type: 'enum', options: INPUT_SEND_SETTING_OPTIONS,

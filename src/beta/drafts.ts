@@ -34,7 +34,7 @@ export interface PendingCapture {
   /** Local-only source text restored after failure when send-boundary trim changed it. */
   editable_text?: string;
 }
-interface Confirmation { receipt: BetaReceipt; draft_revision: number }
+interface Confirmation { receipt: BetaReceipt; draft_revision: number; confirmed_at_ms?: number }
 interface PersistedState { version: 1; drafts: Record<string, Draft>; pending: PendingCapture[]; confirmed: Confirmation[] }
 export type AttachmentQueueStage = 'preparation' | 'upload';
 export interface AttachmentQueueProgress {
@@ -186,6 +186,7 @@ function load(raw: string | null, deviceId: string): PersistedState {
   for (const entry of confirmed) {
     validateReceipt(entry.receipt);
     if (!Number.isSafeInteger(entry.draft_revision) || entry.draft_revision < 0) throw new Error('Invalid confirmation revision');
+    if (entry.confirmed_at_ms !== undefined && (!Number.isSafeInteger(entry.confirmed_at_ms) || entry.confirmed_at_ms < 0)) throw new Error('Invalid confirmation time');
   }
   for (const entry of value.pending) {
     const command = entry.command;
@@ -559,6 +560,56 @@ export class BetaDraftController {
     // draft selection never deletes the Core original or its browser source.
   }
 
+  /** Undo belongs to this controller and the draft that owned the selection.
+   * A frozen submission keeps its own manifest and may finish independently. */
+  removeFileWithUndo(profileId: string, id: string): () => Promise<void> {
+    this.active();
+    const previous = this.state.drafts[profileId];
+    const index = previous?.files?.findIndex(file => file.id === id) ?? -1;
+    const file = previous?.files?.[index];
+    if (!file) throw new BetaApiError('source_missing', '当前草稿中找不到该附件，请重新选择原文件');
+    const owner = this.state.pending.find(item => item.command.profile_id === profileId && item.files?.some(f => f.id === id));
+    const selected = this.sourceHandles.get(id);
+    const interrupted = [this.preparations.get(id), this.uploads.get(file.stage_id)];
+    this.removeFile(profileId, id);
+    const removed = this.state.drafts[profileId];
+
+    const restore = async () => {
+      // A cancelled operation may still be unwinding. Let it finish before
+      // reusing this id; otherwise its late callback could overwrite the undo.
+      if (!owner) await Promise.allSettled(interrupted);
+      this.active();
+      const current = this.state.drafts[profileId];
+      const liveOwner = owner && this.state.pending.find(item => item.command.command_id === owner.command.command_id && item.command.profile_id === profileId);
+      if (!current || (owner && !liveOwner) || (current.revision !== removed.revision && current.files !== removed.files)) {
+        throw new BetaApiError('draft_changed', '附件所属的草稿或提交已变化，请重新选择原文件');
+      }
+      if (current.files?.some(f => f.id === id || (file.source_id && f.source_id === file.source_id))) {
+        throw new BetaApiError('selection_exists', '该附件已在草稿中');
+      }
+      const activeFile = liveOwner?.files?.find(f => f.id === id);
+      const restored = { ...(activeFile ?? file) };
+      if (!activeFile && (restored.state === 'preparing' || restored.state === 'uploading')) {
+        restored.state = 'failed';
+        restored.message = '附件已恢复，可重试暂存或重新选择原文件';
+      }
+      const files = [...(current.files ?? [])];
+      files.splice(Math.min(index, files.length), 0, restored);
+      const restoredCommand = current.revision === removed.revision && liveOwner
+        && previous.restored_command_id === liveOwner.command.command_id ? previous.restored_command_id : undefined;
+      this.publish({ ...this.state, drafts: { ...this.state.drafts, [profileId]: {
+        ...current, files, revision: current.revision + 1, restored_command_id: restoredCommand,
+      } } }, true);
+      if (!activeFile && selected && restored.state !== 'verified') this.sourceHandles.set(id, selected);
+      await this.requiredCommit();
+      if (!activeFile && restored.state !== 'verified' && this.state.drafts[profileId]?.files?.some(f => f.id === id)) {
+        await this.resumeDraftFile(profileId, restored);
+      }
+    };
+    let once: Promise<void> | undefined;
+    return () => once ??= restore();
+  }
+
   private async prepareSource(profileId: string, file: DraftFile): Promise<void> {
     this.selected(profileId,file.id);const work=this.fileWork(profileId,file);
     let sha:string;
@@ -851,7 +902,7 @@ export class BetaDraftController {
     }
     this.publish({ ...this.state, drafts,
       pending: this.state.pending.filter(entry => entry.command.command_id !== pending.command.command_id),
-      confirmed: [...this.state.confirmed, { receipt, draft_revision: pending.draft_revision }].slice(-8) });
+      confirmed: [...this.state.confirmed, { receipt, draft_revision: pending.draft_revision, confirmed_at_ms: this.clock() }].slice(-8) });
     return receipt;
   }
 

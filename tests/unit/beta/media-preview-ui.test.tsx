@@ -4,6 +4,7 @@ import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaMediaPreview } from '@/beta/BetaMediaPreview';
 import { OriginalDownloads } from '@/beta/OriginalDownloads';
+import { BetaApiError } from '@/beta/api-error';
 import type { BetaOriginalClient } from '@/beta/original-types';
 import { MAX_MEDIA_PREVIEW_BYTES } from '@/beta/media-preview';
 import { deferred, fakeClient } from './fixtures';
@@ -15,6 +16,7 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably');
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
   vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:media-${++nextUrl}`);
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 });
@@ -77,16 +79,30 @@ function syntheticWav(): Uint8Array {
 }
 
 describe('explicit verified media preview', () => {
-  it('keeps video originals downloadable without offering an inline preview', () => {
-    const readRange = vi.fn();
-    const client = { ...fakeClient(), originals: { readRange } as unknown as BetaOriginalClient };
+  it('previews a verified video on demand and preserves its native share and download actions', async () => {
+    const bytes = Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3]);
+    const readOriginal = vi.fn(async (_profile: string, _id: string, offset: number, length: number) => bytes.slice(offset, offset + length));
+    const originals = { begin: vi.fn(), write: vi.fn(), verify: vi.fn(), status: vi.fn(), readStage: vi.fn(), readOriginal } satisfies BetaOriginalClient;
+    const share = vi.fn(async () => 'system_chooser_opened' as const);
+    const client = { ...fakeClient(), originals, originalSharer: { share, cancel: vi.fn() } };
     render(<OriginalDownloads client={client} profileId="profile-current" deviceId="device-current" originals={[{
       original_id: 'video-original', file_name: 'clip.webm', media_type: 'video/webm',
-      byte_length: 8, sha256: 'a'.repeat(64),
+      byte_length: bytes.length, sha256: Array.from(sha256(bytes), value => value.toString(16).padStart(2, '0')).join(''),
     }]} />);
-    expect(screen.queryByRole('button', { name: '预览视频 clip.webm' })).toBeNull();
+    expect(readOriginal).not.toHaveBeenCalled();
+    expect(share).not.toHaveBeenCalled();
+    fireEvent.click(previewButton('video', 'clip.webm'));
+    const media = await screen.findByTestId('beta-media-element') as HTMLVideoElement;
+    expect(media.tagName).toBe('VIDEO');
+    expect(media.controls).toBe(true);
+    expect(media.autoplay).toBe(false);
+    expect(readOriginal).toHaveBeenCalledWith('profile-current', 'video-original', 0, bytes.length);
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.getByRole('button', { name: '下载 clip.webm' })).toBeEnabled();
-    expect(readRange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '分享 clip.webm' }));
+    expect(await screen.findByText('已打开系统分享；接收应用尚未确认发送')).toBeInTheDocument();
+    expect(share).toHaveBeenCalledWith('profile-current', 'video-original', expect.any(String));
   });
   it('reads only after an explicit click and does not autoplay or expose native media controls', async () => {
     const props = previewProps();
@@ -150,32 +166,52 @@ describe('explicit verified media preview', () => {
     expect(screen.getByRole('slider', { name: '播放位置（秒）' })).toBeEnabled();
   });
 
-  it('revokes the inline playback URL on close and unmount', async () => {
+  it.each(['close', 'unmount'] as const)('releases both inline playback and waveform URLs once on %s', async action => {
     const load = vi.fn(async () => new Blob([syntheticWav()], { type: 'audio/wav' }));
     const view = render(<BetaMediaPreview {...previewProps({ inline: true, byteLength: syntheticWav().byteLength, load })} />);
     fireEvent.click(inlinePlayButton('voice.wav'));
     const media = await screen.findByTestId('beta-media-element');
-    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: '收起播放器 voice.wav' }));
-    await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:media-1'));
-    expect(media.pause).toHaveBeenCalled();
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(2));
+    const [playbackUrl, waveformUrl] = vi.mocked(URL.createObjectURL).mock.results.map(call => call.value);
+    expect(media).toHaveAttribute('src', playbackUrl);
+    expect(waveformUrl).not.toBe(playbackUrl);
+    const allocations = vi.mocked(URL.createObjectURL).mock.calls;
+    expect(allocations[1][0]).toBe(allocations[0][0]);
 
-    fireEvent.click(inlinePlayButton('voice.wav'));
-    await screen.findByTestId('beta-media-element');
-    view.unmount();
-    await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:media-2'));
+    if (action === 'close') fireEvent.click(screen.getByRole('button', { name: '收起播放器 voice.wav' }));
+    else view.unmount();
+    await waitFor(() => expect(vi.mocked(URL.revokeObjectURL).mock.calls.map(([url]) => url).sort()).toEqual([playbackUrl, waveformUrl].sort()));
+    expect(media).not.toHaveAttribute('src');
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    expect(load).toHaveBeenCalledTimes(1);
+
+    if (action === 'close') {
+      fireEvent.click(inlinePlayButton('voice.wav'));
+      const reopened = await screen.findByTestId('beta-media-element');
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(reopened).not.toHaveAttribute('src', playbackUrl);
+      view.unmount();
+      await waitFor(() => expect(vi.mocked(URL.revokeObjectURL).mock.calls.map(([url]) => url).sort())
+        .toEqual(vi.mocked(URL.createObjectURL).mock.results.map(call => call.value).sort()));
+    }
   });
 
-  it('defers video without reading bytes or creating a playback object', () => {
-    const props = previewProps({ fileName: 'clip.webm', mediaType: 'video/webm' });
-    render(<BetaMediaPreview {...props} />);
-    fireEvent.click(previewButton('video', 'clip.webm'));
-
-    expect(previewButton('video', 'clip.webm')).toBeDisabled();
-    expect(props.load).not.toHaveBeenCalled();
+  it.each(['partial', 'hash_mismatch'] as const)('does not offer video or read its bytes with %s acquisition status', async availability => {
+    const original = { original_id: 'video-original', file_name: 'clip.webm', media_type: 'video/webm', byte_length: 8, sha256: 'a'.repeat(64) };
+    const readOriginal = vi.fn();
+    const originals = { begin: vi.fn(), write: vi.fn(), verify: vi.fn(), status: vi.fn(), readStage: vi.fn(), readOriginal } satisfies BetaOriginalClient;
+    const status = vi.fn(async () => ({
+      profile_id: 'p', original_id: original.original_id, original, availability, next_offset: 4,
+      byte_length: 8, request_id: null, peer_device_id: null, transfer_state: 'idle' as const, last_error_code: null,
+    }));
+    const client = { ...fakeClient(), originals, originalAcquisition: { status, sources: vi.fn(), fetch: vi.fn(), cancel: vi.fn() } };
+    render(<OriginalDownloads client={client} profileId="p" originals={[original]} />);
+    await screen.findByText(availability === 'partial' ? /尚未完整校验/ : '原件校验失败，尚不可用');
+    expect(screen.queryByRole('button', { name: '预览视频 clip.webm' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下载 clip.webm' })).toBeDisabled();
+    expect(readOriginal).not.toHaveBeenCalled();
     expect(URL.createObjectURL).not.toHaveBeenCalled();
     expect(screen.queryByTestId('beta-media-element')).toBeNull();
-    expect(screen.getByText(/^视频请使用系统打开或下载原件/)).toBeInTheDocument();
   });
 
   it('reports metadata, time updates, seeking, volume, pause, and ended from media event callbacks', async () => {
@@ -301,7 +337,7 @@ describe('explicit verified media preview', () => {
   });
 
   it('does not create a media URL when the verified local read rejects corrupt bytes', async () => {
-    const props = previewProps({ load: vi.fn(async () => { throw new Error('原件完整性校验失败'); }) });
+    const props = previewProps({ load: vi.fn(async () => { throw new BetaApiError('original_integrity', 'private verifier diagnostic'); }) });
     render(<BetaMediaPreview {...props} />);
     fireEvent.click(previewButton('audio', 'voice.wav'));
 

@@ -311,7 +311,7 @@ export function removeBetaMessageReference(
 }
 
 /** A display projection only; callers keep the captured source text unchanged. */
-export function stripBetaMessageReferencesForDisplay(value: string): string {
+export function stripBetaMessageReferencesForDisplay(value: string, preserveIndentation = false): string {
   const displayText = extractBetaMessageReferences(value).reduce(
     (current, reference) => removeBetaMessageReference(current, reference),
     value,
@@ -319,5 +319,5 @@ export function stripBetaMessageReferencesForDisplay(value: string): string {
   // Reference rows are rendered as their own cards. Keep their separating
   // whitespace out of the Markdown body, while preserving every internal
   // line break and paragraph boundary in the user's text.
-  return displayText.trim();
+  return preserveIndentation ? displayText : displayText.trim();
 }

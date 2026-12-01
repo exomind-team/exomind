@@ -1,6 +1,6 @@
 const IME_SETTLEMENT_MS = 3000;
 const INITIAL_CHECK_DELAYS = [0, 80, 180, 350] as const;
-type Editable = HTMLTextAreaElement | HTMLInputElement;
+type Editable = HTMLElement;
 interface Settlement {
   element: Editable;
   deadline: number;
@@ -9,6 +9,7 @@ interface Settlement {
 }
 
 function editable(element: Element | null): element is Editable {
+  if (element instanceof HTMLElement && element.matches('[data-beta-citation-editor][contenteditable="true"]')) return true;
   return (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement)
     && !element.disabled && !element.readOnly
     && (!(element instanceof HTMLInputElement) || ['text','search','email','url','tel','password','number'].includes(element.type));

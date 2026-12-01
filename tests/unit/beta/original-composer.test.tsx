@@ -1,3 +1,4 @@
+import { editComposer, readComposer, readComposerSelection, selectComposer } from './composer-dom';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 import { selectField } from './select-field';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -45,14 +46,16 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
     editor.focus();
-    fireEvent.change(editor,{target:{value:'发送后继续输入'}});
-    await waitFor(()=>expect(screen.getByRole('button',{name:'发送'})).toBeEnabled());
-
-    fireEvent.click(screen.getByRole('button',{name:'发送'}));
+    editComposer(editor, '发送后继续输入');
+    const send = screen.getByRole('button',{name:'发送'});
+    await waitFor(()=>expect(send).toBeEnabled());
+    act(() => send.focus());
+    expect(document.activeElement).toBe(send);
+    fireEvent.click(send);
 
     await waitFor(()=>expect(client.capture).toHaveBeenCalledTimes(1));
     await waitFor(()=>expect(document.activeElement).toBe(editor));
-    expect(editor).toHaveValue('');
+    expect(readComposer(editor)).toBe('');
   });
 
   it('inserts an explicit newline for Ctrl+Enter when Enter-send is selected',async()=>{
@@ -61,15 +64,15 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const client=fakeClient();
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'第一行'}});
-    editor.setSelectionRange(3,3);
+    editComposer(editor, '第一行');
+    selectComposer(editor, 3);
 
     fireEvent.keyDown(editor,{key:'Enter',ctrlKey:true});
 
-    expect(editor).toHaveValue('第一行\n');
+    expect(readComposer(editor)).toBe('第一行\n');
     expect(client.capture).not.toHaveBeenCalled();
     await waitFor(()=>expect(document.activeElement).toBe(editor));
-    expect(editor.selectionStart).toBe(4);
+    expect(readComposerSelection(editor)).toEqual({ start: 4, end: 4 });
   });
 
   it('uses the hardware-keyboard state only as the adaptive fallback',async()=>{
@@ -77,20 +80,20 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const client=fakeClient();
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'触摸输入'}});
+    editComposer(editor, '触摸输入');
 
     fireEvent.keyDown(editor,{key:'Enter'});
-    expect(editor).toHaveValue('触摸输入');
+    expect(readComposer(editor)).toBe('触摸输入\n');
     expect(client.capture).not.toHaveBeenCalled();
 
     act(()=>setHardwareKeyboard(true));
     fireEvent.keyDown(editor,{key:'Enter'});
     await waitFor(()=>expect(client.capture).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(editor,{target:{value:'外接键盘'}});
+    editComposer(editor, '外接键盘');
     act(()=>setHardwareKeyboard(false));
     fireEvent.keyDown(editor,{key:'Enter'});
-    expect(editor).toHaveValue('外接键盘');
+    expect(readComposer(editor)).toBe('外接键盘\n');
     expect(client.capture).toHaveBeenCalledTimes(1);
 
     fireEvent.keyDown(editor,{key:'Enter',ctrlKey:true});
@@ -98,9 +101,9 @@ describe('Beta original composer uses the shared Alpha input',()=>{
 
     act(()=>setBetaInputSendMode('ctrl-enter-send'));
     act(()=>setHardwareKeyboard(true));
-    fireEvent.change(editor,{target:{value:'显式选择优先'}});
+    editComposer(editor, '显式选择优先');
     fireEvent.keyDown(editor,{key:'Enter'});
-    expect(editor).toHaveValue('显式选择优先');
+    expect(readComposer(editor)).toBe('显式选择优先\n');
     expect(client.capture).toHaveBeenCalledTimes(2);
     fireEvent.keyDown(editor,{key:'Enter',ctrlKey:true});
     await waitFor(()=>expect(client.capture).toHaveBeenCalledTimes(3));
@@ -118,11 +121,11 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const client={...fakeClient(),originals};
     const ui=render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'keep my draft'}});
+    editComposer(editor, 'keep my draft');
     fireEvent.drop(ui.container.querySelector('[data-beta-workspace]')!,{dataTransfer:{types:['Files'],files:[new File([],'dropped.zip',{type:'application/zip'})]}});
     expect(await screen.findByText('dropped.zip')).toBeVisible();
     await waitFor(()=>expect(screen.getByRole('button',{name:'发送'})).toBeEnabled());
-    expect(editor).toHaveValue('keep my draft');expect(client.capture).not.toHaveBeenCalled();
+    expect(readComposer(editor)).toBe('keep my draft');expect(client.capture).not.toHaveBeenCalled();
   });
   it('selects an unknown empty file and submits a real file-only immutable command',async()=>{
     Object.defineProperty(navigator,'locks',{configurable:true,value:asyncDraftLocks()});
@@ -138,7 +141,19 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
     expect(screen.getByTestId('new-now-input-row')).toBeInTheDocument();
-    expect(screen.getByRole('button',{name:'附件'})).toBeEnabled();
+    expect(screen.queryByRole('button',{name:'更多输入工具'})).not.toBeInTheDocument();
+    act(() => editor.focus());
+    fireEvent.click(screen.getByRole('button',{name:'更多输入工具'}));
+    const attachmentButton = screen.getByRole('button',{name:'附件'});
+    expect(attachmentButton).toBeEnabled();
+    const fileInput = screen.getByLabelText('选择原件');
+    const choose = vi.spyOn(fileInput, 'click');
+    fireEvent.click(attachmentButton);
+    await waitFor(() => expect(choose).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(attachmentButton, { key: 'Escape' });
+    const tools = screen.getByRole('button',{name:'更多输入工具'});
+    expect(tools).toHaveAttribute('aria-expanded', 'false');
+    expect(document.activeElement).toBe(tools);
     fireEvent.change(screen.getByLabelText('选择原件'),{target:{files:[new File([],'unknown.custom')]}});
     expect(await screen.findByText('unknown.custom')).toBeInTheDocument();
     await waitFor(()=>expect(screen.getByRole('button',{name:'发送'})).toBeEnabled());
@@ -170,7 +185,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const client={...fakeClient(),originals};
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'等待附件但先预发送'}});
+    editComposer(editor, '等待附件但先预发送');
     fireEvent.change(screen.getByLabelText('选择原件'),{target:{files:[new File(['attachment body'],'waiting.txt',{type:'text/plain'})]}});
     await copyStarted.promise;
 
@@ -192,7 +207,8 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const {client,sourceStore}=clipboardAttachmentFixture();
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'剪贴板图片和说明一起发送'}});
+    editComposer(editor, '剪贴板图片和说明一起发送');
+    fireEvent.click(screen.getByRole('button',{name:'更多输入工具'}));
     fireEvent.click(screen.getByRole('button',{name:'剪贴板'}));
     expect(await screen.findByText(/剪贴板读取中/)).toBeInTheDocument();
 
@@ -216,17 +232,18 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const {client,sourceStore}=clipboardAttachmentFixture();
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'旧意图'}});
+    editComposer(editor, '旧意图');
+    fireEvent.click(screen.getByRole('button',{name:'更多输入工具'}));
     fireEvent.click(screen.getByRole('button',{name:'剪贴板'}));
     await screen.findByText(/剪贴板读取中/);
     fireEvent.click(screen.getByRole('button',{name:'预发送'}));
     expect(await screen.findByText(/预发送已排队；等待剪贴板读取和附件校验完成/)).toBeInTheDocument();
 
-    fireEvent.change(editor,{target:{value:'旧意图\n\n新的当前意图'}});
+    editComposer(editor, '旧意图\n\n新的当前意图');
     expect(await screen.findByText(/预发送已取消/)).toBeInTheDocument();
     clipboardRead.resolve([clipboardImageItem()]);
     await waitFor(()=>expect(screen.getByText(/附件已校验就绪 · 记录尚未提交/)).toBeInTheDocument());
-    expect(editor).toHaveValue('旧意图\n\n新的当前意图');
+    expect(readComposer(editor)).toBe('旧意图\n\n新的当前意图');
     expect(client.capture).not.toHaveBeenCalled();
   });
   it('cancels a clipboard-bound pre-send on clipboard failure and keeps the draft unsent',async()=>{
@@ -236,7 +253,8 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const {client,sourceStore}=clipboardAttachmentFixture();
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'失败后必须保留的文字'}});
+    editComposer(editor, '失败后必须保留的文字');
+    fireEvent.click(screen.getByRole('button',{name:'更多输入工具'}));
     fireEvent.click(screen.getByRole('button',{name:'剪贴板'}));
     await screen.findByText(/剪贴板读取中/);
     fireEvent.click(screen.getByRole('button',{name:'预发送'}));
@@ -245,7 +263,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     clipboardRead.reject(new Error('clipboard denied'));
     expect(await screen.findByRole('alert')).toHaveTextContent(/剪贴板未能读取/);
     expect(await screen.findByText(/预发送已取消：剪贴板读取未完成/)).toBeInTheDocument();
-    expect(editor).toHaveValue('失败后必须保留的文字');
+    expect(readComposer(editor)).toBe('失败后必须保留的文字');
     expect(client.capture).not.toHaveBeenCalled();
   });
   it('does not send a clipboard-bound pre-send after switching profiles',async()=>{
@@ -256,7 +274,8 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const {sourceStore}=clipboardAttachmentFixture();
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'原档案的当前内容'}});
+    editComposer(editor, '原档案的当前内容');
+    fireEvent.click(screen.getByRole('button',{name:'更多输入工具'}));
     fireEvent.click(screen.getByRole('button',{name:'剪贴板'}));
     await screen.findByText(/剪贴板读取中/);
     fireEvent.click(screen.getByRole('button',{name:'预发送'}));
@@ -266,7 +285,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     await selectField(profileSelector,'q');
     await waitFor(()=>expect(profileSelector).toHaveValue('q'));
     clipboardRead.resolve([clipboardImageItem()]);
-    expect(await screen.findByRole('textbox',{name:'记录当下'})).toHaveValue('');
+    expect(readComposer(await screen.findByRole('textbox',{name:'记录当下'}))).toBe('');
     expect(client.capture).not.toHaveBeenCalled();
   });
   it('cancels a preparing pre-send without sending old text when the draft changes',async()=>{
@@ -290,17 +309,17 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const client={...fakeClient(),originals};
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'不应误发的旧文本'}});
+    editComposer(editor, '不应误发的旧文本');
     fireEvent.change(screen.getByLabelText('选择原件'),{target:{files:[new File(['attachment body'],'cancel.txt',{type:'text/plain'})]}});
     await copyStarted.promise;
     fireEvent.click(screen.getByRole('button',{name:'发送'}));
     expect((await screen.findAllByText(/预发送已排队.*等待附件本机校验完成/)).length).toBeGreaterThan(0);
 
-    fireEvent.change(editor,{target:{value:'不应误发的旧文本\n\n新的当前意图'}});
+    editComposer(editor, '不应误发的旧文本\n\n新的当前意图');
     expect(await screen.findByText(/预发送已取消.*当前输入未发送/)).toBeInTheDocument();
     copyGate.resolve();
     await waitFor(()=>expect(screen.getByText(/附件已校验就绪 · 记录尚未提交/)).toBeInTheDocument());
-    expect(editor).toHaveValue('不应误发的旧文本\n\n新的当前意图');
+    expect(readComposer(editor)).toBe('不应误发的旧文本\n\n新的当前意图');
     expect(client.capture).not.toHaveBeenCalled();
   });
   it('keeps the composer focused while queued and cancels an unsubmitted pre-send when new text arrives',async()=>{
@@ -319,7 +338,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     const client={...fakeClient(),originals};
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
-    fireEvent.change(editor,{target:{value:'已固定的原文'}});
+    editComposer(editor, '已固定的原文');
     fireEvent.change(screen.getByLabelText('选择原件'),{target:{files:[new File([bytes],'queued.apk',{type:'application/vnd.android.package-archive'})]}});
 
     try {
@@ -334,8 +353,8 @@ describe('Beta original composer uses the shared Alpha input',()=>{
       expect(client.capture).not.toHaveBeenCalled();
 
       editor.focus();
-      fireEvent.change(editor,{target:{value:'下一条新内容'}});
-      expect(editor).toHaveValue('已固定的原文\n\n下一条新内容');
+      editComposer(editor, '下一条新内容');
+      expect(readComposer(editor)).toBe('已固定的原文\n\n下一条新内容');
       expect(screen.getByText(/上一条预发送已取消/)).toBeInTheDocument();
       expect(screen.queryByText('已固定的原文')).not.toBeInTheDocument();
       expect(client.capture).not.toHaveBeenCalled();
@@ -348,12 +367,12 @@ describe('Beta original composer uses the shared Alpha input',()=>{
       expect(client.capture).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button',{name:'当下'}));
       await waitFor(()=>expect(screen.getByText(/附件已校验就绪 · 记录尚未提交/)).toBeInTheDocument());
-      expect(editor).toHaveValue('已固定的原文\n\n下一条新内容');
+      expect(readComposer(editor)).toBe('已固定的原文\n\n下一条新内容');
       fireEvent.click(screen.getByRole('button',{name:'发送'}));
       await waitFor(()=>expect(client.capture).toHaveBeenCalledTimes(1));
       expect(client.capture.mock.calls[0][0].text).toBe('已固定的原文\n\n下一条新内容');
       expect(client.capture.mock.calls[0][0].originals).toHaveLength(1);
-      expect(editor).toHaveValue('');
+      expect(readComposer(editor)).toBe('');
     } finally {
       if(stage) uploadGate.resolve({...stage,next_offset:bytes.length});
     }
@@ -432,7 +451,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     expect(targetRow).not.toBeNull();
     fireEvent.click(within(targetRow!).getByRole('button',{name:'重试上传'}));
     await recoveryStarted.promise;
-    fireEvent.change(editor,{target:{value:'文字在恢复期间继续编辑'}});
+    editComposer(editor, '文字在恢复期间继续编辑');
     await act(async()=>{
       recoveryWrite.resolve({...stages.get(firstStageId)!,next_offset:targetBefore.byte_length});
       await new Promise<void>(resolve=>setTimeout(resolve,0));
@@ -445,7 +464,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     expect(after.files[1]).toEqual(otherBefore);
     expect(after.files[0].state).toBe('verified');
     expect(after.text).toBe('文字在恢复期间继续编辑');
-    expect(editor).toHaveValue('文字在恢复期间继续编辑');
+    expect(readComposer(editor)).toBe('文字在恢复期间继续编辑');
     expect(writeOriginal.mock.calls.map(([,stageId])=>stageId)).toEqual([targetBefore.stage_id,otherBefore.stage_id,targetBefore.stage_id]);
     expect(verifyOriginal.mock.calls.map(([,stageId])=>stageId)).toEqual([targetBefore.stage_id]);
     expect(getSource.mock.calls.filter(([key])=>key===targetBefore.source_key)).toHaveLength(readsBefore.get(targetBefore.source_key)!+1);

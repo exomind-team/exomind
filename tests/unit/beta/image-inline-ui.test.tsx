@@ -67,7 +67,13 @@ describe('saved image inline preview lifecycle', () => {
     expect(await screen.findByText('已交给系统分享')).toBeInTheDocument();
 
     fireEvent.click(button);
-    expect(await screen.findByRole('alert')).toHaveTextContent('synthetic share refusal');
+    const refusal = await screen.findByRole('alert');
+    expect(refusal).toHaveTextContent('系统未能分享图片');
+    expect(refusal).toHaveTextContent('重试');
+    expect(refusal).not.toHaveTextContent('synthetic share refusal');
+    expect(share).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(button).toBeEnabled();
   });
 
   it('delegates an owned attachment share action to its Native owner', async () => {

@@ -1,12 +1,13 @@
+import { BetaMediaThumbnail } from './BetaMediaThumbnail';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Music2, Pause, Play, Video, Volume2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { errorMessage } from './drafts';
+import { AttachmentPreviewError, previewFailureMessage } from './attachment-preview-error';
 import { evaluateMediaPreview, formatMediaTime, resolveMediaPreviewFormat, type MediaPreviewPlan } from './media-preview';
 
 type PlaybackStatus = 'idle' | 'starting' | 'playing' | 'buffering' | 'paused' | 'ended' | 'error';
-type PreviewOwner = { identity: string; sourceScope?: object; active: boolean; url?: string; media?: HTMLMediaElement };
+type PreviewOwner = { identity: string; sourceScope?: object; active: boolean; blob?: Blob; url?: string; media?: HTMLMediaElement };
 type PreviewState = {
   identity: string;
   sourceScope?: object;
@@ -139,6 +140,7 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
       element.removeAttribute('src');
       try { element.load(); } catch { /* Removing the local source is already authoritative. */ }
     }
+    owner.blob = undefined;
     owner.url = undefined;
     owner.media = undefined;
     URL.revokeObjectURL(url);
@@ -212,7 +214,7 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
       try {
         const blob = await read();
         if (!owns(owner)) return;
-        if (blob.size !== byteLength) throw new Error('原件长度与记录不一致；未附加媒体源');
+        if (blob.size !== byteLength) throw new AttachmentPreviewError('原件长度与记录不一致；未附加媒体源');
 
         const url = URL.createObjectURL(blob);
         if (!owns(owner)) {
@@ -220,6 +222,7 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
           return;
         }
         owner.url = url;
+        owner.blob = blob;
         setPreview({ ...emptyPreviewState(identity, sourceScope), status: 'ready', owner });
       } catch (failure) {
         if (!owns(owner)) return;
@@ -229,7 +232,7 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
           status: 'error',
           owner,
           playback: 'error',
-          error: fallbackError(errorMessage(failure), fallbackActions.current),
+          error: fallbackError(previewFailureMessage(failure), fallbackActions.current),
         });
       }
     })();
@@ -302,11 +305,11 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
       void Promise.resolve(element.play()).catch(failure => {
         if (playRequest.current === request && owns(currentOwner, element)) {
           playRequest.current = null;
-          updatePlayback(currentOwner, 'error', fallbackError(`浏览器未能开始播放：${errorMessage(failure)}`, fallbackActions.current));
+          updatePlayback(currentOwner, 'error', fallbackError(`浏览器未能开始播放：${previewFailureMessage(failure)}`, fallbackActions.current));
         }
       });
     } catch (failure) {
-      updatePlayback(currentOwner, 'error', fallbackError(`浏览器未能开始播放：${errorMessage(failure)}`, fallbackActions.current));
+      updatePlayback(currentOwner, 'error', fallbackError(`浏览器未能开始播放：${previewFailureMessage(failure)}`, fallbackActions.current));
     }
   }
 
@@ -380,7 +383,18 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
           setRevision(value => value + 1);
         }}>重试预览</Button>
       </div>}
-      {readyState && owner && <>
+      {readyState && owner && format?.kind === 'video' && <>
+        <video controls playsInline preload="metadata"
+          ref={element => bindMediaElement(owner, element)}
+          data-testid="beta-media-element" aria-label={'视频原件 ' + fileName}
+          className="max-h-[65dvh] w-full rounded-lg" src={owner.url}
+          onLoadedMetadata={event => onLoadedMetadata(owner, event.currentTarget)}
+          onError={event => onMediaError(owner, event.currentTarget)}
+        />
+        {readyState.error && <div role="alert"><p>{readyState.error}</p>
+          <Button type="button" variant="outline" onClick={() => setRevision(value => value + 1)}>重试预览</Button></div>}
+      </>}
+      {readyState && owner && format?.kind === 'audio' && <>
         <div className="flex min-h-8 items-center gap-2 text-xs text-muted">
           <Music2 size={16} className="shrink-0 text-brand-accent" aria-hidden="true" />
           <span>本机音频原件</span>
@@ -421,7 +435,8 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
           </p>
         )}
 
-        {readyState.error && <p role="alert" className="text-xs text-destructive">{readyState.error}</p>}
+        {readyState.error && <div role="alert" className="text-xs text-destructive">{readyState.error}
+          <Button type="button" size="sm" variant="outline" onClick={() => { playWhenReady.current = inline; setRevision(value => value + 1); }}>重试预览</Button></div>}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           {!inline && <Button
             type="button"
@@ -510,7 +525,12 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
       ? '正在读取音频'
       : openDialog && playbackActive ? `暂停 ${fileName}` : `播放 ${fileName}`
     : `预览${format?.kind === 'audio' ? '音频' : format?.kind === 'video' ? '视频' : '音视频'} ${fileName}`;
+  const thumbnail = previewAvailable && format && <BetaMediaThumbnail
+    identity={identity} sourceScope={sourceScope} kind={format.kind} visible={visible}
+    previewBlob={owner?.blob} byteLength={byteLength} load={load}
+  />;
   const triggerButton = <Button
+    data-beta-attachment-primary
     ref={trigger}
     type="button"
     variant="ghost"
@@ -530,7 +550,7 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
 
   if (plan.kind === 'unsupported-format') return null;
   if (inline) return <div className="min-w-0 space-y-2" data-testid="beta-media-preview-inline">
-    <div className="flex flex-wrap items-center gap-2">{triggerButton}</div>
+    <div className="flex flex-wrap items-center gap-2">{thumbnail}{triggerButton}</div>
     {unavailableMessage && <p role="status" className="max-w-sm text-xs text-muted">{unavailableMessage}</p>}
     {openDialog && <div className="min-w-0 rounded-xl border border-border-page bg-page/50 p-3 dark:bg-page-dark/50" aria-label={`音频播放 ${fileName}`}>
       <div className="mb-2 flex min-w-0 items-center justify-between gap-2">
@@ -545,7 +565,7 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
   </div>;
 
   return <>
-    {triggerButton}
+    <span className="inline-flex items-center gap-2">{thumbnail}{triggerButton}</span>
     {unavailableMessage && <p role="status" className="max-w-sm text-xs text-muted">{unavailableMessage}</p>}
     <Dialog open={openDialog} onOpenChange={changeOpen}>
       <DialogContent
@@ -562,7 +582,7 @@ export function BetaMediaPreview({ identity, sourceScope, visible = true, inline
       >
         <DialogHeader className="pr-8 text-left">
           <DialogTitle className="break-all text-base">{fileName}</DialogTitle>
-          <DialogDescription>只读音频预览 · 原件保持不变</DialogDescription>
+          <DialogDescription>{format?.kind === 'video' ? '视频' : '音频'}预览 · 原件保持不变</DialogDescription>
         </DialogHeader>
         {mediaControls}
       </DialogContent>

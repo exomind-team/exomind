@@ -1,3 +1,4 @@
+import { editComposer, readComposer } from './composer-dom';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaApp } from '../../../src/beta/BetaApp';
@@ -100,7 +101,7 @@ describe('profile archive workspace integration', () => {
     client.profiles.mockResolvedValueOnce(originalList).mockResolvedValue([...originalList, { profile_id: PROFILE, display_name: '导入的旅行' }]);
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
     const input = await screen.findByRole('textbox', { name: '记录当下' });
-    fireEvent.change(input, { target: { value: '导入期间保留的草稿' } });
+    editComposer(input, '导入期间保留的草稿');
     fireEvent.click(screen.getByRole('button', { name: /^打开档案：/ }));
     fireEvent.click(await screen.findByRole('button', { name: '档案备份与导入' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认导入' }));
@@ -109,7 +110,7 @@ describe('profile archive workspace integration', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭档案备份与导入' }));
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.getByRole('textbox', { name: '记录当下' })).toBe(input);
-    expect(input).toHaveValue('导入期间保留的草稿');
+    expect(readComposer(input)).toBe('导入期间保留的草稿');
     expect(client.capture).not.toHaveBeenCalled();
     expect(client.provisionProfile).not.toHaveBeenCalled();
   });

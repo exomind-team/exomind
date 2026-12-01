@@ -59,6 +59,9 @@ export interface BetaMessageActionsProps {
   eventId: string;
   align: 'start' | 'end';
   onQuote?: (source: BetaMessageReferenceSource) => void;
+  onReply?: () => void;
+  onAnnotate?: () => void;
+  hasSelection?: boolean;
   referenceLabel?: string;
   referenceMetadata?: string;
   onCorrect?: () => void;
@@ -137,6 +140,7 @@ export function BetaMessageActions({
   eventId,
   align,
   onQuote,
+  onReply, onAnnotate, hasSelection = false,
   referenceLabel,
   referenceMetadata,
   onCorrect,
@@ -240,6 +244,8 @@ export function BetaMessageActions({
       >
         操作
       </Button>
+      {hasSelection && onAnnotate && <Button type="button" size="sm" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
+        onMouseDown={event => event.preventDefault()} onClick={onAnnotate}><PencilLine aria-hidden="true" />批注选中文本</Button>}
       <div id={actionsId} hidden={!expanded} className={'flex w-full min-w-0 max-w-full flex-wrap items-center gap-1 ' + (align === 'end' ? 'justify-end' : 'justify-start')}>
         <Button
           type="button"
@@ -265,6 +271,10 @@ export function BetaMessageActions({
           <Link2 aria-hidden="true" />
           <span>复制档案内链接</span>
         </Button>
+        {onReply && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
+          onClick={() => { setExpanded(false); onReply(); }}><Quote aria-hidden="true" />回复</Button>}
+        {onAnnotate && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
+          onMouseDown={event => event.preventDefault()} onClick={() => { setExpanded(false); onAnnotate(); }}><PencilLine aria-hidden="true" />批注</Button>}
         {onQuote && referenceUri && (content.trim().length > 0 || referenceLabel?.trim() || referenceMetadata?.trim()) ? (
           <Button
             type="button"

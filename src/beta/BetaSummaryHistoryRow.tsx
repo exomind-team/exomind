@@ -33,7 +33,7 @@ export function BetaSummaryHistoryRow({record,api,revision,now,dateMode,onInspec
   return<div ref={host}><ChatMessageRowView eventId={record.event_id} timelineKind="summary/1" tone="agent-feedback" onBubbleBlankClick={onBubbleBlankClick} located={located}
     avatar={<Avatar className="mt-0.5 h-8 w-8 shrink-0"><AvatarFallback className="bg-violet-600 text-white"><Sparkles size={16}/></AvatarFallback></Avatar>}
     metadata={<><span className="text-xs font-semibold text-strong">{summaryArtifactLabel(record.artifact_kind)}</span><EventTimestamp timestamp={record.occurred_at_ms} now={now} mode={dateMode}/>{valid&&qualified&&<span>{qualified.artifact.current?'当前版本':'历史版本'}</span>}</>}
-    content={<div className="space-y-3"><BetaSummaryBody narrative={record.output.narrative}/>
+    content={<div className="space-y-3"><div data-citation-source={record.event_id}><BetaSummaryBody narrative={record.output.narrative}/></div>
       {(!valid||loading)&&<p role="status" className="text-xs text-muted">{loading?'正在核对当前状态…':'当前状态尚未确认，正文已保留'}</p>}
       {!!record.output.evidence.length&&<details className="text-xs text-muted"><summary className="cursor-pointer py-1">查看引用来源 · {record.output.evidence.length} 条</summary>
         <div className="mt-1 flex flex-wrap gap-1">{record.output.evidence.map((id,index)=>{const source=sources.get(id);return source?<Button key={id} variant="ghost" size="sm" disabled={!onOpenSource} onClick={()=>onOpenSource?.(source)}>来源 {index+1} · {id.slice(0,8)}</Button>:<span key={id}>引用来源尚未确认</span>;})}</div>

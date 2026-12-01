@@ -1,4 +1,9 @@
-import type { HTMLAttributes, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Pencil, Reply } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { parseBetaCitationBody, type BetaCitation, type BetaCitationSegment } from './citation-markers';
+import type { BetaMessageReferenceIdentity } from './message-references';
 import type { Root } from 'mdast';
 import type { Plugin } from 'unified';
 import ReactMarkdown from 'react-markdown';
@@ -10,6 +15,8 @@ import 'katex/dist/katex.min.css';
 
 type AstNode = {
   type: string;
+  url?: string;
+  position?: { start: { offset?: number }; end: { offset?: number } };
   value?: string;
   children?: AstNode[];
   data?: {
@@ -140,7 +147,141 @@ function splitLeadingFrontmatter(content: string): { frontmatter: string | null;
   return { frontmatter: match[1], body: normalized.slice(match[0].length) };
 }
 
+export type BetaCitationMode = 'inline' | 'below' | 'compact';
+
+interface BetaCaptureMarkdownProps {
+  content: string;
+  citationMode?: BetaCitationMode;
+  onLocateCitation?: (source: BetaMessageReferenceIdentity) => void;
+  citationSourceLabel?: (source: BetaMessageReferenceIdentity) => string | undefined;
+  belowTarget?: HTMLElement | null;
+}
+
+type CitationOccurrence = Extract<BetaCitationSegment, { type: 'citation' }>;
+interface Projection {
+  body: string;
+  mode: BetaCitationMode;
+  occurrences: Map<number, CitationOccurrence>;
+}
+
+// Let remark determine the actual document structure. Replace only a link whose
+// exact source span was recognized by the same scanner as the composer. Lists,
+// tables, paragraph breaks, math and code therefore keep their normal grammar.
+const projectCitations: Plugin<[Projection], Root> = (projection) => (root) => {
+  const detached: AstNode[] = [];
+  function visit(node: AstNode) {
+    if (!node.children) return;
+    const children: AstNode[] = [];
+    for (const child of node.children) {
+      if (child.type === 'link' && child.url?.toLowerCase().startsWith('exomind-citation://')) {
+        const start = child.position?.start.offset;
+        const end = child.position?.end.offset;
+        const match = start === undefined ? undefined : projection.occurrences.get(start);
+        if (match && match.end === end) {
+          const token: AstNode = {
+            type: 'emphasis', children: [],
+            data: { hName: 'span', hProperties: { 'data-beta-citation': String(start) } },
+          };
+          (projection.mode === 'inline' ? children : detached).push(token);
+        } else if (start !== undefined && end !== undefined) {
+          children.push({ type: 'text', value: projection.body.slice(start, end) });
+        }
+      } else {
+        visit(child);
+        children.push(child);
+      }
+    }
+    node.children = children;
+  }
+  const tree = root as unknown as AstNode;
+  visit(tree);
+  if (detached.length > 0 && tree.children) {
+    const group: AstNode = {
+      type: 'paragraph', children: detached,
+      data: { hName: 'div', hProperties: { 'data-beta-citation-group': projection.mode } },
+    };
+    if (projection.mode === 'below') tree.children.push(group);
+    else tree.children.unshift(group);
+  }
+};
+
+interface CitationView extends BetaCaptureMarkdownProps {
+  projection: Projection;
+  showOriginal: (citations: BetaCitation[]) => void;
+}
+const CitationContext = createContext<CitationView | null>(null);
+
+function CitationCard({ citation, view }: { citation: BetaCitation; view: CitationView }) {
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const consumed = useRef(false);
+  const clearTimer = () => clearTimeout(timer.current);
+  useEffect(() => clearTimer, []);
+  const label = citation.kind === 'annotation' ? '批注' : '回复';
+  const Icon = citation.kind === 'annotation' ? Pencil : Reply;
+  const source = view.citationSourceLabel?.(citation) || citation.eventId;
+  const compact = view.projection.mode === 'compact';
+  // Compact cards belong to the same group. Read only the sibling card offsets
+  // emitted by remark (never derive a source identity from user-visible labels).
+  function openOriginal(element: HTMLElement) {
+    clearTimer();
+    consumed.current = true;
+    const siblings = element.closest('[data-beta-citation-group]')?.querySelectorAll('[data-citation-offset]');
+    const entries = Array.from(siblings ?? []).flatMap(node => {
+      const occurrence = view.projection.occurrences.get(Number(node.getAttribute('data-citation-offset')));
+      return occurrence ? [occurrence.citation] : [];
+    });
+    view.showOriginal(entries.length ? entries : [citation]);
+  }
+  return (
+    <button type="button" aria-label={label + ' · ' + source}
+      className={'mx-0.5 my-0.5 inline-flex max-w-full flex-col items-start rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-left align-middle text-xs text-stone-700 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 ' + (compact ? 'max-w-64' : '')}
+      onClick={event => {
+        event.stopPropagation();
+        if (consumed.current) { consumed.current = false; return; }
+        if (view.onLocateCitation) view.onLocateCitation({ profileId: citation.profileId, eventId: citation.eventId });
+        else openOriginal(event.currentTarget);
+      }}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation(); openOriginal(event.currentTarget); }}
+      onPointerDown={event => {
+        clearTimer();
+        consumed.current = false;
+        if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+          const element = event.currentTarget;
+          timer.current = setTimeout(() => openOriginal(element), 550);
+        }
+      }}
+      onPointerCancel={clearTimer} onPointerUp={clearTimer} onPointerLeave={clearTimer}
+      onKeyDown={event => {
+        if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+          event.preventDefault(); openOriginal(event.currentTarget);
+        } else if (event.key === 'Enter' || event.key === ' ') consumed.current = false;
+      }}
+    >
+      <span className="flex min-w-0 max-w-full items-center gap-1 font-medium">
+        <Icon size={13} aria-hidden="true" />{label}<span className="truncate font-normal text-muted">{source}</span>
+      </span>
+      <span className={compact ? 'line-clamp-1 break-words' : 'whitespace-pre-wrap break-words'}>{citation.text}</span>
+      {citation.kind === 'annotation' && <span className={'mt-0.5 border-l-2 border-[#C75B3A] pl-1.5 ' + (compact ? 'line-clamp-1' : 'whitespace-pre-wrap')}>{citation.comment}</span>}
+    </button>
+  );
+}
+
 const markdownComponents = {
+  span: ({ node: _node, children, ...props }: HTMLAttributes<HTMLSpanElement> & { node?: unknown; 'data-beta-citation'?: string }) => {
+    const view = useContext(CitationContext);
+    const offset = props['data-beta-citation'];
+    const occurrence = offset === undefined ? undefined : view?.projection.occurrences.get(Number(offset));
+    return view && occurrence
+      ? <span data-citation-offset={offset}><CitationCard citation={occurrence.citation} view={view} /></span>
+      : <span {...props}>{children}</span>;
+  },
+  div: ({ node: _node, children, ...props }: HTMLAttributes<HTMLDivElement> & { node?: unknown; 'data-beta-citation-group'?: string }) => {
+    const view = useContext(CitationContext);
+    const mode = props['data-beta-citation-group'];
+    if (!mode) return <div {...props}>{children}</div>;
+    const group = <div data-beta-citation-group={mode} className="my-1 flex flex-wrap items-start gap-1">{children}</div>;
+    return mode === 'below' && view?.belowTarget ? createPortal(group, view.belowTarget) : group;
+  },
   h1: ({ children }: { children?: ReactNode }) => <h1 className="my-1 text-base font-semibold leading-snug text-strong">{children}</h1>,
   h2: ({ children }: { children?: ReactNode }) => <h2 className="my-1 text-sm font-semibold leading-snug text-strong">{children}</h2>,
   h3: ({ children }: { children?: ReactNode }) => <h3 className="my-1 text-sm font-semibold leading-snug text-strong">{children}</h3>,
@@ -190,10 +331,21 @@ const markdownComponents = {
  * Raw HTML stays disabled. Obsidian wikilinks are intentionally left as text
  * until Beta has an explicit profile-scoped note/event resolver.
  */
-export function BetaCaptureMarkdown({ content }: { content: string }) {
+export function BetaCaptureMarkdown(props: BetaCaptureMarkdownProps) {
+  const { content, citationMode = 'inline' } = props;
   const { frontmatter, body } = splitLeadingFrontmatter(content);
+  const occurrences = useMemo(() => {
+    const lookup = new Map<number, CitationOccurrence>();
+    for (const segment of parseBetaCitationBody(body)) {
+      if (segment.type === 'citation') lookup.set(segment.start, segment);
+    }
+    return lookup;
+  }, [body]);
+  const projection = { body, mode: citationMode, occurrences };
+  const [originals, setOriginals] = useState<BetaCitation[]>([]);
 
   return (
+    <CitationContext.Provider value={{ ...props, projection, showOriginal: setOriginals }}>
     <div className="beta-capture-markdown exomind-selectable min-w-0 max-w-full break-words text-[13px] leading-relaxed [overflow-wrap:anywhere] [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden">
       {frontmatter !== null && (
         <details className="mb-2 text-xs text-muted">
@@ -210,6 +362,7 @@ export function BetaCaptureMarkdown({ content }: { content: string }) {
             [remarkGfm, { singleTilde: false }],
             remarkBreaks,
             remarkMath,
+            [projectCitations, projection],
             highlightObsidianSyntax,
             obsidianCallouts,
           ]}
@@ -220,5 +373,17 @@ export function BetaCaptureMarkdown({ content }: { content: string }) {
         </ReactMarkdown>
       ) : null}
     </div>
+    {originals.length > 0 && <Dialog open onOpenChange={open => { if (!open) setOriginals([]); }}>
+      <DialogContent className="max-h-[80dvh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <DialogTitle>引用原文</DialogTitle>
+        <DialogDescription>引用时保存的文本与批注</DialogDescription>
+        {originals.map((c, index) => <div key={index} className="min-w-0 border-l-2 border-stone-300 pl-3">
+          <p className="text-xs text-muted">{c.kind === 'reply' ? '回复' : '批注'} · {props.citationSourceLabel?.(c) || c.eventId}</p>
+          <p className="whitespace-pre-wrap break-words">{c.text}</p>
+          {c.kind === 'annotation' && <p className="mt-1 whitespace-pre-wrap break-words text-secondary">{c.comment}</p>}
+        </div>)}
+      </DialogContent>
+    </Dialog>}
+    </CitationContext.Provider>
   );
 }

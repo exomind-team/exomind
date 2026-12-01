@@ -1,3 +1,4 @@
+import { AttachmentPreviewError } from './attachment-preview-error';
 /** Preview decode/render allocation has its own budget; downloads keep theirs. */
 export const MAX_TEXT_PREVIEW_BYTES = 1024 * 1024;
 export const TEXT_PREVIEW_BUDGET_MESSAGE = `文本预览最多读取 ${MAX_TEXT_PREVIEW_BYTES / (1024 * 1024)} MiB；原件保持不变，可继续使用现有原件操作`;
@@ -33,23 +34,23 @@ export function isTextPreviewCandidate(fileName: string, mediaType: string): boo
 }
 
 /** Decodes only strict UTF-8 text. It never interprets markup or executes content. */
-export async function decodeTextPreview(blob: Blob, expectedByteLength = blob.size): Promise<string> {
+export async function decodeTextPreview(blob: Blob, expectedByteLength = blob.size, truncated = false): Promise<string> {
   if (!Number.isSafeInteger(expectedByteLength) || expectedByteLength < 0 || blob.size !== expectedByteLength) {
-    throw new Error('原件读取长度与记录不一致；未显示预览，原件保持不变');
+    throw new AttachmentPreviewError('原件读取长度与记录不一致；未显示预览，原件保持不变');
   }
   if (blob.size > MAX_TEXT_PREVIEW_BYTES) {
-    throw new Error(TEXT_PREVIEW_BUDGET_MESSAGE);
+    throw new AttachmentPreviewError(TEXT_PREVIEW_BUDGET_MESSAGE);
   }
 
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  if (bytes.byteLength !== expectedByteLength) throw new Error('原件读取不完整；未显示预览，原件保持不变');
+  if (bytes.byteLength !== expectedByteLength) throw new AttachmentPreviewError('原件读取不完整；未显示预览，原件保持不变');
 
   let text: string;
   try {
     // Keep the signature in the decoded string, then remove exactly one leading BOM.
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes, { stream: truncated });
   } catch {
-    throw new Error('原件不是有效的 UTF-8 文本；未显示预览，原件保持不变');
+    throw new AttachmentPreviewError('原件不是有效的 UTF-8 文本；未显示预览，原件保持不变');
   }
   if (text.startsWith('\uFEFF')) text = text.slice(1);
 
@@ -57,7 +58,7 @@ export async function decodeTextPreview(blob: Blob, expectedByteLength = blob.si
     const point = character.codePointAt(0)!;
     const allowedControl = point === 0x09 || point === 0x0a || point === 0x0c || point === 0x0d || point === 0x1b;
     if (point === 0 || point === 0x7f || point >= 0x80 && point <= 0x9f || point < 0x20 && !allowedControl) {
-      throw new Error('原件包含二进制控制字节，不适合作为文本预览；原件保持不变');
+      throw new AttachmentPreviewError('原件包含二进制控制字节，不适合作为文本预览；原件保持不变');
     }
   }
   return text;

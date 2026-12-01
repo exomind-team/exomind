@@ -1,3 +1,4 @@
+import { editComposer, readComposer } from './composer-dom';
 import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -273,7 +274,7 @@ describe('Beta period history wiring', () => {
     await user.click(within(group).getByRole('button', { name: '日' }));
     await waitFor(() => expect(client.timelinePeriodPage).toHaveBeenCalledTimes(1));
     const draft = screen.getByRole('textbox', { name: '记录当下' });
-    fireEvent.change(draft, { target: { value: 'unsent note remains' } });
+    editComposer(draft, 'unsent note remains');
     const history = screen.getByLabelText('记录历史');
     Object.defineProperties(history, {
       scrollHeight: { configurable: true, value: 1_200 },
@@ -301,7 +302,7 @@ describe('Beta period history wiring', () => {
       });
     });
     expect(screen.queryByText('stale day record')).not.toBeInTheDocument();
-    expect(draft).toHaveValue('unsent note remains');
+    expect(readComposer(draft)).toBe('unsent note remains');
     expect(history.scrollTop).toBe(300);
   });
 

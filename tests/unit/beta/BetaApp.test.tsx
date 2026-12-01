@@ -1,3 +1,4 @@
+import { editComposer, readComposer } from './composer-dom';
 import { selectField } from './select-field';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -35,7 +36,7 @@ describe('Beta React entry', () => {
     expect(await screen.findByRole('heading',{name:'系统分享已接收'})).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button',{name:'添加到「我的档案」草稿'}));
-    await waitFor(()=>expect(input).toHaveValue('https://example.test/article'));
+    await waitFor(()=>expect(readComposer(input)).toBe('https://example.test/article'));
     await waitFor(()=>expect(screen.queryByRole('heading',{name:'系统分享已接收'})).not.toBeInTheDocument());
     expect(shared.acknowledgeText).toHaveBeenCalledWith('share-link-1','p');
     expect(client.capture).not.toHaveBeenCalled();
@@ -115,7 +116,7 @@ describe('Beta React entry', () => {
     const input=await screen.findByRole('textbox',{name:'记录当下'});
     const history=screen.getByLabelText('记录历史');
     await waitFor(()=>expect(history).toHaveAttribute('aria-busy','false'));
-    fireEvent.change(input,{target:{value:'unsent while reading'}});
+    editComposer(input, 'unsent while reading');
     Object.defineProperties(history,{scrollHeight:{configurable:true,value:1000},clientHeight:{configurable:true,value:200}});
     history.scrollTop=300;fireEvent.scroll(history);
     const calls=client.eventsPage.mock.calls.length;
@@ -124,7 +125,7 @@ describe('Beta React entry', () => {
     expect(input).toBeInTheDocument();expect(input).not.toBeVisible();
     fireEvent.click(screen.getByRole('button',{name:'当下'}));
     expect(screen.getByRole('textbox',{name:'记录当下'})).toBe(input);
-    expect(input).toHaveValue('unsent while reading');expect(history.scrollTop).toBe(300);
+    expect(readComposer(input)).toBe('unsent while reading');expect(history.scrollTop).toBe(300);
     expect(client.eventsPage).toHaveBeenCalledTimes(calls);expect(client.capture).not.toHaveBeenCalled();
   });
   it('allows one StrictMode window to edit when lock grant and release settle asynchronously', async () => {
@@ -208,20 +209,20 @@ describe('Beta React entry', () => {
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} />);
     const input = await screen.findByRole('textbox', { name: '记录当下' });
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
-    fireEvent.change(input, { target: { value: 'old text' } }); fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    editComposer(input, 'old text'); fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(client.capture).toHaveBeenCalledTimes(1));
-    fireEvent.change(input, { target: { value: 'new text' } });
+    editComposer(input, 'new text');
     await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toBeEnabled());
     await selectField(screen.getByRole('combobox', { name: '当前档案' }),'q');
     await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveValue('q'));
-    fireEvent.change(await screen.findByRole('textbox', { name: '记录当下' }), { target: { value: 'other profile' } });
+    editComposer(await screen.findByRole('textbox', { name: '记录当下' }), 'other profile');
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
     await act(async () => { flight.resolve(saved(client.capture.mock.calls[0][0])); await flight.promise; });
-    expect(screen.getByRole('textbox', { name: '记录当下' })).toHaveValue('other profile');
+    expect(readComposer(screen.getByRole('textbox', { name: '记录当下' }))).toBe('other profile');
     await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toBeEnabled());
     await selectField(screen.getByRole('combobox', { name: '当前档案' }),'p');
     await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveValue('p'));
-    expect(await screen.findByRole('textbox', { name: '记录当下' })).toHaveValue('new text');
+    expect(readComposer(await screen.findByRole('textbox', { name: '记录当下' }))).toBe('new text');
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
   });
   it('starts a clean next draft as soon as a capture snapshot is frozen', async () => {
@@ -232,17 +233,17 @@ describe('Beta React entry', () => {
     const input = await screen.findByRole('textbox', { name: '记录当下' });
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
 
-    fireEvent.change(input, { target: { value: 'submitted snapshot' } });
+    editComposer(input, 'submitted snapshot');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(client.capture).toHaveBeenCalledTimes(1));
-    expect(input).toHaveValue('');
+    expect(readComposer(input)).toBe('');
 
-    fireEvent.change(input, { target: { value: 'independent next draft' } });
+    editComposer(input, 'independent next draft');
     await act(async () => {
       flight.resolve(saved(client.capture.mock.calls[0][0]));
       await flight.promise;
     });
-    expect(input).toHaveValue('independent next draft');
+    expect(readComposer(input)).toBe('independent next draft');
     expect(client.capture.mock.calls[0][0].text).toBe('submitted snapshot');
   });
   it('discards a stale history response after selecting another profile', async () => {
@@ -282,10 +283,10 @@ describe('Beta React entry', () => {
     const client = fakeClient(); render(<BetaApp intentJournal={memoryIntentJournal()} client={client} />);
     const input = await screen.findByRole('textbox', { name: '记录当下' });
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
-    fireEvent.change(input, { target: { value: 'saved' } }); fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    editComposer(input, 'saved'); fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByText('本机已保存')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
-    fireEvent.change(input, { target: { value: 'new unsent' } });
+    editComposer(input, 'new unsent');
     expect(screen.queryByText('本机已保存')).not.toBeInTheDocument();
   });
 });

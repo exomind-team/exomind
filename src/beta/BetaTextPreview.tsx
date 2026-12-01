@@ -1,8 +1,9 @@
+import { highlightPreviewPage, previewLanguage } from './text-preview-highlight';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { errorMessage } from './drafts';
+import { previewFailureMessage } from './attachment-preview-error';
 import {
   decodeTextPreview,
   isTextPreviewCandidate,
@@ -24,7 +25,7 @@ type TextPreviewState = {
 type TextPreviewRequest = { identity: string; sourceScope?: object; byteLength: number };
 
 /** Explicit, read-only text preview. The caller must provide fully verified local bytes. */
-export function BetaTextPreview({ identity, sourceScope, visible = true, fileName, mediaType, byteLength, load }: {
+export function BetaTextPreview({ identity, sourceScope, visible = true, fileName, mediaType, byteLength, load, loadPrefix }: {
   identity: string;
   sourceScope?: object;
   visible?: boolean;
@@ -32,9 +33,12 @@ export function BetaTextPreview({ identity, sourceScope, visible = true, fileNam
   mediaType: string;
   byteLength: number;
   load: () => Promise<Blob>;
+  loadPrefix?: (limit: number, current: () => boolean) => Promise<Blob>;
 }) {
   const loader = useRef(load);
   loader.current = load;
+  const prefixLoader = useRef(loadPrefix);
+  prefixLoader.current = loadPrefix;
   const trigger = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLPreElement>(null);
   const openedScope = useRef<TextPreviewRequest | null>(null);
@@ -66,7 +70,9 @@ export function BetaTextPreview({ identity, sourceScope, visible = true, fileNam
       setState({ identity, sourceScope, byteLength, status: 'error', error: '原件大小信息无效；未读取原件' });
       return;
     }
-    if (byteLength > MAX_TEXT_PREVIEW_BYTES) {
+    const truncated = byteLength > MAX_TEXT_PREVIEW_BYTES;
+    const readPrefix = prefixLoader.current;
+    if (truncated && !readPrefix) {
       setState({ identity, sourceScope, byteLength, status: 'error', error: TEXT_PREVIEW_BUDGET_MESSAGE });
       return;
     }
@@ -78,9 +84,9 @@ export function BetaTextPreview({ identity, sourceScope, visible = true, fileNam
     const read = loader.current;
     void (async () => {
       try {
-        const blob = await read();
+        const blob = truncated && readPrefix ? await readPrefix(MAX_TEXT_PREVIEW_BYTES, () => owns(requested)) : await read();
         if (!owns(requested)) return;
-        const text = await decodeTextPreview(blob, byteLength);
+        const text = await decodeTextPreview(blob, Math.min(byteLength, MAX_TEXT_PREVIEW_BYTES), truncated);
         if (!owns(requested)) return;
         request.current = null;
         setPageIndex(0);
@@ -88,7 +94,7 @@ export function BetaTextPreview({ identity, sourceScope, visible = true, fileNam
       } catch (failure) {
         if (!owns(requested)) return;
         request.current = null;
-        setState({ identity, sourceScope, byteLength, status: 'error', error: errorMessage(failure) });
+        setState({ identity, sourceScope, byteLength, status: 'error', error: previewFailureMessage(failure) });
       } finally {
         if (request.current === requested) request.current = null;
       }
@@ -123,8 +129,10 @@ export function BetaTextPreview({ identity, sourceScope, visible = true, fileNam
   const pageCount = bound?.status === 'ready' ? textPreviewPageCount(text) : 1;
   const page = bound?.status === 'ready' ? textPreviewPage(text, pageIndex) : '';
 
+  const language = previewLanguage(fileName, mediaType);
   return <>
     <Button
+      data-beta-attachment-primary
       ref={trigger}
       type="button"
       variant="ghost"
@@ -157,7 +165,7 @@ export function BetaTextPreview({ identity, sourceScope, visible = true, fileNam
       >
         <DialogHeader className="pr-8 text-left">
           <DialogTitle className="break-all text-base">{fileName}</DialogTitle>
-          <DialogDescription>只读预览 · 原件保持不变</DialogDescription>
+          <DialogDescription>{language} · 只读预览</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-3">
           {bound?.status === 'loading' && <p role="status" className="shrink-0 text-sm text-muted">正在读取并校验本机原件…</p>}
@@ -166,6 +174,7 @@ export function BetaTextPreview({ identity, sourceScope, visible = true, fileNam
             <Button type="button" variant="outline" size="sm" onClick={startRead}>重试预览</Button>
           </div>}
           {bound?.status === 'ready' && <>
+            {byteLength > MAX_TEXT_PREVIEW_BYTES && <p role="status" className="text-xs text-muted">仅预览前 1 MiB；原件保留完整。</p>}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
               {pageCount > 1 && <p role="status" aria-live="polite" className="text-xs text-muted">分段 {pageIndex + 1} / {pageCount}</p>}
               {pageCount > 1 && <div className="flex gap-2">
@@ -175,7 +184,9 @@ export function BetaTextPreview({ identity, sourceScope, visible = true, fileNam
             </div>
             {text.length === 0
               ? <p role="status" className="rounded-xl border border-[#E7E5E4] bg-[#FCFBFA] px-3 py-4 text-sm text-muted dark:border-[#292524] dark:bg-[#120F0D]">此原件为空。</p>
-              : <pre ref={body} data-testid="beta-text-preview-body" aria-label={`文本内容 ${fileName}`} className="beta-ui min-h-0 max-h-[70dvh] w-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-[#E7E5E4] bg-[#FCFBFA] p-3 font-mono text-xs leading-5 text-[#292524] whitespace-pre-wrap break-words [overflow-wrap:anywhere] dark:border-[#292524] dark:bg-[#120F0D] dark:text-[#FAFAF9]">{page}</pre>}
+              : <pre ref={body} data-testid="beta-text-preview-body" aria-label={`文本内容 ${fileName}`} className="beta-ui min-h-0 max-h-[70dvh] w-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-[#E7E5E4] bg-[#FCFBFA] p-3 font-mono text-xs leading-5 text-[#292524] whitespace-pre-wrap break-words [overflow-wrap:anywhere] dark:border-[#292524] dark:bg-[#120F0D] dark:text-[#FAFAF9]">{highlightPreviewPage(page, language).map((token, i) =>
+                token.style ? <span key={i} className={token.style === 'accent' ? 'font-semibold text-brand-accent' : token.style === 'string' ? 'text-teal-800 dark:text-teal-300' : 'text-violet-800 dark:text-violet-300'}>{token.text}</span> : token.text
+              )}</pre>}
           </>}
         </div>
       </DialogContent>

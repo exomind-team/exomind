@@ -1,6 +1,8 @@
+import { editComposer, readComposer } from './composer-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
+import { BetaApiError } from '@/beta/api-error';
 import { asyncDraftLocks } from './fixtures';
 import { D, P, activeSnapshot, timeblockClient } from './timeblock-fixtures';
 import { BetaFocusTimer } from '@/beta/BetaFocusTimer';
@@ -25,7 +27,7 @@ describe('Beta daily workspace continuity', () => {
     const input = await screen.findByRole('textbox', { name: '记录当下' });
     const history = screen.getByLabelText('记录历史');
     await waitFor(() => expect(history).toHaveAttribute('aria-busy', 'false'));
-    fireEvent.change(input, { target: { value: '还在写的半句话' } });
+    editComposer(input, '还在写的半句话');
     Object.defineProperties(history, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { configurable: true, value: 200 } });
     history.scrollTop = 280; fireEvent.scroll(history);
     fireEvent.click(screen.getByRole('button', { name: '折叠记录' }));
@@ -36,7 +38,7 @@ describe('Beta daily workspace continuity', () => {
     fireEvent.click(screen.getByRole('button', { name: '隐藏专注' }));
     expect(history).not.toBeVisible();
     expect(screen.getByRole('textbox', { name: '记录当下' })).toBe(input);
-    expect(input).toHaveValue('还在写的半句话');
+    expect(readComposer(input)).toBe('还在写的半句话');
     fireEvent.click(screen.getByRole('button', { name: '恢复默认视图' }));
     expect(history).toBeVisible(); expect(history.scrollTop).toBe(280);
     expect(client.capture).not.toHaveBeenCalled(); expect(client.timeblocks.command).not.toHaveBeenCalled();
@@ -72,14 +74,46 @@ describe('Beta daily workspace continuity', () => {
   it('keeps a failed submission visible and retains its content when records are hidden', async () => {
     const client = timeblockClient(); client.profiles.mockResolvedValue([{ profile_id: P, display_name: '我的档案' }]);
     client.capture.mockRejectedValue(new Error('合成存储失败，原提交保留'));
+    client.receipt.mockResolvedValue(null);
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
     const input = await screen.findByRole('textbox', { name: '记录当下' });
     fireEvent.click(screen.getByRole('button', { name: '隐藏记录' }));
-    fireEvent.change(input, { target: { value: '不能被隐藏的失败记录' } });
+    editComposer(input, '不能被隐藏的失败记录');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('合成存储失败，原提交保留'));
-    expect(screen.getByRole('alert')).toBeVisible();
-    expect(screen.getByRole('textbox', { name: '记录当下' })).toHaveValue('不能被隐藏的失败记录');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toBeVisible();
+    expect(alert).toHaveTextContent('结果待确认，保留原命令以便查证');
+    expect(screen.queryByText(/合成存储失败，原提交保留/)).not.toBeInTheDocument();
+    expect(readComposer(screen.getByRole('textbox', { name: '记录当下' }))).toBe('不能被隐藏的失败记录');
+    expect(client.capture).toHaveBeenCalledTimes(1);
+    const original = client.capture.mock.calls[0][0];
+    expect(original).toMatchObject({ profile_id: P, text: '不能被隐藏的失败记录' });
+    fireEvent.click(screen.getByRole('button', { name: '查证并重试' }));
+    await waitFor(() => expect(client.receipt).toHaveBeenCalledWith(P, original.command_id));
+    await waitFor(() => expect(client.capture).toHaveBeenCalledTimes(2));
+    expect(client.capture.mock.calls[1][0]).toEqual(original);
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(readComposer(input)).toBe('不能被隐藏的失败记录');
+  });
+
+  it('explains a recognized capture error without exposing provider diagnostics', async () => {
+    const client = timeblockClient();
+    client.profiles.mockResolvedValue([{ profile_id: P, display_name: '我的档案' }]);
+    const diagnostic = 'synthetic-private-provider-detail';
+    client.capture.mockRejectedValue(new BetaApiError('storage_failed', diagnostic));
+    render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
+    const input = await screen.findByRole('textbox', { name: '记录当下' });
+    editComposer(input, '保留待查证的存储失败草稿');
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toBeVisible();
+    expect(alert).toHaveTextContent('存储操作失败');
+    expect(alert).toHaveTextContent('保留原命令以便查证');
+    expect(document.body).not.toHaveTextContent(diagnostic);
+    expect(screen.getByRole('button', { name: '查证并重试' })).toBeEnabled();
+    expect(readComposer(input)).toBe('保留待查证的存储失败草稿');
+    expect(client.capture).toHaveBeenCalledTimes(1);
+    expect(client.capture.mock.calls[0][0]).toMatchObject({ profile_id: P, text: '保留待查证的存储失败草稿' });
   });
 
   it('applies a recoverable session layout even if saving the device preference fails', async () => {
@@ -108,7 +142,7 @@ describe('Beta daily workspace continuity', () => {
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
     const before = client.eventsPage.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '隐藏记录' }));
-    fireEvent.change(input, { target: { value: '隐藏时仍然记录' } });
+    editComposer(input, '隐藏时仍然记录');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await screen.findByText('本机已保存');
     expect(client.eventsPage).toHaveBeenCalledTimes(before);

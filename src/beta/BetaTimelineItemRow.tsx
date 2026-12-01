@@ -17,7 +17,14 @@ import { betaTimeblockLabel } from './timeblock-label';
 import { OriginalDownloads } from './OriginalDownloads';
 import { BetaMessageActions, BetaMessageReferenceLinks } from './BetaMessageActions';
 import { stripBetaMessageReferencesForDisplay, type BetaMessageReferenceSource, type BetaMessageReferenceIdentity, type BetaMessageReference } from './message-references';
+import type { CitationSource, CitationSelection } from './citation-selection';
+import type { CitationDisplayMode } from './citation-display';
 interface BetaTimelineItemRowProps {
+  onReply?: (source: CitationSource) => void;
+  onAnnotate?: (source: CitationSource, selection?: CitationSelection) => void;
+  selection?: CitationSelection | null;
+  citationMode?: CitationDisplayMode;
+  citationSourceLabel?: (identity: BetaMessageReferenceIdentity) => string | undefined;
   item: BetaTimelineItem;
   client: BetaClient;
   deviceId: string;
@@ -83,6 +90,7 @@ export function BetaTimelineItemRow({
   recordsActive,
   deviceLabel,
   onQuote,
+  onReply, onAnnotate, selection, citationMode = 'inline', citationSourceLabel,
   onCorrect,
   onOpenReference,
   sourceLabel,
@@ -93,11 +101,12 @@ export function BetaTimelineItemRow({
   located = false,
 }: BetaTimelineItemRowProps) {
   const [messageActionsExpanded, setMessageActionsExpanded] = useState(false);
+  const [belowTarget, setBelowTarget] = useState<HTMLDivElement | null>(null);
   const capture = item.kind === 'capture' ? item.record : null;
   const timeblock = item.kind === 'timeblock' ? item.record : null;
   const captureText = capture?.text;
   const displayCaptureText = useMemo(
-    () => captureText ? stripBetaMessageReferencesForDisplay(captureText) : '',
+    () => captureText ? stripBetaMessageReferencesForDisplay(captureText, true) : '',
     [captureText],
   );
   const hasCaptureReferences = !!captureText && displayCaptureText !== captureText;
@@ -129,6 +138,8 @@ export function BetaTimelineItemRow({
   const exportChoices: TimelineExportChoice[] = !rangeExport ? [] : capture
     ? [{ selection: { kind: 'event', event_id: capture.event_id }, label: '此消息' }]
     : timeblock ? timeblockExportChoices(timeblock) : [];
+  const citationSource: CitationSource = { profileId: item.record.profile_id, eventId: item.record.event_id, body: actionContent };
+  const selected = selection?.eventId === citationSource.eventId ? selection : undefined;
   const messageActions = (
     <BetaMessageActions
       content={actionContent}
@@ -136,6 +147,9 @@ export function BetaTimelineItemRow({
       eventId={item.record.event_id}
       align={capture?.author_kind === 'human' ? 'end' : 'start'}
       onQuote={canQuote ? onQuote : undefined}
+      onReply={onReply && actionContent.trim() ? () => onReply(citationSource) : undefined}
+      onAnnotate={onAnnotate && actionContent.trim() ? () => onAnnotate(citationSource, selected) : undefined}
+      hasSelection={!!selected}
       onCorrect={capture && onCorrect ? () => onCorrect(capture) : undefined}
       referenceLabel={referenceLabel}
       referenceMetadata={referenceMetadata}
@@ -149,8 +163,9 @@ export function BetaTimelineItemRow({
     />
   );
   const toggleMessageActions = () => setMessageActionsExpanded(value => !value);
-  const captureAfterBubble = capture && (!!capture.tags?.length || !!capture.originals?.length)
+  const captureAfterBubble = capture && (citationMode === 'below' || !!capture.tags?.length || !!capture.originals?.length)
     ? <div className={`mt-1 flex max-w-full flex-col gap-1 ${capture.author_kind === 'human' ? 'items-end' : 'items-start'}`}>
+      {citationMode === 'below' && <div ref={setBelowTarget} className="max-w-full empty:hidden" />}
       <MessageTags tags={capture.tags ?? []} align={capture.author_kind === 'human' ? 'end' : 'start'} />
       {!!capture.originals?.length && (
         <OriginalDownloads
@@ -194,7 +209,8 @@ export function BetaTimelineItemRow({
         }
         content={displayCaptureText || hasCaptureReferences ? (
           <div className="min-w-0 max-w-full space-y-2">
-            {displayCaptureText ? <BetaCaptureMarkdown content={displayCaptureText} /> : null}
+            {displayCaptureText ? <div data-citation-source={event.event_id}><BetaCaptureMarkdown content={displayCaptureText}
+              citationMode={citationMode} belowTarget={belowTarget} onLocateCitation={onOpenReference} citationSourceLabel={citationSourceLabel} /></div> : null}
             <BetaMessageReferenceLinks value={event.text} onOpen={onOpenReference} sourceLabel={sourceLabel} />
           </div>
         ) : null}
@@ -222,7 +238,7 @@ export function BetaTimelineItemRow({
             <EventTimestamp timestamp={item.record.occurred_at_ms} now={now} mode={dateMode} />
           </>
         }
-        content={<p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{timeblockText}</p>}
+        content={<p data-citation-source={item.record.event_id} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{timeblockText}</p>}
         actions={messageActions}
       />
     );

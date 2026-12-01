@@ -7,11 +7,17 @@ import {
 } from '@/beta/media-preview';
 
 describe('verified media preview policy', () => {
-  it('defers video preview before probing a codec or reading media', () => {
+  it('checks video bounds and codec support before accepting a video for local preview', () => {
     const canPlayType = vi.fn(() => 'probably');
-    expect(evaluateMediaPreview({ fileName: 'clip.mp4', mediaType: 'video/mp4', byteLength: 1024, canPlayType }))
-      .toMatchObject({ kind: 'video-deferred' });
+    const video = { fileName: 'clip.mp4', mediaType: 'video/mp4; codecs="avc1"', byteLength: 1024, canPlayType };
+    expect(evaluateMediaPreview({ ...video, byteLength: 0 }).kind).toBe('empty');
+    expect(evaluateMediaPreview({ ...video, byteLength: MAX_MEDIA_PREVIEW_BYTES + 1 }).kind).toBe('too-large');
+    expect(evaluateMediaPreview({ ...video, fileName: 'clip.ogg' }).kind).toBe('unsupported-format');
     expect(canPlayType).not.toHaveBeenCalled();
+    expect(evaluateMediaPreview(video)).toEqual({ kind: 'supported', format: { kind: 'video', mimeType: 'video/mp4' } });
+    expect(canPlayType).toHaveBeenCalledWith('video/mp4; codecs="avc1"');
+    canPlayType.mockReturnValue('');
+    expect(evaluateMediaPreview(video).kind).toBe('unsupported-browser');
   });
   it.each([
     ['voice.wav', 'audio/wav', { kind: 'audio', mimeType: 'audio/wav' }],

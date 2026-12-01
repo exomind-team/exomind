@@ -1,3 +1,4 @@
+import { readComposer } from './composer-dom';
 import { selectField } from './select-field';
 import { act,cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
@@ -75,7 +76,7 @@ describe('Native private SQLite intent adapter and recovery',()=>{
     platform.native=true;platform.invoke.mockImplementation(async(name:string)=>name==='beta_read_local_intent'?cached('Native primary draft'):null);
     vi.stubGlobal('indexedDB',{databases:()=>{throw new Error('browser engine corruption');}});
     const client=fakeClient();const ui=render(<BetaApp client={client}/>);
-    try{expect(await screen.findByRole('textbox',{name:'记录当下'})).toHaveValue('Native primary draft');expect(client.capture).not.toHaveBeenCalled();}
+    try{expect(readComposer(await screen.findByRole('textbox',{name:'记录当下'}))).toBe('Native primary draft');expect(client.capture).not.toHaveBeenCalled();}
     finally{ui.unmount();await act(async()=>{await Promise.resolve();});}
   });
   it('offers explicit weak-cache recovery with an honest missing-recent-input warning and no auto capture',async()=>{
@@ -84,7 +85,7 @@ describe('Native private SQLite intent adapter and recovery',()=>{
     try{
       expect(await screen.findByRole('button',{name:'恢复旧缓存（保留原缓存）'})).toBeInTheDocument();expect(screen.queryByRole('textbox',{name:'记录当下'})).not.toBeInTheDocument();
       expect(screen.getByText(/^旧缓存可能缺少最近输入或原件源/)).toBeInTheDocument();expect(client.capture).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole('button',{name:'恢复旧缓存（保留原缓存）'}));expect(await screen.findByRole('textbox',{name:'记录当下'})).toHaveValue('older cached draft');
+      fireEvent.click(screen.getByRole('button',{name:'恢复旧缓存（保留原缓存）'}));expect(readComposer(await screen.findByRole('textbox',{name:'记录当下'}))).toBe('older cached draft');
       expect(localStorage.getItem(key)).toBe(raw);expect(journal.values.get(key)).toBe(raw);expect(client.capture).not.toHaveBeenCalled();
     }finally{ui.unmount();await act(async()=>{await Promise.resolve();});}
   });

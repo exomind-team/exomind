@@ -2,14 +2,20 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { BetaTimelineItemRow } from './BetaTimelineItemRow';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MutableRefObject } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
-import { FileText, PanelsTopLeft, X } from 'lucide-react';
+import { PanelsTopLeft, X } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
-import { NowInputRowView, resizeNowInputTextarea } from '@/ui/app/components/NowInputRowView';
+import { BetaComposerRow } from './BetaComposerRow';
+import { BetaCitationEditor, type BetaCitationEditorHandle } from './BetaCitationEditor';
+import { BetaCitationAnnotation, type AnnotationTarget } from './BetaCitationAnnotation';
+import { citationFromSource, currentCitationSelection, selectionOffsets, type CitationSelection, type CitationSource } from './citation-selection';
+import { serializeBetaCitation } from './citation-markers';
+import { useCitationMode } from './citation-display';
+import { BetaDeliveryFeedback, BetaFeedbackAdapters, type BetaCaptureFeedbackAdapters } from './BetaCaptureFeedback';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { EventDateDisplayMode } from '@/lib/eventlog/format-event-timestamp';
 import { nativeBetaClient, webBetaClient, type BetaClient, type BetaEvent, type BetaProfile, type BetaStatus, type BetaQuery } from './client';
-import { BetaDraftController, errorMessage } from './drafts';
+import { BetaDraftController, errorMessage, type PendingCapture } from './drafts';
 import { betaUuid } from './initialization';
 import { useBetaNow } from './date-clock';
 import { formatBetaPeriodWindow, resolveBetaPeriodWindow, shiftBetaPeriodAnchor, type BetaPeriodWindow, type BetaTimelinePeriod } from './period-window';
@@ -41,14 +47,14 @@ import { ProfileSwitchGuardGate } from './profile-switch-guard';
 import { nativeBetaDeadlineHandoffsClient, type BetaDeadlineHandoff, type BetaDeadlineHandoffsClient } from './deadline-handoff-client';
 import { describeDeadlineHandoff, useBetaDeadlineHandoff } from './deadline-handoff';
 import { clipboardImageFiles, readBetaClipboard } from './clipboard-images';
-import { BetaImagePreview } from './BetaImagePreview';
+import { BetaDraftAttachment } from './BetaDraftAttachment';
 import { BetaRuntimeLocation } from './BetaRuntimeLocation';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from '@/components/ui/toast-hook';
 import { betaDesktopPreferences } from './desktop-preferences';
 import { observeBetaTimeblockEnd, playBetaTimeblockEndSound } from './timeblock-end-sound';
-import { inputSendShortcutLabel, shouldSubmitOnEnter, useBetaInputSendMode } from './input-preferences';
+import { inputSendShortcutLabel, useBetaInputSendMode } from './input-preferences';
 import { BetaCaptureStatus } from './BetaCaptureStatus';
 import { BetaOriginalExportCenter } from './BetaOriginalExportCenter';
 import { BetaUserRangeExportControls } from './BetaUserRangeExportControls';
@@ -75,8 +81,39 @@ import { countPendingBetaShareHandoffs, useBetaShareHandoffQueue, type BetaShare
 
 const SESSION_KEY = 'exomind:beta:connection';
 
+// Capture errors can originate outside this process. Only publish local wording
+// for recognized codes; raw provider messages may contain draft text or paths.
+function captureFailureReason(code: string | undefined): string | undefined {
+  switch (code) {
+    case 'storage_failed': return '存储操作失败';
+    case 'draft_cache_unavailable': return '本机草稿暂存不可用';
+    case 'source_missing': return '附件本机源缺失';
+    case 'network_unavailable':
+    case 'network_error':
+    case 'offline': return '服务连接中断';
+    case 'timeout': return '等待服务响应超时';
+    default: return undefined;
+  }
+}
+
+function pendingCaptureMessage(item: PendingCapture): string {
+  if (item.state === 'pending') {
+    if (item.capture_attempted !== false) return '正在发送事件记录并等待回执确认';
+    return item.files?.some(file => file.state !== 'verified')
+      ? '已在本机排队；等待附件暂存完成，事件记录尚未提交' : '已在本机排队；事件记录尚未提交';
+  }
+  let status = '结果待确认，保留原命令以便查证';
+  if (item.state === 'failed') {
+    status = item.capture_attempted === false
+      ? (item.error_code === 'draft_cache_unavailable' ? '本机命令暂存未确认，记录尚未发送' : '附件尚未全部就绪，记录未提交')
+      : '记录提交结果待查证';
+  }
+  const reason = captureFailureReason(item.error_code);
+  return reason ? status + ' · ' + reason : status;
+}
+
 /** A separate entry: no legacy runtime/profile/event-store bootstrap. */
-export function BetaApp({ client: injected, sourceStore, intentJournal, intentPredecessor, peers: injectedPeers, handoffs: injectedHandoffs, shareHandoffs: injectedShareHandoffs }: { client?: BetaClient; sourceStore?: FileSourceStore; intentJournal?: LocalIntentJournal; intentPredecessor?:IntentPredecessor; peers?:BetaPeersClient|null; handoffs?:BetaDeadlineHandoffsClient|null; shareHandoffs?:BetaShareHandoffsClient|null }) {
+export function BetaApp({ client: injected, sourceStore, intentJournal, intentPredecessor, peers: injectedPeers, handoffs: injectedHandoffs, shareHandoffs: injectedShareHandoffs, feedbackAdapters }: { feedbackAdapters?: BetaCaptureFeedbackAdapters; client?: BetaClient; sourceStore?: FileSourceStore; intentJournal?: LocalIntentJournal; intentPredecessor?:IntentPredecessor; peers?:BetaPeersClient|null; handoffs?:BetaDeadlineHandoffsClient|null; shareHandoffs?:BetaShareHandoffsClient|null }) {
   useEffect(() => keepBetaEditableInViewport(), []);
   useBetaThemePresentation();
   const [native] = useState(() => isTauri());
@@ -105,8 +142,8 @@ export function BetaApp({ client: injected, sourceStore, intentJournal, intentPr
       setError(''); setClient(next);
     } catch (failure) { setError(errorMessage(failure)); }
   }
-  if (client) return <ConnectedBeta key={native ? 'native' : undefined} endpoint={!native && !injected ? endpoint : undefined} client={client} peers={peers} handoffs={handoffs} shareHandoffs={shareHandoffs} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor}
-    onDisconnect={!native && !injected ? () => { setClient(null); setToken(''); sessionStorage.removeItem(SESSION_KEY); } : undefined} />;
+  if (client) return <BetaFeedbackAdapters.Provider value={feedbackAdapters ?? {}}><ConnectedBeta key={native ? 'native' : undefined} endpoint={!native && !injected ? endpoint : undefined} client={client} peers={peers} handoffs={handoffs} shareHandoffs={shareHandoffs} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor}
+    onDisconnect={!native && !injected ? () => { setClient(null); setToken(''); sessionStorage.removeItem(SESSION_KEY); } : undefined} /></BetaFeedbackAdapters.Provider>;
   return <PageShell title="外心" subtitle="Beta · 连接本机服务" contentClassName="overflow-y-auto">
     <form onSubmit={connect} className="mx-auto flex max-w-lg flex-col gap-4 px-5 py-8">
       <label className="space-y-2 text-sm">服务地址<Input aria-label="服务地址" value={endpoint} onChange={event => setEndpoint(event.target.value)} placeholder="http://127.0.0.1:4310" required /></label>
@@ -165,7 +202,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   useEffect(() => {
     if (!inputFocusRequest || section !== 'now') return;
     const focus = () => {
-      const element = document.querySelector<HTMLTextAreaElement>('[data-beta-view="now"] textarea[data-testid="new-now-input-textarea"]');
+      const element = document.querySelector<HTMLElement>('[data-beta-view="now"] [data-testid="new-now-input-textarea"]');
       if (!element) return;
       // Preserve an active feedback/settings dialog and its unfinished input.
       if (!document.querySelector('[role="dialog"][data-state="open"]')) element.focus({ preventScroll: true });
@@ -708,12 +745,46 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
     }
     try {
       const receipt = commandId ? await controller.retry(commandId) : await controller.submit(profileId);
-      if (receipt && alive.current) setRevision(value => value + 1);
-    } catch (failure) { if (alive.current) setError(errorMessage(failure)); }
+      if (receipt && alive.current) { setUndoFile(null); setRevision(value => value + 1); }
+    } catch { if (alive.current) setError('提交结果未确认，请查看本地状态并重试。'); }
   }
   const draft = drafts.drafts[profileId];
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => { if (visible && textareaRef.current) window.dispatchEvent(new Event('beta:capture-input-ready')); }, [visible]);
+  const editorRef = useRef<BetaCitationEditorHandle>(null);
+  const citationMode = useCitationMode();
+  const [annotation, setAnnotation] = useState<AnnotationTarget | null>(null);
+  const [selection, setSelection] = useState<CitationSelection | null>(null);
+  const [undoFile, setUndoFile] = useState<{ name: string; restore: () => Promise<void> } | null>(null);
+  const confirmations = drafts.confirmed.filter(entry => entry.receipt.profile_id === profileId);
+  const latestConfirmation = confirmations[confirmations.length - 1];
+  function appendCitation(source: CitationSource, offsets: [number, number], comment?: string) {
+    if (!editorRef.current || source.profileId !== profileId) return false;
+    try {
+      const marker = serializeBetaCitation(citationFromSource(source, ...offsets, comment));
+      if (!editorRef.current.insertText(marker)) {
+        setError('当前输入正在组合或暂时不可编辑，请完成输入后重试。');
+        return false;
+      }
+      setMessageDraftNotice(comment === undefined ? '回复已加入待发送正文' : '批注已加入待发送正文');
+      requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); });
+      return true;
+    } catch {
+      setError('引用未加入。请检查来源和选区，文字及批注上限均为 8000 个字符，片段内不能嵌套引用。');
+      return false;
+    }
+  }
+  function requestAnnotation(source: CitationSource, selected?: CitationSelection) {
+    setAnnotation({ source, offsets: selected ? selectionOffsets(source.body, selected) : [0, source.body.length],
+      selectedText: selected?.text });
+  }
+  function citationLabel(identity: BetaMessageReferenceIdentity) {
+    const item = pageRef.current?.items.find(entry => entry.record.profile_id === identity.profileId && entry.record.event_id === identity.eventId)
+      ?? (messageLocation?.item?.record.event_id === identity.eventId && messageLocation.item.record.profile_id === identity.profileId ? messageLocation.item : undefined);
+    if (!item) return undefined;
+    const name = item.kind === 'capture' ? (item.record.author_kind === 'human' ? '我' : 'Agent 记录') :
+      item.kind === 'timeblock' ? '时间块' : '回顾';
+    return name + ' · ' + new Date(item.record.occurred_at_ms).toLocaleString();
+  }
+  useLayoutEffect(() => { if (visible && editorRef.current) window.dispatchEvent(new Event('beta:capture-input-ready')); }, [visible]);
   async function openMessageReference(reference:BetaMessageReferenceIdentity){
     messageLocationFlight.current?.abort.abort();
     const sequence=++messageLocationSequence.current;
@@ -805,10 +876,8 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   }
   function quoteMessage(source:BetaMessageReferenceSource){
     const currentText=controller.snapshot().drafts[profileId]?.text??'';
-    const textarea=textareaRef.current;
-    const editing=!!textarea&&document.activeElement===textarea;
-    const selectionStart=editing?Math.min(textarea!.selectionStart,currentText.length):currentText.length;
-    const selectionEnd=editing?Math.min(textarea!.selectionEnd,currentText.length):currentText.length;
+    const { start: selectionStart, end: selectionEnd } = editorRef.current?.getSelection() ??
+      { start: currentText.length, end: currentText.length };
     try{
       const inserted=insertBetaMessageReference(currentText,source);
       if(!inserted.inserted){setMessageDraftNotice('这条消息已在当前草稿中；可在引用列表中移除。');return;}
@@ -817,11 +886,10 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
       setMessageDraftNotice('引用已加入当前草稿');
       requestAnimationFrame(()=>{
         const latest=controller.snapshot().drafts[profileId];
-        if(!alive.current||!latest||latest.text!==inserted.text||latest.revision!==insertedRevision||!textareaRef.current)return;
-        textareaRef.current.focus({preventScroll:true});
+        if(!alive.current||!latest||latest.text!==inserted.text||latest.revision!==insertedRevision||!editorRef.current)return;
+        editorRef.current.focus({preventScroll:true});
         const mapDraftOffset=(offset:number)=>inserted.referencePrefixLength+Math.max(0,offset-inserted.removedLeadingWhitespace);
-        textareaRef.current.setSelectionRange(mapDraftOffset(selectionStart),mapDraftOffset(selectionEnd));
-        resizeNowInputTextarea(textareaRef.current);
+        editorRef.current.setSelectionRange(mapDraftOffset(selectionStart),mapDraftOffset(selectionEnd));
       });
     }catch(failure){setError(errorMessage(failure));}
   }
@@ -847,6 +915,7 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   const reselectTarget = useRef<string | null>(null);
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const clipboardFlight = useRef<object | null>(null);
+  const applyingClipboard = useRef(false);
   const clipboardPreSendFlight = useRef<QueuedClipboardPreSend|null>(null);
   const [pasteFeedback, setPasteFeedback] = useState<'idle' | 'success' | 'error'>('idle');
   const pasteTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -857,16 +926,7 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   }
   function insertComposerText(text: string) {
     if (!text) return;
-    const element = textareaRef.current;
-    const current = controller.snapshot().drafts[profileId]?.text ?? '';
-    const start = element?.selectionStart ?? current.length;
-    const end = element?.selectionEnd ?? current.length;
-    controller.setDraft(profileId, current.slice(0, start) + text + current.slice(end));
-    requestAnimationFrame(() => {
-      if (!alive.current || !textareaRef.current) return;
-      textareaRef.current.focus(); textareaRef.current.setSelectionRange(start + text.length, start + text.length);
-      resizeNowInputTextarea(textareaRef.current);
-    });
+    if (!editorRef.current?.insertText(text)) throw new Error('当前输入尚未就绪，请完成组合输入后重试。');
   }
   async function pasteClipboard(read: () => Promise<{ files: AttachmentSelection[]; text: string }>) {
     if (clipboardFlight.current) return;
@@ -880,7 +940,8 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
       // replace newer input with text captured for the earlier draft.
       if (result.text && revision !== (controller.snapshot().drafts[profileId]?.revision ?? 0)) throw new Error('草稿已变化，请再次粘贴；现有输入已保留');
       if (result.files.length && !client.originals) throw new Error('当前服务尚不支持附件原件');
-      insertComposerText(result.text);
+      applyingClipboard.current = true;
+      try { insertComposerText(result.text); } finally { applyingClipboard.current = false; }
       if (result.files.length) await controller.addFiles(profileId, result.files);
       if (alive.current && clipboardFlight.current === flight) {
         reportPaste('success');
@@ -912,7 +973,6 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
     }
   }
   useEffect(() => { void controller.resumeFiles(profileId); }, [controller, profileId]);
-  useLayoutEffect(() => resizeNowInputTextarea(textareaRef.current), [draft?.text]);
   const pending = drafts.pending.filter(item => item.command.profile_id === profileId && item.state !== 'committed');
   const busy = pending.some(item => item.state === 'pending' && item.draft_revision === draft?.revision);
   const preparing = draft?.files?.some(file => !file.original || file.state === 'preparing') ?? false;
@@ -957,20 +1017,15 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   function restoreComposerFocus(){
     requestAnimationFrame(()=>{
       if(!alive.current||!workspaceActive||!visible)return;
-      const element=textareaRef.current;
+      const element=editorRef.current?.element;
       if(!element?.isConnected)return;
       const active=document.activeElement as HTMLElement|null;
       const composer=element.closest('[data-testid="new-now-input-row"]');
       if(active&&active!==document.body&&active!==element&&!composer?.contains(active))return;
       element.focus({preventScroll:true});
-      const end=element.value.length;
-      element.setSelectionRange(end,end);
-      resizeNowInputTextarea(element);
+      const end=controller.snapshot().drafts[profileId]?.text.length ?? 0;
+      editorRef.current?.setSelectionRange(end,end);
     });
-  }
-  function insertComposerNewline(){
-    try{insertComposerText('\n');}
-    catch(failure){setError(errorMessage(failure));}
   }
   function submitAndRestoreComposerFocus(){
     const blocked=clipboardFlight.current||(!draft?.text.trim()&&!draft?.files?.length)||busy||clipboardBusy||!!preparingPreSendCurrent||!!drafts.persistenceError;
@@ -980,8 +1035,16 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   const currentCommitted = draft?.text === '' && drafts.confirmed.some(item => item.receipt.profile_id === profileId && item.draft_revision + 1 === draft.revision);
   const hasDraftContent = !!draft?.text.trim() || !!draft?.files?.length || !!draft?.tags?.length;
   const canQueueClipboardPreSend=!!clipboardFlight.current&&!busy&&!preparingPreSendCurrent&&!drafts.persistenceError;
-  const captureStatus = drafts.persistenceState === 'failed' ? 'error' : clipboardBusy || drafts.persistenceState === 'pending' || pending.length || preparingPreSendCurrent ? 'pending' : currentCommitted ? 'committed' : hasDraftContent ? 'draft' : 'idle';
+  const captureStatus = drafts.persistenceState === 'failed' || pending.some(item => item.state !== 'pending') ? 'error' : clipboardBusy || drafts.persistenceState === 'pending' || pending.length || preparingPreSendCurrent ? 'pending' : currentCommitted ? 'committed' : hasDraftContent ? 'draft' : 'idle';
   const dropRoot=useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const region = dropRoot.current;
+    if (!region || !workspaceActive) return;
+    const update = () => setSelection(currentCitationSelection(region));
+    document.addEventListener('selectionchange', update);
+    return () => document.removeEventListener('selectionchange', update);
+  }, [workspaceActive]);
+
   const mountDroppedFiles=useCallback(async(files:AttachmentSelection[])=>{if(!client.originals)throw new Error('当前服务尚不支持附件原件');await controller.addFiles(profileId,files);},[client,controller,profileId]);
   const dropError=useCallback((failure:unknown)=>{if(alive.current)setError(errorMessage(failure));},[]);
   const nativeDropOver=useNativeAttachmentDrop({root:dropRoot,active:workspaceActive,onFiles:mountDroppedFiles,onError:dropError});
@@ -995,6 +1058,8 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   function renderTimelineItem(item: BetaTimelineItem, revision: number, located=false) {
     return <BetaTimelineItemRow key={item.record.event_id} item={item} client={client}
       deviceId={deviceId} revision={revision} now={now} dateMode={mode} recordsActive={recordsActive}
+      selection={selection} citationMode={citationMode} citationSourceLabel={citationLabel}
+      onReply={source => appendCitation(source, [0, source.body.length])} onAnnotate={requestAnnotation}
       deviceLabel={deviceNames.label} onQuote={quoteMessage} onOpenReference={openMessageReference} rangeExport={rangeExportActions}
       exportMode={timelineMode === 'select-export'}
       located={located}
@@ -1105,15 +1170,15 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
       onChanged={()=>{if(alive.current)setRevision(value=>value+1);}} />
     <BetaSummaryTasksPanel open={reviewsOpen} onOpenChange={setReviewsOpen} client={client} deviceId={deviceId} profileId={profileId} target={reviewTarget} revision={page?.highwater??0} now={now} dateMode={mode} onConfigure={onConfigureSummary} onChanged={()=>{if(alive.current)setRevision(value=>value+1);}} onOpenSource={sourceReader||correctionSourceReader?source=>setSummarySource({profileId,source}):undefined} intentJournal={intentJournal} onOwner={owner=>{summaryOwner.current=owner;}}/>
     <BetaSummarySourceDialog profileId={profileId} sourceProfileId={summarySource?.profileId??null} source={summarySource?.source??null} reader={sourceReader} correctionReader={correctionSourceReader} onClose={()=>setSummarySource(null)} now={now} dateMode={mode}/>
-    <NowInputRowView
-      value={draft?.text ?? ''}
-      placeholder="记录此刻的想法…"
-      inputRef={textareaRef}
-      textareaLabel="记录当下"
-      voiceControl={client.originals ? <BetaAudioRecorder controller={audioRecorder} profileId={profileId} profileName={profileName} profileNameFor={profileNameFor} onAddFile={addRecordedFile} onReturnToProfile={onReturnToProfile}/> : false}
-      sendLabel={preparingPreSendCurrent?'预发送已排队':clipboardBusy?'预发送':'发送'}
-      onValueChange={(next, element) => { try {
-        const cancelledPreparingPreSend=preparingPreSendCurrent;
+    {annotation && <BetaCitationAnnotation target={annotation} onClose={() => { setAnnotation(null);
+      requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
+      onInsert={(range, comment) => appendCitation(annotation.source, range, comment)} />}
+    <BetaComposerRow
+      editor={<BetaCitationEditor ref={editorRef} value={draft?.text ?? ''} sendMode={inputSendMode}
+        onSubmit={submitAndRestoreComposerFocus} sourceLabel={citationLabel}
+        onEscape={() => { if (messageLocation) closeMessageLocation('reading'); }}
+        onChange={next => { try {
+        const cancelledPreparingPreSend=applyingClipboard.current ? null : preparingPreSendCurrent;
         if(cancelledPreparingPreSend){
           if(completingPreSend.current===cancelledPreparingPreSend)completingPreSend.current=null;
           if(clipboardPreSendFlight.current?.flight===cancelledPreparingPreSend.clipboardAttempt)clipboardPreSendFlight.current=null;
@@ -1122,15 +1187,7 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
         const cancelledPreSend = controller.setDraft(profileId, next);
         const notice = '上一条预发送已取消；原文与附件已恢复到当前草稿，尚未提交。';
         setMessageDraftNotice(cancelledPreSend?notice:cancelledPreparingPreSend?'预发送已取消：当前输入未发送；可以继续编辑当前草稿。':'');
-        resizeNowInputTextarea(element);
-      } catch (failure) { setError(errorMessage(failure)); } }}
-      onKeyDown={event => {
-        if(event.nativeEvent.isComposing)return;
-        if(shouldSubmitOnEnter(inputSendMode,event)){event.preventDefault();submitAndRestoreComposerFocus();return;}
-        if(inputSendMode==='enter-send'&&event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey){
-          event.preventDefault();insertComposerNewline();
-        }
-      }}
+      } catch { setError('草稿暂存失败，输入未确认。请保留窗口并重试。'); return false; } }}
       onPaste={event => {
         const files = clipboardImageFiles(event.clipboardData);
         if (!files.length) {if(isTauri()){event.preventDefault();void pasteClipboard(readBetaClipboard);}return;}
@@ -1139,9 +1196,16 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
         const text = event.clipboardData.getData('text/plain');
         void pasteClipboard(async () => ({ files, text }));
       }}
+      />}
+      hasContent={hasDraftContent || !!preparingPreSendCurrent || !!pending.length}
+      tags={<BetaCaptureTagsEditor tags={draft?.tags??[]} onChange={tags=>controller.setTags(profileId,tags)}/>}
+      showTags={!!draft?.tags?.length}
+      voiceControl={client.originals ? <BetaAudioRecorder controller={audioRecorder} profileId={profileId} profileName={profileName}
+        profileNameFor={profileNameFor} onAddFile={addRecordedFile} onInsertTranscript={insertComposerText}
+        onReturnToProfile={onReturnToProfile}/> : false}
+      sendLabel={preparingPreSendCurrent ? '预发送已排队' : clipboardBusy ? '预发送' : '发送'}
       onPasteClick={() => pasteClipboard(readBetaClipboard)}
       pasteFeedback={pasteFeedback}
-      pasteFailureLabel="未粘贴"
       onSend={submitAndRestoreComposerFocus}
       onAttachmentClick={client.originals ? () => {void chooseFiles();} : undefined}
       sendDisabled={((!draft?.text.trim() && !draft?.files?.length) && !canQueueClipboardPreSend) || busy || (clipboardBusy&&!canQueueClipboardPreSend) || !!preparingPreSendCurrent || !!drafts.persistenceError}
@@ -1149,7 +1213,6 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
        {shareHandoffs&&(shareQueue.handoffs.length>0||shareQueue.loading||shareQueue.error)&&<BetaShareHandoffInbox
          client={shareHandoffs} queue={{...shareQueue,refresh:refreshShareHandoffs}} controller={controller} profileId={profileId} profileName={profileName} profileNameFor={profileNameFor} onSwitchProfile={onReturnToProfile}/>
        }
-      <BetaCaptureTagsEditor tags={draft?.tags??[]} onChange={tags=>controller.setTags(profileId,tags)}/>
       <input ref={fileInput} type="file" multiple hidden aria-label="选择原件" onChange={event => {
         const selected = Array.from(event.target.files ?? []); event.target.value = '';
         const target = reselectTarget.current; reselectTarget.current = null;
@@ -1165,13 +1228,15 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
       {messageDraftNotice&&<p role="status" className="mb-2 text-xs text-secondary">{messageDraftNotice}</p>}
       {!!draft?.files?.length && <div className="mb-2 flex max-h-none flex-col gap-2 overflow-visible sm:max-h-[28dvh] sm:overflow-y-auto sm:overscroll-contain" aria-label="原件队列">
         {draft.files.length>1&&<p role="status" className="text-[11px] text-secondary">附件 {draft.files.filter(file=>file.state==='verified').length}/{draft.files.length} 件已校验；任何附件未就绪时，记录都不会提交。</p>}
-        {draft.files.map(file => <div key={file.id} className="flex items-center gap-2 rounded-2xl border border-[#E7E5E4] bg-white/90 px-3 py-2 shadow-sm dark:border-[#292524] dark:bg-[#1C1917]">
-          {file.original && <BetaImagePreview identity={`${deviceId}:${profileId}:${file.id}:${file.original.sha256}`} sourceScope={client} visible={workspaceActive} fileName={file.file_name} mediaType={file.media_type} byteLength={file.byte_length} load={() => controller.previewSource(profileId, file.id)} thumbnail />}
-          {(!file.original || !file.media_type.startsWith('image/')) && <FileText size={16} className="shrink-0 text-[#C75B3A] dark:text-[#FDBA74]" />}
+        {draft.files.map(file => <BetaDraftAttachment key={file.id}
+          className="flex items-center gap-2 rounded-2xl border border-border-card bg-card px-3 py-2 shadow-sm"
+          identity={JSON.stringify([deviceId,profileId,file.id,file.original?.sha256])} sourceScope={client}
+          visible={workspaceActive} ready={!!file.original} fileName={file.file_name} mediaType={file.media_type}
+          byteLength={file.byte_length} load={() => controller.previewSource(profileId, file.id)}>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-medium text-stone-700 dark:text-stone-100">{file.file_name}</p>
+            <p data-beta-attachment-name className="truncate text-xs font-medium text-stone-700 dark:text-stone-100">{file.file_name}</p>
             <p className="text-[10px] text-stone-500 dark:text-[#A8A29E]">{formatBytes(file.byte_length)} · {file.state === 'verified' ? '附件已校验就绪 · 记录尚未提交' : file.state === 'preparing' ? '正在复制并校验本机源…' : file.state === 'uploading' ? `正在暂存 ${formatBytes(file.next_offset)}` : file.state === 'source_missing' ? '本机源缺失，请重选' : '暂存未完成'}</p>
-            {file.message && <p role={file.state==='preparing'||file.state==='uploading'?'status':'alert'} className={file.state==='preparing'||file.state==='uploading'?'text-xs text-secondary':'text-xs text-destructive'}>{file.message}</p>}
+            {file.message && <p role={file.state==='preparing'||file.state==='uploading'?'status':'alert'} className={file.state==='preparing'||file.state==='uploading'?'text-xs text-secondary':'text-xs text-destructive'}>{file.state==='preparing'||file.state==='uploading'?file.message:'当前步骤未完成，可重试或重新选择原件。'}</p>}
             <BetaAttachmentProgress name={file.file_name} progress={drafts.fileProgress[file.id]} now={attachmentNow} active={workspaceActive&&(file.state==='preparing'||file.state==='uploading')}/>
           </div>
           {(file.state === 'failed' || file.state === 'source_missing') && <>
@@ -1181,24 +1246,30 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
             <Button size="sm" variant="ghost" onClick={() => {void chooseFiles(file.id);}}>重新选择</Button>
           </>}
           <Tooltip content={pending.some(item=>item.files?.some(selected=>selected.id===file.id))?'仅从下一份草稿移除；已提交的固定整组不受影响':file.state==='preparing'||file.state==='uploading'?'取消准备并移除附件（当前步骤完成后停止）':'移除附件'}><Button type="button" size="icon" variant="ghost" className="h-9 w-9 shrink-0 rounded-full text-muted [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
-            aria-label={`移除原件：${file.file_name}`}  onClick={() => { try { controller.removeFile(profileId, file.id); } catch (failure) { setError(errorMessage(failure)); } }}><X size={14} /></Button></Tooltip>
-        </div>)}
+            aria-label={`移除原件：${file.file_name}`}  onClick={() => { try { setUndoFile({ name: file.file_name, restore: controller.removeFileWithUndo(profileId, file.id) }); } catch (failure) { setError(errorMessage(failure)); } }}><X size={14} /></Button></Tooltip>
+        </BetaDraftAttachment>)}
       </div>}
+      {undoFile && <div role="status" className="flex items-center gap-2 text-xs"><span>已移除 {undoFile.name}</span>
+        <Button size="sm" variant="ghost" onClick={() => { const restore = undoFile.restore; setUndoFile(null);
+          void restore().catch(() => { if (alive.current) setError('无法自动恢复，请重新选择该附件。'); }); }}>撤销移除</Button></div>}
       {drafts.persistenceError && <p role="alert" className="mb-2 text-xs text-destructive">{drafts.persistenceError}</p>}
       {drafts.persistenceState==='failed'&&<Button variant="outline" size="sm" className="mb-2" onClick={()=>{void controller.flush().catch(failure=>setError(errorMessage(failure)));}}>重试记录草稿暂存</Button>}
       {pending.map(item => <div key={item.command.command_id} className="mb-2 flex items-start gap-2 text-xs text-secondary">
-        <div className="min-w-0 flex-1"><p role={item.state==='pending'?'status':'alert'}>{item.state === 'pending' ? item.capture_attempted === false ? item.files?.some(file=>file.state!=='verified') ? '已在本机排队；等待附件暂存完成，事件记录尚未提交' : '已在本机排队；事件记录尚未提交' : '正在发送事件记录并等待回执确认' : item.state === 'failed' ? item.capture_attempted===false&&item.error_code==='draft_cache_unavailable'?'本机命令暂存未确认，记录尚未发送':item.capture_attempted===false?'附件尚未全部就绪，记录未提交':'记录提交结果待查证' : `结果待确认${item.error_code ? `（${item.error_code}）` : ''}`}{item.message ? `：${item.message}` : ''}</p><p className="truncate">{item.command.text}</p>
+        <div className="min-w-0 flex-1"><p role={item.state==='pending'?'status':'alert'}>{pendingCaptureMessage(item)}</p>{item.state === 'pending' && <p className="truncate">{item.command.text}</p>}
         {item.files?.length ? <div className="mt-1 space-y-1" role="group" aria-label="待发送附件进度">{item.files.map(file=><div key={file.id} className="min-w-0">
-          <p className="truncate text-[10px]">{file.file_name} · {file.state==='verified'?'附件已暂存，等待事件提交':file.state==='preparing'?'正在准备本机副本':file.state==='uploading'?`正在暂存 ${formatBytes(file.next_offset)} / ${formatBytes(file.byte_length)}`:file.state==='source_missing'?'本机源缺失':file.message??'暂存未完成'}</p>
+          <p className="truncate text-[10px]">{file.file_name} · {file.state==='verified'?'附件已暂存，等待事件提交':file.state==='preparing'?'正在准备本机副本':file.state==='uploading'?`正在暂存 ${formatBytes(file.next_offset)} / ${formatBytes(file.byte_length)}`:file.state==='source_missing'?'本机源缺失':'暂存未完成，可重试'}</p>
           <BetaAttachmentProgress name={file.file_name} progress={drafts.fileProgress[file.id]} now={attachmentNow} active={workspaceActive&&(file.state==='preparing'||file.state==='uploading')}/>
         </div>)}</div> : !!item.command.originals?.length && <p className="truncate">{item.command.originals.map(file => file.file_name).join('、')}</p>}
         <p className="text-[10px] text-muted">{item.capture_attempted === false
           ? '尚未提交；继续输入会取消这次预发送，并把原文和附件恢复到当前草稿。'
           : '已进入发送或回执查证；继续输入会形成下一条草稿，不会改写原命令。'}</p></div>
+        {item.capture_attempted === false && (item.state === 'pending' || item.state === 'failed') && <Button size="sm" variant="ghost"
+          onClick={() => { try { controller.setDraft(profileId,controller.snapshot().drafts[profileId]?.text ?? ''); editorRef.current?.focus(); }
+            catch { setError('未能恢复未提交的草稿，请查证当前状态。'); } }}>取消预发送并重新编辑</Button>}
         {item.state !== 'pending' && <Button variant="outline" size="sm" onClick={() => void submit(item.command.command_id)}>查证并重试</Button>}
       </div>)}
       </>}
-      inputStatus={<BetaCaptureStatus state={captureStatus} message={preparingPreSendCurrent?.clipboardAttempt?'预发送排队 · 剪贴板读取中':clipboardBusy?'剪贴板读取中 · 可预发送':drafts.persistenceState==='pending'?'正在暂存记录草稿…':drafts.persistenceState==='failed'?'暂存失败，请保留窗口并重试':preparingPreSendCurrent?'预发送排队中；附件校验完成后提交，继续输入会取消':pending.some(item=>item.state==='pending'&&item.capture_attempted===false)?'上一条尚未提交；继续输入会取消预发送并恢复原文与附件':pending.some(item=>item.state==='pending')?'上一条已进入发送和回执确认；当前输入属于下一条记录':pending.length?'上一条提交仍待查证；当前输入不会改写原命令':currentCommitted ? '本机已保存' : hasDraftContent?'记录草稿已暂存 · 尚未提交':`${inputSendShortcutLabel(inputSendMode)} · 支持粘贴图片`}/> }
+      inputStatus={<><BetaCaptureStatus state={captureStatus} confirmedAt={latestConfirmation?.confirmed_at_ms} message={preparingPreSendCurrent?.clipboardAttempt?'预发送排队 · 剪贴板读取中':clipboardBusy?'剪贴板读取中 · 可预发送':drafts.persistenceState==='pending'?'正在暂存记录草稿…':drafts.persistenceState==='failed'?'暂存失败，请保留窗口并重试':preparingPreSendCurrent?'预发送排队中；附件校验完成后提交，继续输入会取消':pending.some(item=>item.state==='pending'&&item.capture_attempted===false)?'上一条尚未提交；继续输入会取消预发送并恢复原文与附件':pending.some(item=>item.state==='pending')?'上一条已进入发送和回执确认；当前输入属于下一条记录':pending.length?'上一条提交仍待查证；当前输入不会改写原命令':currentCommitted ? '本机已保存' : hasDraftContent?'记录草稿已暂存 · 尚未提交':`${inputSendShortcutLabel(inputSendMode)} · 支持粘贴图片`}/>{latestConfirmation && <BetaDeliveryFeedback key={latestConfirmation.receipt.command_id} receipt={latestConfirmation.receipt}/>}</>}
     />
   </div>;
 }

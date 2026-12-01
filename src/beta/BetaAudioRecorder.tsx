@@ -10,6 +10,7 @@ import {
   BetaAudioRecordingController,
   type BetaAudioAttachmentSink,
 } from './beta-audio-recording';
+import { BetaRecordingTranscript } from './BetaCaptureFeedback';
 import { BetaMediaPreview } from './BetaMediaPreview';
 
 export interface BetaAudioRecorderProps {
@@ -19,6 +20,7 @@ export interface BetaAudioRecorderProps {
   profileName?: string;
   profileNameFor?: (profileId: string) => string;
   onAddFile: BetaAudioAttachmentSink;
+  onInsertTranscript?: (text: string) => void;
   onReturnToProfile?: (profileId: string) => void;
 }
 
@@ -48,7 +50,7 @@ function ActionTooltip({ label, children }: { label: string; children: ReactElem
   return <Tooltip content={label}>{children}</Tooltip>;
 }
 
-export function BetaAudioRecorder({ controller, profileId, profileName, profileNameFor, onAddFile, onReturnToProfile }: BetaAudioRecorderProps) {
+export function BetaAudioRecorder({ controller, profileId, profileName, profileNameFor, onAddFile, onInsertTranscript, onReturnToProfile }: BetaAudioRecorderProps) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
   const [discardOpen, setDiscardOpen] = useState(false);
   const phase = snapshot.phase;
@@ -173,6 +175,7 @@ export function BetaAudioRecorder({ controller, profileId, profileName, profileN
           </div>
           {pendingFile && snapshot.sourceId && (
             <div className="basis-full min-w-0">
+              {onInsertTranscript && <BetaRecordingTranscript key={snapshot.sourceId} file={pendingFile} onInsert={onInsertTranscript}/>}
               <BetaMediaPreview
                 identity={JSON.stringify([profileId, snapshot.sourceId, pendingFile.name, pendingFile.size, pendingFile.type])}
                 sourceScope={controller}

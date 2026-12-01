@@ -1,16 +1,16 @@
-import { Tooltip } from '@/components/ui/tooltip';
+import { BetaAttachmentCard, BetaOpenWithButton } from './BetaAttachmentCard';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ChevronDown, ChevronUp, Download, FileText, RefreshCw, Share2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, ExternalLink, RefreshCw, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { BetaClient } from './client';
 import { BetaApiError } from './api-error';
-import { errorMessage } from './drafts';
+import { previewFailureMessage } from './attachment-preview-error';
 import { betaUuid } from './initialization';
 import { exportOriginalDownload, MAX_BASIC_DOWNLOAD_BYTES } from './original-download';
 import type { BetaOriginal } from './original-types';
 import type { BetaOriginalShareOutcome } from './original-share';
 import { originalAcquisitionError, originalTransferActive, sameOriginal, type BetaOriginalSources, type BetaOriginalTransferStatus } from './original-acquisition';
-import { collectOriginalDownload } from './original-download';
+import { collectOriginalDownload, collectVerifiedPrefix } from './original-download';
 import { BetaImagePreview, canPreviewImage, MAX_IMAGE_PREVIEW_BYTES } from './BetaImagePreview';
 import { BetaMediaPreview } from './BetaMediaPreview';
 import { originalExportTasks } from './original-export-tasks';
@@ -41,10 +41,10 @@ export function OriginalDownloads({ client, profileId, originals, deviceId = 'lo
     return()=>{active.current=false;request.current=null;};
   },[client,profileId]);
   async function download(original: BetaOriginal) {
-    if(client.originalExports){try{exports.start(profileId,original);}catch(failure){setError(errorMessage(failure));}return;}
+    if(client.originalExports){try{exports.start(profileId,original);}catch(failure){setError(previewFailureMessage(failure));}return;}
     if(request.current)return;
     let id:string;
-    try{id=betaUuid();}catch(failure){setError(errorMessage(failure));return;}
+    try{id=betaUuid();}catch(failure){setError(previewFailureMessage(failure));return;}
     const owned={id,client};request.current=owned;
     setBusy(original.original_id); setError('');setNotice('');
     try {
@@ -55,7 +55,7 @@ export function OriginalDownloads({ client, profileId, originals, deviceId = 'lo
       const url = URL.createObjectURL(result.blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = original.file_name;
       document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1_000);
       setNotice('已准备浏览器下载，请查看下载位置');
-    } catch (failure) { if (active.current&&request.current===owned) setError(errorMessage(failure)); }
+    } catch (failure) { if (active.current&&request.current===owned) setError(previewFailureMessage(failure)); }
     finally { if(request.current===owned){request.current=null;if(active.current)setBusy(null);} }
   }
   return <div className="mt-2 w-full max-w-sm space-y-2">{originals.map(original => <OriginalAttachment key={`${deviceId}:${profileId}:${original.original_id}:${original.sha256}`} client={client} deviceId={deviceId} visible={visible} profileId={profileId} original={original} exporting={busy!==null||nativeBusy} onDownload={()=>{void download(original);}}/>)}{busy && <p role="status" className="text-xs text-muted">正在读取并校验原件…</p>}{task&&<div className="flex items-center gap-2 text-xs text-secondary"><p role={task.phase==='failed'?'alert':'status'}>{task.message}</p>{task.phase==='running'&&<Button variant="ghost" size="sm" disabled={task.cancelPending} onClick={()=>{void exports.cancel(task.requestId);}}>取消导出</Button>}</div>}{notice&&<p role="status" className="text-xs text-muted">{notice}</p>}{error && <p role="alert" className="text-xs text-destructive">{error}</p>}</div>;
@@ -124,7 +124,7 @@ function OriginalAttachment({client,deviceId,visible,profileId,original,exportin
   async function fetchOriginal(){
     if(!acquisition||operation.current||running||!source||!sources?.network_enabled)return;
     const owner=life.current;let id:string;
-    try{id=betaUuid();}catch(failure){setError(errorMessage(failure));return;}
+    try{id=betaUuid();}catch(failure){setError(previewFailureMessage(failure));return;}
     const request={id,life:owner};operation.current=request;cancelFlight.current=null;setFetching(true);setCancelling(false);setError('');setNotice('');
     try{
       const result=await acquisition.fetch(profileId,original.original_id,source,id);
@@ -146,7 +146,7 @@ function OriginalAttachment({client,deviceId,visible,profileId,original,exportin
       const latest=await inspect(owner);if(!current(owner)||operation.current!==request)return;
       if(!result.verified||latest?.availability!=='complete')throw new BetaApiError('original_not_ready','原件尚未完整校验');
       setNotice('已获取并校验原件');
-      if(openAfter&&client.originalOpener){setOpening(true);await client.originalOpener.open(profileId,original.original_id,betaUuid());if(current(owner)&&operation.current===request)setNotice('已交给系统打开');}
+      if(openAfter&&client.originalOpener){setOpening(true);await client.originalOpener.open(profileId,original.original_id,betaUuid());if(current(owner)&&operation.current===request)setNotice('已向系统请求打开；应用选择及后续结果由系统处理');}
     }catch(failure){if(current(owner)&&operation.current===request){setError(originalAcquisitionError(failure));await inspect(owner);}}
     finally{if(current(owner)&&operation.current===request){operation.current=null;setFetching(false);setCancelling(false);setOpening(false);}}
   }
@@ -178,7 +178,7 @@ function OriginalAttachment({client,deviceId,visible,profileId,original,exportin
     try{
       const outcome=await beginNativeShare();if(!current(owner))return;
       setNotice(outcome==='system_chooser_opened'?'已打开系统分享；接收应用尚未确认发送':'分享准备已取消；原件保持不变');
-    }catch(failure){if(current(owner))setError(errorMessage(failure));}
+    }catch(failure){if(current(owner))setError(previewFailureMessage(failure));}
   }
   async function cancelSharePreparation(){
     const flight=shareFlight.current,sharer=client.originalSharer;
@@ -188,15 +188,18 @@ function OriginalAttachment({client,deviceId,visible,profileId,original,exportin
       const accepted=await sharer.cancel(flight.requestId);
       if(!current(owner)||shareFlight.current!==flight)return;
       setNotice(accepted?'已请求取消分享准备；正在确认本机状态':'分享已进入系统阶段；如选择器已打开，请在系统界面取消');
-    }catch(failure){if(current(owner)&&shareFlight.current===flight)setError(errorMessage(failure));}
+    }catch(failure){if(current(owner)&&shareFlight.current===flight)setError(previewFailureMessage(failure));}
     finally{if(current(owner)&&shareFlight.current===flight)setShareCancelBusy(false);}
   }
   async function shareFromPreview():Promise<BetaOriginalShareOutcome>{return beginNativeShare();}
   async function openOriginal(){
     if(!client.originalOpener||!readable||openRequest.current)return;
     const owner=life.current,request={};openRequest.current=request;setOpening(true);setError('');setNotice('');
-    try{await client.originalOpener.open(profileId,original.original_id,betaUuid());if(current(owner)&&openRequest.current===request)setNotice('已交给系统打开');}
-    catch(failure){if(current(owner)&&openRequest.current===request)setError(errorMessage(failure));}
+    try{await client.originalOpener.open(profileId,original.original_id,betaUuid());if(current(owner)&&openRequest.current===request)setNotice('已向系统请求打开；应用选择及后续结果由系统处理');}
+    catch(failure){if(current(owner)&&openRequest.current===request){
+      if ((failure as {name?:string})?.name === 'AbortError') setNotice('已取消系统打开');
+      else setError(previewFailureMessage(failure, '系统未能打开原件，可重新选择打开方式或下载原件'));
+    }}
     finally{if(current(owner)&&openRequest.current===request){openRequest.current=null;setOpening(false);}}
   }
   const label=statusError?'本机原件状态待重新确认':!status?'正在检查本机原件…':status.availability==='complete'?'本机原件已完整校验':status.availability==='hash_mismatch'?'原件校验失败，尚不可用':status.availability==='missing'?'本机缺少原件，仅有记录信息':`已收到 ${formatBytes(status.next_offset)} / ${formatBytes(status.byte_length)}，尚未完整校验`;
@@ -220,21 +223,34 @@ function OriginalAttachment({client,deviceId,visible,profileId,original,exportin
       ? <Button type="button" variant="ghost" size="sm" aria-label={`取消分享准备 ${original.file_name}`} disabled={shareCancelBusy} onClick={()=>{void cancelSharePreparation();}}>{shareCancelBusy?'正在取消…':'取消分享准备'}</Button>
       : <Button type="button" variant="ghost" size="sm" aria-label={`分享 ${original.file_name}`} disabled={!readable||exporting||opening} onClick={()=>{void shareOriginal();}}><Share2 size={14} aria-hidden="true"/>分享</Button>
     : null;
-  return <div className="space-y-2 rounded-2xl border border-border-page bg-surface px-3 py-2">
-    {compactImagePreview && <BetaImagePreview identity={`${deviceId}:${profileId}:${original.original_id}:${original.sha256}`} sourceScope={client} visible={visible} inline fileName={original.file_name} mediaType={original.media_type} byteLength={original.byte_length} load={() => collectOriginalDownload(client, profileId, original)} onShare={client.originalSharer?shareFromPreview:undefined} shareDisabled={!readable||sharing||exporting} />}
+  const identity = JSON.stringify([deviceId, profileId, original.original_id, original.sha256]);
+  const textPreview = isTextPreviewCandidate(original.file_name, original.media_type);
+  const systemPrimary = !readable || !(compactImagePreview || textPreview || mediaFormat);
+  return <BetaAttachmentCard key={identity} className="space-y-2 rounded-2xl border border-border-page bg-surface px-3 py-2"
+    identity={identity} sourceScope={client} visible={visible} ready={readable && !exporting && !opening}
+    fileName={original.file_name} mediaType={original.media_type} byteLength={original.byte_length}
+    load={() => collectOriginalDownload(client, profileId, original)}
+    nativeShare={client.originalSharer ? shareFromPreview : undefined}
+    cancelNativeShare={client.originalSharer ? cancelSharePreparation : undefined}>
+    {compactImagePreview && readable && <BetaImagePreview identity={`${deviceId}:${profileId}:${original.original_id}:${original.sha256}`} sourceScope={client} visible={visible} inline fileName={original.file_name} mediaType={original.media_type} byteLength={original.byte_length} load={() => collectOriginalDownload(client, profileId, original)} onShare={client.originalSharer?shareFromPreview:undefined} shareDisabled={!readable||sharing||exporting} />}
     {(compactImagePreview||shareAction)&&<div className="flex flex-wrap items-center gap-1">{shareAction}{compactImagePreview&&<Button type="button" variant="ghost" size="sm" className="justify-start" aria-label={`${detailsExpanded?'收起':'展开'}文件信息 ${original.file_name}`} aria-expanded={detailsExpanded} onClick={()=>setDetailsExpanded(value=>!value)}>
       {detailsExpanded?<ChevronUp size={14}/>:<ChevronDown size={14}/>}文件信息
     </Button>}</div>}
-    {(!compactImagePreview || detailsExpanded) && <div className="flex items-center gap-2"><Tooltip content={client.originalOpener?readable?'使用系统打开':'自动获取原件后用系统打开':'系统打开需要独立应用；仍可下载原件'}><Button size="icon" variant="ghost" className="shrink-0" aria-label={`打开 ${original.file_name}`}  disabled={!client.originalOpener||!readable&&!acquisition?.fetchAny||opening||running} onClick={()=>{void(readable?openOriginal():findOriginal(true));}}><FileText size={16} className="text-brand-accent" aria-hidden="true" /></Button></Tooltip>
-      {readable&&isTextPreviewCandidate(original.file_name,original.media_type)&&<BetaTextPreview identity={JSON.stringify([deviceId,profileId,original.original_id,original.sha256,original.byte_length])} sourceScope={client} visible={visible} fileName={original.file_name} mediaType={original.media_type} byteLength={original.byte_length} load={()=>collectOriginalDownload(client,profileId,original)}/>}
-      <div className="min-w-0 flex-1"><p className="break-all text-xs font-medium">{original.file_name}</p><p className="text-[10px] text-muted">{formatBytes(original.byte_length)}</p></div>
+    {(!compactImagePreview || detailsExpanded) && <div className="flex items-center gap-2"><BetaOpenWithButton primary={systemPrimary} sourceScope={client} visible={visible} fileName={original.file_name} disabled={opening || running || (!readable && !acquisition?.fetchAny)}
+          openSystem={client.originalOpener ? () => { void (readable ? openOriginal() : findOriginal(true)); } : undefined}
+          onCancel={() => setNotice('已取消打开方式选择')} />
+      {client.originalOpener && <Button type="button" size="icon" variant="ghost"
+        aria-label={`打开 ${original.file_name}`} disabled={!visible || opening || running || (!readable && !acquisition?.fetchAny)}
+        onClick={() => { void (readable ? openOriginal() : findOriginal(true)); }}><ExternalLink size={14} /></Button>}
+      {readable&&textPreview&&<BetaTextPreview identity={JSON.stringify([deviceId,profileId,original.original_id,original.sha256,original.byte_length])} sourceScope={client} visible={visible} fileName={original.file_name} mediaType={original.media_type} byteLength={original.byte_length} load={()=>collectOriginalDownload(client,profileId,original)} loadPrefix={(limit, current) => collectVerifiedPrefix(client, profileId, original, limit, current)}/>}
+      <div className="min-w-0 flex-1"><p data-beta-attachment-name className="break-all text-xs font-medium">{original.file_name}</p><p className="text-[10px] text-muted">{formatBytes(original.byte_length)}</p></div>
       <Button variant="ghost" size="icon" aria-label={`下载 ${original.file_name}`} disabled={exporting||!readable||!client.originalExports&&original.byte_length>MAX_BASIC_DOWNLOAD_BYTES} onClick={onDownload}><Download size={14}/></Button>
     </div>}
-    {readable && mediaFormat?.kind === 'audio' && <BetaMediaPreview
+    {readable && mediaFormat && <BetaMediaPreview
       identity={JSON.stringify([deviceId, profileId, original.original_id, original.sha256, original.byte_length, original.file_name, original.media_type])}
       sourceScope={client}
       visible={visible}
-      inline
+      inline={mediaFormat.kind === "audio"}
       fileName={original.file_name}
       mediaType={original.media_type}
       byteLength={original.byte_length}
@@ -260,5 +276,5 @@ function OriginalAttachment({client,deviceId,visible,profileId,original,exportin
     {!acquisition&&diagnostics&&<div className="flex flex-wrap items-center gap-1">{diagnostics}</div>}
     {(error||statusFailure)&&<p role="alert" className="text-xs text-destructive">{error||statusFailure}</p>}{notice&&<p role="status" className="text-xs text-secondary">{notice}</p>}
     {!client.originalExports&&original.byte_length>MAX_BASIC_DOWNLOAD_BYTES&&<p className="text-xs text-muted">网页下载支持 64 MiB 以内；更大原件请在独立应用中导出</p>}
-  </div>;
+  </BetaAttachmentCard>;
 }

@@ -17,11 +17,16 @@ describe('Native original export UI',()=>{
     const event={event_id:'event',profile_id:'p',device_id:'device-a',author_id:'author',author_kind:'human' as const,occurred_at_ms:Date.now(),text:'attachment fact',tags:[],digest:'a'.repeat(64),local_seq:1,originals:[original]};
     base.eventsPage.mockImplementation(async(_profile,query)=>({items:query.search?[]:[event],highwater:1,next_before:null}));
     render(<BetaApp intentJournal={memoryIntentJournal()} client={{...base,originalExports:{save,cancel}}}/>);
-    fireEvent.click(await screen.findByRole('button',{name:'下载 search-safe.raw'}));
+    await waitFor(() => expect(base.eventsPage).toHaveBeenCalledWith('p', { limit: 100 }));
+    await screen.findByText(original.file_name);
+    const download = screen.getByRole('button', { name: '下载 search-safe.raw' });
+    expect(download).toBeEnabled();
+    fireEvent.click(download);
     await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button',{name:'检索记录'}));
     fireEvent.change(screen.getByRole('textbox',{name:'搜索记录'}),{target:{value:'another fact'}});
     fireEvent.click(screen.getByRole('button',{name:'搜索',exact:true}));
+    await waitFor(() => expect(base.eventsPage).toHaveBeenCalledWith('p', { limit: 100, search: 'another fact' }));
     await waitFor(()=>expect(screen.queryByRole('button',{name:'下载 search-safe.raw'})).not.toBeInTheDocument());
     expect(cancel).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'附件导出任务'}));

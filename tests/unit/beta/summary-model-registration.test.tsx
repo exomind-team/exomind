@@ -1,3 +1,4 @@
+import { editComposer, readComposer } from './composer-dom';
 import { selectField } from './select-field';
 import { StrictMode } from 'react';
 import { act,cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
@@ -22,16 +23,16 @@ afterEach(()=>{cleanup();localStorage.clear();vi.restoreAllMocks();if(locks)Obje
 describe('Beta settings own model editors independently of Record drafts',()=>{
   it('injects the active P service, retains model edits across navigation and leaves the mounted Record draft/journal untouched',async()=>{
     const model=service(),client=clientWith(model),journal=memoryIntentJournal();render(<BetaApp client={client} intentJournal={journal}/>);
-    const input=await screen.findByRole('textbox',{name:'记录当下'});fireEvent.change(input,{target:{value:'Record draft stays separate'}});await screen.findByText('记录草稿已暂存 · 尚未提交');
+    const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'Record draft stays separate');await screen.findByText('记录草稿已暂存 · 尚未提交');
     fireEvent.click(screen.getByRole('button',{name:'设置'}));const field=await screen.findByRole('textbox',{name:'模型名称'});await waitFor(()=>expect(field).toHaveValue('P model'));fireEvent.change(field,{target:{value:'Model draft only in this editor'}});
     expect(model.read).toHaveBeenCalledWith(P);expect(model.save).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'当下'}));expect(screen.getByRole('textbox',{name:'记录当下'})).toBe(input);expect(input).toHaveValue('Record draft stays separate');
+    fireEvent.click(screen.getByRole('button',{name:'当下'}));expect(screen.getByRole('textbox',{name:'记录当下'})).toBe(input);expect(readComposer(input)).toBe('Record draft stays separate');
     fireEvent.click(screen.getByRole('button',{name:'设置'}));expect(screen.getByRole('textbox',{name:'模型名称'})).toHaveValue('Model draft only in this editor');
     expect([...journal.values.values()].some(raw=>raw.includes('Model draft only in this editor'))).toBe(false);expect(client.capture).not.toHaveBeenCalled();
   });
   it('disposes an accepted P save before Q opens so its late reply cannot replace Q settings or the Record draft',async()=>{
     const model=service(),gate=deferred<SummaryModelConfiguration>(),client=clientWith(model),journal=memoryIntentJournal();model.save.mockReturnValueOnce(gate.promise);
-    render(<BetaApp client={client} intentJournal={journal}/>);const input=await screen.findByRole('textbox',{name:'记录当下'});fireEvent.change(input,{target:{value:'P Record before model save'}});await screen.findByText('记录草稿已暂存 · 尚未提交');
+    render(<BetaApp client={client} intentJournal={journal}/>);const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'P Record before model save');await screen.findByText('记录草稿已暂存 · 尚未提交');
     fireEvent.click(screen.getByRole('button',{name:'设置'}));const field=await screen.findByRole('textbox',{name:'模型名称'});await waitFor(()=>expect(field).toHaveValue('P model'));fireEvent.change(field,{target:{value:'P accepted pending model'}});fireEvent.click(screen.getByRole('button',{name:'保存回顾配置'}));await waitFor(()=>expect(model.save).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button',{name:'当下'}));const select=screen.getByRole('combobox',{name:'当前档案'});await waitFor(()=>expect(select).toBeEnabled());await selectField(select,Q);await waitFor(()=>expect(select).toHaveValue(Q));
     fireEvent.click(screen.getByRole('button',{name:'设置'}));await waitFor(()=>expect(screen.getByRole('textbox',{name:'模型名称'})).toHaveValue('Q model'));

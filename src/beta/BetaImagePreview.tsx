@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { readFileSource, type FileSource } from './file-source-store';
 import { ORIGINAL_CHUNK_BYTES } from './original-types';
-import { errorMessage } from './drafts';
+import { AttachmentPreviewError, previewFailureMessage } from './attachment-preview-error';
 import type { BetaOriginalShareOutcome } from './original-share';
 
 export const MAX_IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024;
@@ -63,21 +63,21 @@ function rasterDimensions(bytes: Uint8Array): { type: string; width: number; hei
 /** Reads only the supplied, scope-checked local source. No network fetch or
  * download/export picker is started by an image preview. */
 async function previewBlob(source: FileSource | null, mediaType: string, byteLength: number, current: () => boolean, automatic = false): Promise<Blob> {
-  if (!source || source.size !== byteLength) throw new Error('本机没有完整的图片副本，请先获取原件');
-  if (byteLength < 1 || byteLength > MAX_IMAGE_PREVIEW_BYTES) throw new Error('预览支持 16 MiB 以内的图片；原件仍可保存或导出');
+  if (!source || source.size !== byteLength) throw new AttachmentPreviewError('本机没有完整的图片副本，请先获取原件');
+  if (byteLength < 1 || byteLength > MAX_IMAGE_PREVIEW_BYTES) throw new AttachmentPreviewError('预览支持 16 MiB 以内的图片；原件仍可保存或导出');
   const chunks: ArrayBuffer[] = [];
   for (let offset = 0; offset < byteLength; offset += ORIGINAL_CHUNK_BYTES) {
-    if (!current()) throw new Error('预览已关闭');
+    if (!current()) throw new AttachmentPreviewError('预览已关闭');
     const bytes = await readFileSource(source, offset, Math.min(ORIGINAL_CHUNK_BYTES, byteLength - offset));
     chunks.push(new Uint8Array(bytes).buffer);
   }
-  if (!current()) throw new Error('预览已关闭');
+  if (!current()) throw new AttachmentPreviewError('预览已关闭');
   const blob = new Blob(chunks, { type: mediaType });
   const header = new Uint8Array(await blob.slice(0, Math.min(byteLength, 1024 * 1024)).arrayBuffer());
   const image = rasterDimensions(header);
-  if (!image || image.type !== mediaType.toLowerCase()) throw new Error('此图片格式暂不支持预览；原件仍可保存或导出');
-  if (!image.width || !image.height || image.width * image.height > MAX_IMAGE_PREVIEW_PIXELS) throw new Error('图片尺寸超出预览范围；原件仍可保存或导出');
-  if (automatic && image.width * image.height > MAX_INLINE_IMAGE_PIXELS) throw new Error('图片较大，点按后读取预览；原件保持不变');
+  if (!image || image.type !== mediaType.toLowerCase()) throw new AttachmentPreviewError('此图片格式暂不支持预览；原件仍可保存或导出');
+  if (!image.width || !image.height || image.width * image.height > MAX_IMAGE_PREVIEW_PIXELS) throw new AttachmentPreviewError('图片尺寸超出预览范围；原件仍可保存或导出');
+  if (automatic && image.width * image.height > MAX_INLINE_IMAGE_PIXELS) throw new AttachmentPreviewError('图片较大，点按后读取预览；原件保持不变');
   return blob;
 }
 
@@ -110,6 +110,8 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
   const [shareBusy, setShareBusy] = useState(false);
   const [shareError, setShareError] = useState('');
   const [shareNotice, setShareNotice] = useState('');
+  const shareOwner = useRef<object | null>(null);
+  useEffect(() => () => { shareOwner.current = null; }, [identity, sourceScope, visible]);
   useEffect(() => {
     if (!inline || !visible || !region.current || typeof IntersectionObserver === 'undefined') { setNearViewport(false); return; }
     let active = true;
@@ -129,7 +131,7 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
         const blob = await previewBlob(await read(), mediaType, byteLength, () => active, automatic);
         if (!active) return;
         url = URL.createObjectURL(blob); setState({ identity, scope: sourceScope, status: 'ready', url, blob });
-      }).catch(failure => { if (active) setState({ identity, scope: sourceScope, status: 'error', error: errorMessage(failure) }); });
+      }).catch(failure => { if (active) setState({ identity, scope: sourceScope, status: 'error', error: previewFailureMessage(failure) }); });
     }
     return () => { active = false; if (url) URL.revokeObjectURL(url); };
     // Opening an already decoded inline image reuses its URL. An explicit
@@ -144,12 +146,15 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
   const failImage = () => setState(current => current.identity === identity && current.scope === sourceScope && current.url === imageUrl
     ? { identity, scope: sourceScope, status: 'error', error: '图片无法解码；原件保留，可重新预览或导出' } : current);
   async function shareImage() {
-    if (!bound?.blob || shareBusy || shareDisabled) return;
+    if (!bound?.blob || shareBusy || shareDisabled || shareOwner.current) return;
+    const owner = {};
+    shareOwner.current = owner;
     setShareError(''); setShareNotice('');
     setShareBusy(true);
     try {
       if (onShare) {
         const outcome = await onShare();
+        if (shareOwner.current !== owner) return;
         setShareNotice(outcome === 'system_chooser_opened'
           ? '已打开系统分享；接收应用尚未确认发送'
           : '分享准备已取消；原件保持不变');
@@ -167,16 +172,17 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
         return;
       }
       await shareApi.share(payload);
-      if (visible) setShareNotice('已交给系统分享');
+      if (shareOwner.current === owner) setShareNotice('已交给系统分享');
     } catch (failure) {
+      if (shareOwner.current !== owner) return;
       if ((failure as { name?: string })?.name === 'AbortError') setShareNotice('已取消分享');
-      else setShareError(errorMessage(failure));
+      else setShareError(previewFailureMessage(failure, '系统未能分享图片，可重试或先下载原件后分享'));
     } finally {
-      setShareBusy(false);
+      if (shareOwner.current === owner) { shareOwner.current = null; setShareBusy(false); }
     }
   }
   return <div ref={region} className="space-y-1">
-    <Button ref={trigger} type="button" variant="ghost" size={thumbnail ? 'icon' : 'sm'} className={inline ? 'h-auto min-h-28 w-full overflow-hidden rounded-xl border border-input bg-surface p-0' : thumbnail ? 'h-16 w-16 overflow-hidden rounded-xl border border-input bg-surface p-0' : 'h-8 text-xs'}
+    <Button ref={trigger} data-beta-attachment-primary type="button" variant="ghost" size={thumbnail ? 'icon' : 'sm'} className={inline ? 'h-auto min-h-28 w-full overflow-hidden rounded-xl border border-input bg-surface p-0' : thumbnail ? 'h-16 w-16 overflow-hidden rounded-xl border border-input bg-surface p-0' : 'h-8 text-xs'}
       aria-label={`预览图片 ${fileName}`} disabled={!supported} onClick={() => { setOpen(true); if (bound?.status !== 'ready') setRevision(value => value + 1); }}>
       {(thumbnail || inline) && imageUrl ? <img src={imageUrl} alt={fileName} className={inline ? 'max-h-72 w-full object-contain' : 'h-full w-full object-cover'} onError={failImage} /> : <><ImageIcon size={16} className={thumbnail ? '' : 'mr-1'} />{!thumbnail && (bound?.status === 'loading' ? '正在准备预览…' : '预览图片')}</>}
     </Button>
@@ -184,7 +190,7 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
     {thumbnail && bound?.status === 'loading' && <p role="status" className="text-xs text-muted">正在准备预览…</p>}
     {thumbnail && bound?.status === 'error' && <p role="alert" className="text-xs text-destructive">{bound.error}</p>}
     {inline && bound?.status === 'error' && <p className="text-xs text-muted">{bound.error}</p>}
-    <Dialog open={open && visible} onOpenChange={setOpen}><DialogContent className="max-h-[calc(100dvh-2rem)] max-w-3xl overflow-y-auto" onCloseAutoFocus={event=>{event.preventDefault();if(visible)trigger.current?.focus({preventScroll:true});}}>
+    <Dialog open={open && visible} onOpenChange={setOpen}><DialogContent className="beta-ui max-h-[calc(100dvh-2rem)] max-w-3xl overflow-y-auto" onCloseAutoFocus={event=>{event.preventDefault();if(visible)trigger.current?.focus({preventScroll:true});}}>
       <DialogHeader><DialogTitle className="break-all pr-6 text-base">{fileName}</DialogTitle><DialogDescription>图片预览 · 原件保持不变</DialogDescription></DialogHeader>
       {imageUrl ? <img src={imageUrl} alt={fileName} className="mx-auto max-h-[70dvh] max-w-full object-contain" onError={failImage} />
         : bound?.status === 'error' ? <p role="alert" className="text-sm text-destructive">{bound.error}</p>

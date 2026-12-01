@@ -1,3 +1,4 @@
+import { editComposer } from './composer-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
@@ -23,7 +24,7 @@ describe('notification tap uses the real Beta profile/draft and mounted timebloc
     client.timeblocks.snapshot.mockImplementation(async profile => profile === P ? activeSnapshot() : { ...snapshot(), profile_id: Q });
     rememberLastBetaProfile(D, Q, [{ profile_id: P }, { profile_id: Q }]); const journal = memoryIntentJournal(); const taps = handoffs();
     render(<BetaApp client={client} handoffs={taps.client} intentJournal={journal}/>); const input = await screen.findByRole('textbox', { name: '记录当下' }); expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(Q);
-    fireEvent.change(input, { target: { value: 'Q draft before notification' } });
+    editComposer(input, 'Q draft before notification');
     taps.client.acknowledge.mockImplementation(async id => { expect(id).toBe(target.handoff_id); expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(P); expect(screen.getByRole('region', { name: '时间块' })).toBeInTheDocument(); expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled(); expect(JSON.parse(journal.values.get(`exomind:beta:drafts:${D}`)!).drafts[Q].text).toBe('Q draft before notification'); return true; });
     await act(async () => { taps.tap(target); }); await waitFor(() => expect(taps.client.acknowledge).toHaveBeenCalledTimes(1));
     expect(client.capture).not.toHaveBeenCalled(); expect(client.provisionProfile).not.toHaveBeenCalled(); expect(client.timeblocks.command).not.toHaveBeenCalled(); expect(await screen.findByText(/当前仍在运行/)).toBeInTheDocument();
@@ -84,7 +85,7 @@ describe('notification tap uses the real Beta profile/draft and mounted timebloc
     const client=timeblockClient();client.profiles.mockResolvedValue([{profile_id:P,display_name:'P'},{profile_id:Q,display_name:'Q'}]);
     client.timeblocks.snapshot.mockImplementation(async profile=>profile===P?{...activeSnapshot(),active:{...activeSnapshot().active!,phase:'feedback_pending',deadline:null,deadline_reached:true},pending_feedback:[B]}:{...snapshot(),profile_id:Q});
     rememberLastBetaProfile(D,Q,[{profile_id:P},{profile_id:Q}]);const journal=memoryIntentJournal();const taps=handoffs();
-    render(<BetaApp client={client} handoffs={taps.client} intentJournal={journal}/>);const input=await screen.findByRole('textbox',{name:'记录当下'});fireEvent.change(input,{target:{value:'Q feedback notification draft'}});
+    render(<BetaApp client={client} handoffs={taps.client} intentJournal={journal}/>);const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'Q feedback notification draft');
     taps.client.acknowledge.mockImplementation(async id=>{
       expect(id).toBe(target.handoff_id);expect(document.querySelector<HTMLSelectElement>('#beta-profile')?.value).toBe(P);
       const marker=document.querySelector(`[data-beta-feedback-block-id="${B}"][data-beta-feedback-kind="submit"]`);expect(marker?.closest('[role="dialog"]')).toHaveAttribute('data-state','open');

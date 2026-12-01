@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { OriginalDownloads } from '@/beta/OriginalDownloads';
+import { BetaApiError } from '@/beta/api-error';
 import { deferred, fakeClient } from './fixtures';
 
 describe('B14-A02: file icon opens with the operating system', () => {
-  it('opens once per explicit action, preserves Save As, and reports system refusal', async () => {
+  it.each([
+    [new BetaApiError('system_open_failed', 'private handler failure'), '系统无法打开此格式'],
+    [new Error('private unexpected diagnostic'), '系统未能打开原件'],
+  ] as const)('opens once per explicit action, preserves Save As, and reports system refusal (%s)', async (failure, reason) => {
     const pending = deferred<void>();
     const open = vi.fn(() => pending.promise), save = vi.fn();
     const client = { ...fakeClient(), originalOpener: { open }, originalExports: { save, cancel: vi.fn() } };
@@ -15,8 +19,12 @@ describe('B14-A02: file icon opens with the operating system', () => {
     await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
     expect(open.mock.calls[0]).toEqual(['p', 'o', expect.any(String)]);
     expect(save).not.toHaveBeenCalled();
-    pending.reject(new Error('系统没有可打开此格式的应用'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('系统没有可打开此格式的应用');
+    pending.reject(failure);
+    const refusal = await screen.findByRole('alert');
+    expect(refusal).toHaveTextContent(reason);
+    expect(refusal).not.toHaveTextContent('private');
+    expect(refusal).toHaveTextContent('重新选择打开方式或下载原件');
+    expect(screen.getByRole('button', { name: '打开方式 document.txt' })).toBeEnabled();
     expect(button).toBeEnabled();
     expect(screen.getByRole('button', { name: '下载 document.txt' })).toBeEnabled();
   });

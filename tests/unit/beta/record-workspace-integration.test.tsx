@@ -1,3 +1,4 @@
+import { editComposer, readComposer } from './composer-dom';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -244,15 +245,17 @@ describe('Beta record workspace organization', () => {
 
     const editor = await screen.findByRole('textbox', { name: '记录当下' });
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
+    act(() => editor.focus());
+    fireEvent.click(screen.getByRole('button', { name: '更多输入工具' }));
     fireEvent.click(screen.getByRole('button', { name: /编辑记录标签/ }));
     fireEvent.change(screen.getByRole('textbox', { name: '添加记录标签' }), { target: { value: 'daily' } });
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
-    fireEvent.change(editor, { target: { value: 'record body' } });
+    editComposer(editor, 'record body');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(client.capture).toHaveBeenCalledTimes(1));
     expect(client.capture.mock.calls[0][0].tags).toEqual(['daily']);
 
-    fireEvent.change(editor, { target: { value: 'keep draft during filtering' } });
+    editComposer(editor, 'keep draft during filtering');
     fireEvent.click(screen.getByRole('button', { name: '检索记录' }));
     fireEvent.change(screen.getByRole('textbox', { name: '搜索记录' }), { target: { value: 'needle' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索' }));
@@ -262,10 +265,10 @@ describe('Beta record workspace organization', () => {
     await waitFor(() => expect(organization.eventsPageWithTag).toHaveBeenCalled());
     expect(organization.eventsPageWithTag.mock.calls.at(-1)).toEqual(['p', { limit: 100, search: 'needle' }, 'daily']);
     expect(screen.getByText(/仅显示记录，不含时间块和回顾/)).toBeInTheDocument();
-    expect(editor).toHaveValue('keep draft during filtering');
+    expect(readComposer(editor)).toBe('keep draft during filtering');
     fireEvent.click(screen.getByRole('button', { name: '清除标签' }));
     await waitFor(() => expect(client.eventsPage).toHaveBeenCalledWith('p', { limit: 100, search: 'needle' }));
-    expect(editor).toHaveValue('keep draft during filtering');
+    expect(readComposer(editor)).toBe('keep draft during filtering');
   });
 
   it('searches a corrected wording back to its capture and leaves the original visible until the correction is opened', async () => {
@@ -425,10 +428,10 @@ describe('Beta record workspace organization', () => {
     await selectField(profileSelect, 'q');
     await waitFor(() => expect(profileSelect).toHaveValue('q'));
     const qEditor = await screen.findByRole('textbox', { name: '记录当下' });
-    fireEvent.change(qEditor, { target: { value: 'Q draft stays here' } });
+    editComposer(qEditor, 'Q draft stays here');
     correctionAccepted = true;
     await act(async () => { flight.resolve(committed(pendingCommand!)); await flight.promise; });
-    expect(qEditor).toHaveValue('Q draft stays here');
+    expect(readComposer(qEditor)).toBe('Q draft stays here');
 
     await selectField(profileSelect, 'p');
     await waitFor(() => expect(profileSelect).toHaveValue('p'));
@@ -442,7 +445,7 @@ describe('Beta record workspace organization', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await selectField(profileSelect, 'q');
     await waitFor(() => expect(profileSelect).toHaveValue('q'));
-    expect(await screen.findByRole('textbox', { name: '记录当下' })).toHaveValue('Q draft stays here');
+    expect(readComposer(await screen.findByRole('textbox', { name: '记录当下' }))).toBe('Q draft stays here');
   });
 
   it('shows a digest conflict as a rejected correction and never as success', async () => {
