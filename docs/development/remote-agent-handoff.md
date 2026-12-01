@@ -135,6 +135,8 @@ python "C:\Users\56506\.claude\skills\remote-agent-relay\scripts\handoff_relay.p
 
 `--include-media` 只在需要交付 demo 截图／音频样本时使用；默认排除媒体。
 
+**包内 `job.json` 的 `package` 块是打包前快照**：它不可能包含自己的最终哈希。权威值只看 `outbox/<job_id>/package.sha256` 与外层 `job.json`；派发消息里写实际哈希，并明确「包内旧哈希不得用于拒包」。不要在打包后为追哈希反复重打。
+
 ## 6. 回传契约
 
 远端必须返回：
