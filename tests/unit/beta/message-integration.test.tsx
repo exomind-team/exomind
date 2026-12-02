@@ -201,6 +201,7 @@ describe('Beta message actions in the record workspace', () => {
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client as BetaClient} />);
 
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
+    await waitFor(() => expect(document.querySelector(`[data-event-id="${EVENT}"]`)).not.toBeNull());
     const row = document.querySelector(`[data-event-id="${EVENT}"]`) as HTMLElement;
     const tagList = within(row).getByRole('list', { name: '消息标签' });
     const pills = within(tagList).getAllByTestId('beta-message-tag');
