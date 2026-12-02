@@ -166,6 +166,7 @@ describe('Beta message actions in the record workspace', () => {
     const editor = await screen.findByRole('textbox', { name: '记录当下' });
     const history = screen.getByLabelText('记录历史');
     await waitFor(() => expect(history).toHaveAttribute('aria-busy', 'false'));
+    await waitFor(() => expect(document.querySelector(`[data-event-id="${TARGET}"][data-timeline-kind="${kind}"]`)).not.toBeNull());
     const historyTarget = document.querySelector(`[data-event-id="${TARGET}"][data-timeline-kind="${kind}"]`) as HTMLElement;
     expect(historyTarget).toBeInTheDocument();
     const historyToggle = within(historyTarget).getByRole('button', { name: '显示消息操作' });
@@ -176,6 +177,7 @@ describe('Beta message actions in the record workspace', () => {
     fireEvent.click(within(historyTarget).getByRole('button', { name: '引用消息' }));
     expect(readComposer(editor)).toBe(buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: TARGET, text: body, label }) + '\n\n');
 
+    await waitFor(() => expect(document.querySelector(`[data-event-id="${EVENT}"]`)).not.toBeNull());
     const sourceRow = document.querySelector(`[data-event-id="${EVENT}"]`) as HTMLElement;
     fireEvent.click(within(sourceRow).getByRole('button', { name: /在外心档案内回看原文：定位摘要/ }));
     const location = await screen.findByRole('region', { name: '外心档案内引用定位结果' });
@@ -286,6 +288,7 @@ describe('Beta message actions in the record workspace', () => {
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client as BetaClient} />);
 
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
+    await waitFor(() => expect(document.querySelector(`[data-event-id="${EVENT}"]`)).not.toBeNull());
     const row = document.querySelector(`[data-event-id="${EVENT}"]`) as HTMLElement;
     const linkCard = within(row).getByRole('region', { name: '消息中的外心档案内引用原文' });
     expect(linkCard.closest('.bg-user-bubble')).toBeTruthy();
