@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Bot } from 'lucide-react';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { Bot, PencilLine, Reply } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { ChatMessageRowView } from '@/ui/app/components/ChatMessageRowView';
 import { EventTimestamp } from '@/ui/app/components/EventTimestamp';
@@ -12,6 +12,8 @@ import type { SummaryArtifactRecord, SummarySourceRef } from './summary-types';
 import { BetaSummaryHistoryRow } from './BetaSummaryHistoryRow';
 import { BetaExternalSummaryHistoryRow } from './BetaExternalSummaryHistoryRow';
 import { BetaTimeblockAvatar } from './BetaTimeblockAvatar';
+import { betaAgentIdentity } from './beta-agent-presentation';
+import { BetaJournalAttachments } from './BetaJournalAttachments';
 import { BetaCaptureMarkdown } from './BetaCaptureMarkdown';
 import { betaTimeblockLabel } from './timeblock-label';
 import { OriginalDownloads } from './OriginalDownloads';
@@ -42,6 +44,7 @@ interface BetaTimelineItemRowProps {
   rangeExport?: { selections: readonly UserRangeSelection[]; onToggle: (selection: UserRangeSelection) => void };
   exportMode?: boolean;
   located?: boolean;
+  journal?: boolean;
 }
 
 type TimelineExportChoice = BetaMessageExportChoice;
@@ -99,11 +102,14 @@ export function BetaTimelineItemRow({
   rangeExport,
   exportMode = false,
   located = false,
+  journal = false,
 }: BetaTimelineItemRowProps) {
   const [messageActionsExpanded, setMessageActionsExpanded] = useState(false);
   const [belowTarget, setBelowTarget] = useState<HTMLDivElement | null>(null);
   const capture = item.kind === 'capture' ? item.record : null;
   const timeblock = item.kind === 'timeblock' ? item.record : null;
+  const agent = capture && capture.author_kind !== 'human' ? betaAgentIdentity(capture.author_id) : null;
+  const rowStyle = agent ? ({ '--agent-hue': agent.hue } as CSSProperties) : undefined;
   const captureText = capture?.text;
   const displayCaptureText = useMemo(
     () => captureText ? stripBetaMessageReferencesForDisplay(captureText, true) : '',
@@ -163,11 +169,15 @@ export function BetaTimelineItemRow({
     />
   );
   const toggleMessageActions = () => setMessageActionsExpanded(value => !value);
-  const captureAfterBubble = capture && (citationMode === 'below' || !!capture.tags?.length || !!capture.originals?.length)
+  const journalAttachments = journal && capture?.originals?.length
+    ? <BetaJournalAttachments client={client} deviceId={deviceId} profileId={capture.profile_id}
+      originals={capture.originals} visible={recordsActive} />
+    : null;
+  const captureAfterBubble = capture && (citationMode === 'below' || !!capture.tags?.length || (!journal && !!capture.originals?.length))
     ? <div className={`mt-1 flex max-w-full flex-col gap-1 ${capture.author_kind === 'human' ? 'items-end' : 'items-start'}`}>
       {citationMode === 'below' && <div ref={setBelowTarget} className="max-w-full empty:hidden" />}
       <MessageTags tags={capture.tags ?? []} align={capture.author_kind === 'human' ? 'end' : 'start'} />
-      {!!capture.originals?.length && (
+      {!journal && !!capture.originals?.length && (
         <OriginalDownloads
           client={client}
           deviceId={deviceId}
@@ -186,32 +196,43 @@ export function BetaTimelineItemRow({
         eventId={event.event_id}
         timelineKind="capture"
         tone={event.author_kind === 'human' ? 'user' : 'agent-feedback'}
-        className={TIMELINE_ROW_CLASS}
+        className={journal ? `beta-now-row ${TIMELINE_ROW_CLASS}` : TIMELINE_ROW_CLASS}
+        variant={journal ? 'journal' : 'default'}
+        rowStyle={rowStyle}
         onBubbleBlankClick={toggleMessageActions}
         located={located}
-        avatar={
-          <Avatar className={`${event.author_kind === 'human' ? '' : 'mt-0.5 '}h-8 w-8 shrink-0`}>
+        avatar={journal
+          ? <div className={`beta-now-who ${event.author_kind === 'human' ? 'me' : ''}`} aria-hidden="true">
+            {event.author_kind === 'human' ? '我' : agent?.initial}
+          </div>
+          : <Avatar className={`${event.author_kind === 'human' ? '' : 'mt-0.5 '}h-8 w-8 shrink-0`}>
             <AvatarFallback className={event.author_kind === 'human'
               ? 'rounded-full bg-orange-100 text-[11px] font-semibold text-orange-800 dark:bg-orange-950 dark:text-orange-100'
               : 'bg-violet-600 text-white'}>
               {event.author_kind === 'human' ? '我' : <Bot size={16} />}
             </AvatarFallback>
-          </Avatar>
-        }
-        metadata={
-          <>
-            <span className="text-muted">{deviceLabel(event.device_id)}</span>
-            <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />
-            <span className="text-xs font-semibold text-strong">
-              {event.author_kind === 'human' ? '我' : 'Agent 记录'}
-            </span>
-          </>
-        }
-        content={displayCaptureText || hasCaptureReferences ? (
+          </Avatar>}
+        metadata={journal ? <>
+          {event.author_kind === 'human' ? null : <span className="beta-now-name">{agent?.name}</span>}
+          <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />
+          {onReply && actionContent.trim() ? <button type="button" className="beta-now-action"
+            onClick={() => onReply(citationSource)}><Reply aria-hidden="true" />回复</button> : null}
+          {onAnnotate && actionContent.trim() ? <button type="button" className="beta-now-action"
+            onMouseDown={event => event.preventDefault()} onClick={() => onAnnotate(citationSource, selected)}>
+            <PencilLine aria-hidden="true" />批注</button> : null}
+        </> : <>
+          <span className="text-muted">{deviceLabel(event.device_id)}</span>
+          <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />
+          <span className="text-xs font-semibold text-strong">
+            {event.author_kind === 'human' ? '我' : 'Agent 记录'}
+          </span>
+        </>}
+        content={displayCaptureText || hasCaptureReferences || journalAttachments ? (
           <div className="min-w-0 max-w-full space-y-2">
             {displayCaptureText ? <div data-citation-source={event.event_id}><BetaCaptureMarkdown content={displayCaptureText}
               citationMode={citationMode} belowTarget={belowTarget} onLocateCitation={onOpenReference} citationSourceLabel={citationSourceLabel} /></div> : null}
             <BetaMessageReferenceLinks value={event.text} onOpen={onOpenReference} sourceLabel={sourceLabel} />
+            {journalAttachments}
           </div>
         ) : null}
         afterBubble={captureAfterBubble}
@@ -226,7 +247,8 @@ export function BetaTimelineItemRow({
         eventId={item.record.event_id}
         timelineKind="timeblock"
         tone="system"
-        className={TIMELINE_ROW_CLASS}
+        className={journal ? `beta-now-row ${TIMELINE_ROW_CLASS}` : TIMELINE_ROW_CLASS}
+        variant={journal ? 'journal' : 'default'}
         onBubbleBlankClick={toggleMessageActions}
         located={located}
         avatar={<BetaTimeblockAvatar node={item.record} />}

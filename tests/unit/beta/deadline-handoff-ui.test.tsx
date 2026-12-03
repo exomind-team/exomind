@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
 import { rememberLastBetaProfile } from '@/beta/last-profile';
 import type { BetaDeadlineHandoff, BetaDeadlineHandoffsClient } from '@/beta/deadline-handoff-client';
-import { asyncDraftLocks, deferred } from './fixtures';
+import { asyncDraftLocks, deferred, openBetaRecordsDrawer } from './fixtures';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 import { B, C, D, P, Q, R, activeSnapshot, snapshot, timeblockClient } from './timeblock-fixtures';
 
@@ -23,7 +23,7 @@ describe('notification tap uses the real Beta profile/draft and mounted timebloc
     const client = timeblockClient(); client.profiles.mockResolvedValue([{ profile_id: P, display_name: 'P' }, { profile_id: Q, display_name: 'Q' }]);
     client.timeblocks.snapshot.mockImplementation(async profile => profile === P ? activeSnapshot() : { ...snapshot(), profile_id: Q });
     rememberLastBetaProfile(D, Q, [{ profile_id: P }, { profile_id: Q }]); const journal = memoryIntentJournal(); const taps = handoffs();
-    render(<BetaApp client={client} handoffs={taps.client} intentJournal={journal}/>); const input = await screen.findByRole('textbox', { name: '记录当下' }); expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(Q);
+    render(<BetaApp client={client} handoffs={taps.client} intentJournal={journal}/>); const input = await screen.findByRole('textbox', { name: '记录当下' }); openBetaRecordsDrawer(); expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(Q);
     editComposer(input, 'Q draft before notification');
     taps.client.acknowledge.mockImplementation(async id => { expect(id).toBe(target.handoff_id); expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(P); expect(screen.getByRole('region', { name: '时间块' })).toBeInTheDocument(); expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled(); expect(JSON.parse(journal.values.get(`exomind:beta:drafts:${D}`)!).drafts[Q].text).toBe('Q draft before notification'); return true; });
     await act(async () => { taps.tap(target); }); await waitFor(() => expect(taps.client.acknowledge).toHaveBeenCalledTimes(1));
@@ -32,6 +32,7 @@ describe('notification tap uses the real Beta profile/draft and mounted timebloc
   it('keeps a missing source profile pending without creating it and provides a visible retry', async () => {
     const client = timeblockClient(); client.profiles.mockResolvedValue([{ profile_id: Q, display_name: 'Q' }]); client.timeblocks.snapshot.mockResolvedValue({ ...snapshot(), profile_id: Q }); const taps = handoffs();
     render(<BetaApp client={client} handoffs={taps.client} intentJournal={memoryIntentJournal()}/>); await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     await act(async () => { taps.tap(target); }); await screen.findByText(/通知对应档案不在本机/);
     expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(Q); expect(screen.getByRole('button', { name: '重试打开提醒' })).toBeEnabled(); expect(taps.client.acknowledge).not.toHaveBeenCalled(); expect(client.provisionProfile).not.toHaveBeenCalled(); expect(client.timeblocks.command).not.toHaveBeenCalled();
   });

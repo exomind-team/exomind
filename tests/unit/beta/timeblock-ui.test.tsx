@@ -6,7 +6,7 @@ import { BetaApp } from '@/beta/BetaApp';
 import { BetaFocusTimer } from '@/beta/BetaFocusTimer';
 import { BetaTimeblockController } from '@/beta/timeblocks-controller';
 import { nativeBetaPeersClient } from '@/beta/peers-client';
-import { asyncDraftLocks,deferred } from './fixtures';
+import { asyncDraftLocks,chooseBetaProfile,deferred,openBetaRecordsDrawer,openBetaTimerDrawer } from './fixtures';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 import { P,Q,D,R,B,C,snapshot,activeSnapshot,timeblockClient,receipt } from './timeblock-fixtures';
 import type { BetaTimeblockSnapshot,BetaTimeblockCommand } from '@/beta/timeblocks-types';
@@ -55,6 +55,8 @@ describe('shared Alpha focus presentation with real Beta commands',()=>{
     });
     const ui=render(<BetaApp client={client} peers={peers} intentJournal={memoryIntentJournal()}/>);
     try{
+      await screen.findByRole('textbox',{name:'记录当下'});
+      openBetaTimerDrawer();
       fireEvent.click(await screen.findByTestId('new-focus-idle-card'));
       fireEvent.change(screen.getByTestId('new-focus-task-input'),{target:{value:'same draft after sync navigation'}});
       await screen.findByText('草稿已暂存 · 尚未提交');
@@ -269,11 +271,12 @@ describe('shared Alpha focus presentation with real Beta commands',()=>{
     try{
       const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'retain P');
       await screen.findByRole('button',{name:'重试记录草稿暂存'});
+      openBetaRecordsDrawer();
       const select=screen.getByRole('combobox',{name:'当前档案'});await selectField(select,Q);
       await screen.findByText(/未切换档案/);expect(select).toHaveValue(P);expect(readComposer(screen.getByRole('textbox',{name:'记录当下'}))).toBe('retain P');
       expect(manager.request).toHaveBeenCalledTimes(1);editComposer(input, 'retain P and keep editing');
-      fail=false;await selectField(select,Q);await waitFor(()=>expect(select).toHaveValue(Q));await screen.findByRole('textbox',{name:'记录当下'});
-      await selectField(select,P);await waitFor(()=>expect(select).toHaveValue(P));expect(readComposer(await screen.findByRole('textbox',{name:'记录当下'}))).toBe('retain P and keep editing');
+      fail=false;await chooseBetaProfile(Q);await chooseBetaProfile(P);
+      expect(readComposer(await screen.findByRole('textbox',{name:'记录当下'}))).toBe('retain P and keep editing');
     }finally{fail=false;ui.unmount();await act(async()=>{await Promise.resolve();});if(locks)Object.defineProperty(navigator,'locks',locks);else Reflect.deleteProperty(navigator,'locks');}
   });
 });

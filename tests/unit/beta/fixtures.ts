@@ -1,4 +1,6 @@
-import { vi } from 'vitest';
+import { vi, expect } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { selectField } from './select-field';
 import type { BetaClient, BetaCommand, BetaReceipt, BetaPage, BetaQuery } from '@/beta/client';
 
 export const saved = (command: BetaCommand): BetaReceipt => ({ command_id: command.command_id, event_id: command.event_id,
@@ -22,6 +24,41 @@ export function deferred<T>() {
   let reject!: (reason: unknown) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
+}
+
+/** The now page keeps its secondary entries in the icon-led header menu. */
+export function openBetaNowMenu(): void {
+  const details = document.querySelector<HTMLDetailsElement>('details.beta-now-menu');
+  const trigger = document.querySelector<HTMLElement>('[data-testid="beta-now-more"]');
+  if (!trigger) throw new Error('More menu trigger is not mounted');
+  if (details && !details.open) fireEvent.click(trigger);
+}
+export function openBetaRecordsDrawer(): void {
+  openBetaNowMenu();
+  fireEvent.click(screen.getByRole('button', { name: '记录选项', exact: true }));
+}
+export function openBetaTimerDrawer(): void {
+  openBetaNowMenu();
+  fireEvent.click(screen.getByRole('button', { name: '时间块', exact: true }));
+}
+
+/** Select a profile through the drawer. A switch remounts the workspace and
+ * closes the drawer, so callers must reopen it before another query. */
+export async function chooseBetaProfile(value: string): Promise<void> {
+  openBetaRecordsDrawer();
+  await waitFor(() => {
+    const current = screen.getByRole('combobox', { name: '当前档案' });
+    if (current.hasAttribute('disabled')) throw new Error('profile selector is still preparing');
+  }, { timeout: 5000 });
+  const select = screen.getByRole('combobox', { name: '当前档案' });
+  await selectField(select, value);
+  await waitFor(() => expect(screen.queryByRole('combobox', { name: '当前档案' })).not.toBeInTheDocument());
+  await screen.findByRole('textbox', { name: '记录当下' });
+}
+
+export async function expectBetaProfile(value: string): Promise<void> {
+  openBetaRecordsDrawer();
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(value));
 }
 
 /** Models grant reservation, callback delivery, and release as distinct turns. */

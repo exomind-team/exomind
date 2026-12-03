@@ -4,13 +4,16 @@ import { BetaApp } from './beta/BetaApp';
 import { applyBetaMobileDisplayPreference, initializeBetaUuid } from './beta/initialization';
 import { errorMessage } from './beta/drafts';
 import { isBetaMockProfileRequested } from './beta/dev-mock-mode';
+import { BETA_VISUAL_NOW_MS, initBetaVisualMode } from './beta/visual-mode';
 import { initQuickExitShortcutRuntime } from './services/quick-exit-shortcut-runtime';
 import type { BetaMockProfile } from './beta/dev-mock-profile';
 import './index.css';
 import './beta/beta-ui.css';
+import './beta/beta-now.css';
 
 document.documentElement.classList.add('beta-ui');
-const mockMode = isBetaMockProfileRequested(window.location.search, import.meta.env.DEV);
+const visualMode = initBetaVisualMode(window.location.search, import.meta.env.DEV);
+const mockMode = isBetaMockProfileRequested(window.location.search, import.meta.env.DEV) || visualMode;
 
 function BetaEntry() {
   const [displayError, setDisplayError] = React.useState('');
@@ -19,7 +22,7 @@ function BetaEntry() {
     if (mockMode) {
       let active = true;
       void import('./beta/dev-mock-profile').then(({ createBetaMockProfile }) => {
-        if (active) setMockProfile(createBetaMockProfile());
+        if (active) setMockProfile(createBetaMockProfile(visualMode ? { visual: true, now: () => BETA_VISUAL_NOW_MS } : undefined));
       }).catch(error => { if (active) setDisplayError(errorMessage(error)); });
       return () => { active = false; };
     }
@@ -34,10 +37,10 @@ function BetaEntry() {
 
   return <div className="flex h-full flex-col">
     {displayError && <p role="alert" className="shrink-0 bg-page px-5 py-2 text-sm text-destructive dark:bg-page-dark">系统栏显示设置未能应用：{displayError}</p>}
-    {mockMode && mockProfile && <div className="flex shrink-0 items-center gap-3 border-b border-border-page bg-page px-4 py-2 text-xs text-secondary dark:bg-page-dark" data-testid="beta-mock-profile-banner">
+    {!visualMode && mockMode && mockProfile && <div className="flex shrink-0 items-center gap-3 border-b border-border-page bg-page px-4 py-2 text-xs text-secondary dark:bg-page-dark" data-testid="beta-mock-profile-banner">
       <p role="status" className="min-w-0 flex-1">内存测试档案：事件、附件和时间块只存在于本页面；刷新或重置后恢复为合成样本。</p>
       <button type="button" className="rounded-md border border-border-page px-2 py-1" data-testid="beta-mock-profile-reset"
-        onClick={() => { void import('./beta/dev-mock-profile').then(({ createBetaMockProfile }) => setMockProfile(createBetaMockProfile())); }}>
+        onClick={() => { void import('./beta/dev-mock-profile').then(({ createBetaMockProfile }) => setMockProfile(createBetaMockProfile(visualMode ? { visual: true, now: () => BETA_VISUAL_NOW_MS } : undefined))); }}>
         重置测试档案
       </button>
     </div>}

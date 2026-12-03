@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
 import { BetaApiError, type BetaQuery } from '@/beta/client';
 import type { BetaTimelineItem, BetaTimelinePage } from '@/beta/timeblocks-types';
-import { asyncDraftLocks, deferred, fakeClient } from './fixtures';
+import { asyncDraftLocks, deferred, fakeClient, openBetaRecordsDrawer } from './fixtures';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 
 type PeriodQuery = {
@@ -90,6 +90,7 @@ describe('Beta period history wiring', () => {
     expect(allQuery).not.toHaveProperty('from_ms');
     expect(allQuery).not.toHaveProperty('to_ms');
 
+    openBetaRecordsDrawer();
     const group = await screen.findByRole('group', { name: '浏览周期' });
     const all = within(group).getByRole('button', { name: '全部' });
     expect(all).toHaveAttribute('aria-pressed', 'true');
@@ -108,6 +109,8 @@ describe('Beta period history wiring', () => {
     const client = periodClient();
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
 
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     const group = await screen.findByRole('group', { name: '浏览周期' });
     expect(client.timelinePeriodPage).not.toHaveBeenCalled();
     await user.click(within(group).getByRole('button', { name: '日' }));
@@ -151,6 +154,8 @@ describe('Beta period history wiring', () => {
     );
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
 
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     const group = await screen.findByRole('group', { name: '浏览周期' });
     expect(client.timelinePeriodPage).not.toHaveBeenCalled();
     await user.click(within(group).getByRole('button', { name: '日' }));
@@ -219,6 +224,8 @@ describe('Beta period history wiring', () => {
     });
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
 
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     const group = await screen.findByRole('group', { name: '浏览周期' });
     await user.click(within(group).getByRole('button', { name: '日' }));
     await waitFor(() => expect(client.timelinePeriodPage).toHaveBeenCalledTimes(1));
@@ -269,6 +276,8 @@ describe('Beta period history wiring', () => {
       .mockReturnValueOnce(newWindow.promise);
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
 
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     const group = await screen.findByRole('group', { name: '浏览周期' });
     expect(client.timelinePeriodPage).not.toHaveBeenCalled();
     await user.click(within(group).getByRole('button', { name: '日' }));
@@ -312,6 +321,8 @@ describe('Beta period history wiring', () => {
     client.timelinePeriodPage.mockResolvedValueOnce(emptyPage(0, null));
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
 
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     const group = await screen.findByRole('group', { name: '浏览周期' });
     expect(client.timelinePeriodPage).not.toHaveBeenCalled();
     await user.click(within(group).getByRole('button', { name: '日' }));

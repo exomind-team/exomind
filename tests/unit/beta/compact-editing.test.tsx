@@ -24,8 +24,8 @@ async function settle(action: () => void) { await act(async () => { action(); aw
 describe('Beta compact editing uses real available space', () => {
   it('recovers the real 97px viewport / 37px main failure with both viewport heights equal, then restores the Alpha bar and field size', async () => {
     const visual = viewport(97);
-    render(<BetaAppShell section="now" onSectionChange={vi.fn()} profileName="P" onProfileClick={vi.fn()}
-      now={<textarea aria-label="capture" style={{ height: '96px', minHeight: '38px', maxHeight: '96px' }}/>} sync={<p>同步</p>} settings={<p>设置</p>}/>);
+    render(<BetaAppShell section="settings" onSectionChange={vi.fn()} profileName="P" onProfileClick={vi.fn()}
+      now={<p>当下</p>} sync={<p>同步</p>} settings={<textarea aria-label="capture" style={{ height: '96px', minHeight: '38px', maxHeight: '96px' }}/>}/>);
     const field = screen.getByRole('textbox', { name: 'capture' }) as HTMLTextAreaElement;
     measuredField(field);
     const bar = screen.getByTestId('mobile-bottom-tab');
@@ -63,8 +63,8 @@ describe('Beta compact editing uses real available space', () => {
   });
   it('keeps the normal Alpha bar in portrait and without an active editor', async () => {
     const visual = viewport(341);
-    render(<BetaAppShell section="now" onSectionChange={vi.fn()} profileName="P" onProfileClick={vi.fn()}
-      now={<textarea aria-label="portrait capture"/>} sync={<p>同步</p>} settings={<p>设置</p>}/>);
+    render(<BetaAppShell section="settings" onSectionChange={vi.fn()} profileName="P" onProfileClick={vi.fn()}
+      now={<p>当下</p>} sync={<p>同步</p>} settings={<textarea aria-label="portrait capture"/>}/>);
     const field = screen.getByRole('textbox', { name: 'portrait capture' }) as HTMLTextAreaElement; measuredField(field, 100);
     await settle(() => { field.focus(); visual.dispatchEvent(new Event('resize')); });
     expect(screen.getByTestId('mobile-bottom-tab')).toBeInTheDocument(); expect(field.style.maxHeight).toBe('');
@@ -97,5 +97,18 @@ describe('Beta compact editing uses real available space', () => {
       await settle(()=>field.blur());expect(field.style.paddingTop).toBe('12px');expect(field.style.paddingBottom).toBe('12px');
       await settle(()=>field.focus());field.style.paddingTop = '9px';detach();expect(field.style.paddingTop).toBe('9px');expect(field.style.paddingBottom).toBe('12px');
     } finally { detach();workspace.remove(); }
+  });
+  it('keeps the immersive now composer mounted when the visual viewport shrinks', async () => {
+    const visual = viewport(97);
+    render(<BetaAppShell section="now" onSectionChange={vi.fn()} profileName="P" onProfileClick={vi.fn()}
+      now={<textarea aria-label="now capture" style={{ height: '96px', minHeight: '38px', maxHeight: '96px' }}/>} sync={<p>同步</p>} settings={<p>设置</p>}/>);
+    const field = screen.getByRole('textbox', { name: 'now capture' }) as HTMLTextAreaElement;
+    measuredField(field);
+    expect(document.querySelector('[data-beta-now-shell]')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-bottom-tab')).not.toBeInTheDocument();
+    await settle(() => { field.focus(); visual.dispatchEvent(new Event('resize')); });
+    expect(document.activeElement).toBe(field);
+    expect(field.getBoundingClientRect().bottom).toBeLessThanOrEqual(97);
+    expect(field.style.height).toBe('96px');
   });
 });

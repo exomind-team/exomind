@@ -66,7 +66,12 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
   const renderNavigationItem = (item: typeof items[number], view: { className: string; children: ReactNode; testId?: string }) =>
     <Tooltip content={item.title}><button type="button" data-testid={view.testId} aria-label={item.title} aria-current={item.active ? 'page' : undefined}  className={view.className} onClick={() => select(item.key)}>{view.children}</button></Tooltip>;
   const slot=<div ref={attachWorkspace} className="h-full min-h-0 overflow-hidden"/>;
-  const shell=!desktop?<AlphaMobileShellView items={items} fillContainer fullscreen={compactEditing} renderNavigationItem={renderNavigationItem}>{slot}</AlphaMobileShellView>
+  // The now page is a full-height journal column. Sync/settings keep the
+  // existing desktop sidebar and mobile tab shell unchanged.
+  const immersive = section === 'now';
+  const shell=immersive
+    ? <div data-beta-now-shell className="h-full min-h-0 bg-[#FAF7F5] dark:bg-[#0C0A09]">{slot}</div>
+    : !desktop?<AlphaMobileShellView items={items} fillContainer fullscreen={compactEditing} renderNavigationItem={renderNavigationItem}>{slot}</AlphaMobileShellView>
     :<AlphaDesktopShellView fillContainer sidebar={<AlphaDesktopSidebarView items={items} collapsed={collapsed}
     subtitle={betaBrandLabel} brand={<img src="/icons/32x32.png" width={28} height={28} alt="外心" draggable={false}/>} renderNavigationItem={renderNavigationItem}
     onToggleCollapsed={() => {

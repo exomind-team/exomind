@@ -8,7 +8,7 @@ import type { FileSourceStore } from '@/beta/file-source-store';
 import type { BetaBeginStage, BetaOriginalClient, BetaStage } from '@/beta/original-types';
 import { applyKeyboardStateFromSignal } from '@/config/hardware-keyboard';
 import { setBetaInputSendMode } from '@/beta/input-preferences';
-import { asyncDraftLocks, deferred, fakeClient } from './fixtures';
+import { asyncDraftLocks, chooseBetaProfile, deferred, fakeClient, openBetaNowMenu } from './fixtures';
 
 const locks=Object.getOwnPropertyDescriptor(navigator,'locks');
 const clipboard=Object.getOwnPropertyDescriptor(navigator,'clipboard');
@@ -281,9 +281,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     fireEvent.click(screen.getByRole('button',{name:'预发送'}));
     expect(await screen.findByRole('button',{name:'取消预发送'})).toBeInTheDocument();
 
-    const profileSelector=screen.getByRole('combobox',{name:'当前档案'});
-    await selectField(profileSelector,'q');
-    await waitFor(()=>expect(profileSelector).toHaveValue('q'));
+    await chooseBetaProfile('q');
     clipboardRead.resolve([clipboardImageItem()]);
     expect(readComposer(await screen.findByRole('textbox',{name:'记录当下'}))).toBe('');
     expect(client.capture).not.toHaveBeenCalled();
@@ -359,6 +357,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
       expect(screen.queryByText('已固定的原文')).not.toBeInTheDocument();
       expect(client.capture).not.toHaveBeenCalled();
 
+      openBetaNowMenu();
       fireEvent.click(screen.getByRole('button',{name:'同步'}));
       expect(document.querySelector('[data-beta-view="now"]')).toHaveAttribute('hidden');
       expect(client.capture).not.toHaveBeenCalled();

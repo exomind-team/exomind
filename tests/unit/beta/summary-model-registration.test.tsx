@@ -6,7 +6,7 @@ import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
 import { BetaSettingsPage } from '@/beta/BetaSettingsPage';
 import type { SummaryModelConfiguration,SummaryModelConfigurationCommand,SummaryModelConfigurationService } from '@/beta/summary-model-config';
-import { asyncDraftLocks,deferred,fakeClient } from './fixtures';
+import { asyncDraftLocks,chooseBetaProfile,deferred,fakeClient,openBetaNowMenu } from './fixtures';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 
 vi.mock('@/config/llm-settings',()=>{throw new Error('Model registration must not load legacy LLM settings');});
@@ -24,17 +24,22 @@ describe('Beta settings own model editors independently of Record drafts',()=>{
   it('injects the active P service, retains model edits across navigation and leaves the mounted Record draft/journal untouched',async()=>{
     const model=service(),client=clientWith(model),journal=memoryIntentJournal();render(<BetaApp client={client} intentJournal={journal}/>);
     const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'Record draft stays separate');await screen.findByText('记录草稿已暂存 · 尚未提交');
+    openBetaNowMenu();
     fireEvent.click(screen.getByRole('button',{name:'设置'}));const field=await screen.findByRole('textbox',{name:'模型名称'});await waitFor(()=>expect(field).toHaveValue('P model'));fireEvent.change(field,{target:{value:'Model draft only in this editor'}});
     expect(model.read).toHaveBeenCalledWith(P);expect(model.save).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'当下'}));expect(screen.getByRole('textbox',{name:'记录当下'})).toBe(input);expect(readComposer(input)).toBe('Record draft stays separate');
+    openBetaNowMenu();
     fireEvent.click(screen.getByRole('button',{name:'设置'}));expect(screen.getByRole('textbox',{name:'模型名称'})).toHaveValue('Model draft only in this editor');
     expect([...journal.values.values()].some(raw=>raw.includes('Model draft only in this editor'))).toBe(false);expect(client.capture).not.toHaveBeenCalled();
   });
   it('disposes an accepted P save before Q opens so its late reply cannot replace Q settings or the Record draft',async()=>{
     const model=service(),gate=deferred<SummaryModelConfiguration>(),client=clientWith(model),journal=memoryIntentJournal();model.save.mockReturnValueOnce(gate.promise);
     render(<BetaApp client={client} intentJournal={journal}/>);const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'P Record before model save');await screen.findByText('记录草稿已暂存 · 尚未提交');
+    openBetaNowMenu();
     fireEvent.click(screen.getByRole('button',{name:'设置'}));const field=await screen.findByRole('textbox',{name:'模型名称'});await waitFor(()=>expect(field).toHaveValue('P model'));fireEvent.change(field,{target:{value:'P accepted pending model'}});fireEvent.click(screen.getByRole('button',{name:'保存回顾配置'}));await waitFor(()=>expect(model.save).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button',{name:'当下'}));const select=screen.getByRole('combobox',{name:'当前档案'});await waitFor(()=>expect(select).toBeEnabled());await selectField(select,Q);await waitFor(()=>expect(select).toHaveValue(Q));
+    fireEvent.click(screen.getByRole('button',{name:'当下'}));
+    await chooseBetaProfile(Q);
+    openBetaNowMenu();
     fireEvent.click(screen.getByRole('button',{name:'设置'}));await waitFor(()=>expect(screen.getByRole('textbox',{name:'模型名称'})).toHaveValue('Q model'));
     await act(async()=>{gate.resolve(receipt(P,model.save.mock.calls[0][1]));});expect(screen.getByRole('textbox',{name:'模型名称'})).toHaveValue('Q model');expect(screen.queryByText(/配置已保存；/)).not.toBeInTheDocument();
     expect(JSON.parse(journal.values.get(`exomind:beta:drafts:${D}`)!).drafts[P].text).toBe('P Record before model save');expect(model.save.mock.calls.map(([profile])=>profile)).toEqual([P]);

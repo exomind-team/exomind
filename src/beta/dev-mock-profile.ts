@@ -19,8 +19,11 @@ import type {
   BetaTimelinePage,
   BetaTimelinePeriodQuery,
 } from './timeblocks-types';
+import { BETA_VISUAL_AGENT_IDS } from './beta-agent-presentation';
+import { BETA_VISUAL_JPEG_BASE64, BETA_VISUAL_MP4_BASE64, BETA_VISUAL_WAV_BASE64, decodeBetaVisualAsset } from './visual-fixture-assets';
 
 const MOCK_PROFILE_NAME = '前端测试档案（内存）';
+const VISUAL_PROFILE_NAME = '示例档案';
 const PAGE_SIZE_MAX = 100;
 
 export interface BetaMockProfile {
@@ -40,6 +43,8 @@ export interface BetaMockProfileOptions {
   idFactory?: () => string;
   now?: () => number;
   seedTexts?: readonly string[];
+  /** Deterministic journal fixture used only by the dev visual run. */
+  visual?: boolean;
   clientOverrides?: Partial<BetaClient>;
   peers?: BetaPeersClient | null;
   handoffs?: BetaDeadlineHandoffsClient | null;
@@ -135,9 +140,13 @@ function createMemorySourceStore(): FileSourceStore {
   };
 }
 
-function createMemoryOriginalsClient(profileExists: (id: string) => boolean): BetaOriginalClient {
+function createMemoryOriginalsClient(
+  profileExists: (id: string) => boolean,
+  seeded: ReadonlyArray<{ profileId: string; descriptor: BetaOriginal; bytes: Uint8Array }> = [],
+): BetaOriginalClient {
   const stages = new Map<string, MockStage>();
   const originals = new Map<string, { profileId: string; descriptor: BetaOriginal; bytes: Uint8Array }>();
+  for (const item of seeded) originals.set(item.descriptor.original_id, { ...item, bytes: item.bytes.slice() });
 
   function requireProfile(profileId: string): void {
     if (!profileExists(profileId)) throw new BetaApiError('profile_not_found', '测试档案不存在');
@@ -212,7 +221,7 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
   const profileId = id();
   const deviceId = id();
   const runtimeId = id();
-  const profile: BetaProfile = { profile_id: profileId, display_name: MOCK_PROFILE_NAME };
+  const profile: BetaProfile = { profile_id: profileId, display_name: options.visual ? VISUAL_PROFILE_NAME : MOCK_PROFILE_NAME };
   const profiles = new Map<string, BetaProfile>([[profileId, profile]]);
   const events = new Map<string, BetaEvent[]>([[profileId, []]]);
   const timeblocksByProfile = new Map<string, MockTimeblockState>();
@@ -241,19 +250,91 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
     return events.get(idToFind)!;
   };
 
-  for (const [index, text] of (options.seedTexts ?? [
-    '这是只存在于当前页面内存的测试档案。刷新或重置后会重新生成。',
-    '焦点专项：发送一条合成消息后，输入框应留在发送框中。',
-    '你可以在这里测试时间块、标签和附件暂存，不会访问真实档案。',
-  ]).entries()) {
-    const eventId = id();
-    const occurredAt = now() - ((options.seedTexts?.length ?? 3) - index) * 60_000;
-    const record: BetaEvent = {
-      event_id: eventId, profile_id: profileId, device_id: deviceId, author_id: deviceId, author_kind: 'human',
-      occurred_at_ms: occurredAt, text, tags: index === 1 ? ['mock', '焦点测试'] : ['mock'],
-      digest: digestHex({ eventId, text }), local_seq: nextLocalSeq++,
+  const seededOriginals: Array<{ profileId: string; descriptor: BetaOriginal; bytes: Uint8Array }> = [];
+  if (options.visual) {
+    const base = now();
+    const original = (fileName: string, mediaType: string, byteLength: number, bytes?: Uint8Array): BetaOriginal => {
+      const descriptor: BetaOriginal = {
+        original_id: id(), sha256: bytes ? digestBytes(bytes) : digestHex({ fileName, mediaType, byteLength }),
+        byte_length: bytes?.length ?? byteLength, file_name: fileName, media_type: mediaType,
+      };
+      if (bytes) seededOriginals.push({ profileId, descriptor, bytes });
+      return descriptor;
     };
-    eventList(profileId).push(record);
+    const imageBytes = decodeBetaVisualAsset(BETA_VISUAL_JPEG_BASE64);
+    const videoBytes = decodeBetaVisualAsset(BETA_VISUAL_MP4_BASE64);
+    const audioBytes = decodeBetaVisualAsset(BETA_VISUAL_WAV_BASE64);
+    const textBytes = new TextEncoder().encode('候选来源\n1. 会议纪要（节选）\n2. 讨论提纲第三部分\n');
+    const fixture: Array<{
+      minutesAgo: number;
+      authorKind: BetaEvent['author_kind'];
+      authorId: string;
+      text: string;
+      originals?: BetaOriginal[];
+    }> = [
+      { minutesAgo: 50, authorKind: 'human', authorId: deviceId, text: '把这周需要和同事确认的事项单独列出。' },
+      {
+        minutesAgo: 23, authorKind: 'human', authorId: deviceId,
+        text: '下午讨论前，先把白板照片和会议笔记整理到一起。',
+        originals: [
+          original('白板照片.jpg', 'image/jpeg', 0, imageBytes),
+          original('讨论提纲.pdf', 'application/pdf', 860_160),
+        ],
+      },
+      {
+        minutesAgo: 15, authorKind: 'agent_note', authorId: BETA_VISUAL_AGENT_IDS.materials,
+        text: '已归到「资料整理」时间块。照片和提纲都在，另补了一份会议纪要文本。',
+      },
+      {
+        minutesAgo: 10, authorKind: 'agent_note', authorId: BETA_VISUAL_AGENT_IDS.research,
+        text: '提纲里第三部分缺引用，我把两个候选来源放在附件，方便你下午直接核对。',
+        originals: [
+          original('候选来源.txt', 'text/plain', 0, textBytes),
+          original('论文原文.zip', 'application/zip', 9_017_754),
+          original('现场片段.mp4', 'video/mp4', 0, videoBytes),
+          original('语音备忘.wav', 'audio/wav', 0, audioBytes),
+        ],
+      },
+      {
+        minutesAgo: 2, authorKind: 'agent_note', authorId: BETA_VISUAL_AGENT_IDS.schedule,
+        text: '已记下：13:50 提前提醒你准备下午讨论。需要的话可以改成提前 10 分钟。',
+      },
+    ];
+    for (const entry of fixture) {
+      const eventId = id();
+      eventList(profileId).push({
+        event_id: eventId, profile_id: profileId, device_id: deviceId,
+        author_id: entry.authorId, author_kind: entry.authorKind,
+        occurred_at_ms: base - entry.minutesAgo * 60_000, text: entry.text, tags: [],
+        digest: digestHex({ eventId, text: entry.text }), local_seq: nextLocalSeq++,
+        ...(entry.originals ? { originals: entry.originals } : {}),
+      });
+    }
+    const state = timeblocksByProfile.get(profileId)!;
+    state.active = {
+      block_id: id(), name: '资料整理', note: '',
+      timer: { mode: 'count_down', duration_ms: 27 * 60_000, end_mode: 'soft' },
+      phase: 'running', work_ms: 15 * 60_000, deadline_reached: false,
+      deadline: {
+        deadline_id: id(), generation: 1, owner_device_id: deviceId, owner_generation: 1,
+        due_at_ms: base + 12 * 60_000, remaining_ms: 12 * 60_000, end_mode: 'soft', eligible: true,
+      },
+    };
+  } else {
+    for (const [index, text] of (options.seedTexts ?? [
+      '这是只存在于当前页面内存的测试档案。刷新或重置后会重新生成。',
+      '焦点专项：发送一条合成消息后，输入框应留在发送框中。',
+      '你可以在这里测试时间块、标签和附件暂存，不会访问真实档案。',
+    ]).entries()) {
+      const eventId = id();
+      const occurredAt = now() - ((options.seedTexts?.length ?? 3) - index) * 60_000;
+      const record: BetaEvent = {
+        event_id: eventId, profile_id: profileId, device_id: deviceId, author_id: deviceId, author_kind: 'human',
+        occurred_at_ms: occurredAt, text, tags: index === 1 ? ['mock', '焦点测试'] : ['mock'],
+        digest: digestHex({ eventId, text }), local_seq: nextLocalSeq++,
+      };
+      eventList(profileId).push(record);
+    }
   }
 
   const timeblocks: BetaTimeblockClient = {
@@ -338,7 +419,7 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
     return { ...page, items: page.items.map(({local_seq: _localSeq, ...item}) => item) };
   };
 
-  const originals: BetaOriginalClient = createMemoryOriginalsClient(idToFind => profiles.has(idToFind));
+  const originals: BetaOriginalClient = createMemoryOriginalsClient(idToFind => profiles.has(idToFind), seededOriginals);
   const client: BetaClient = {
     serviceScope: `dev-mock-profile:${runtimeId}`,
     originals,

@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 
 describe('B12-07: presentation never owns the main client data lifecycle', () => {
-  it.each(['隐藏专注', '折叠专注', '简洁记录', '同步', '设置', '窗口隐藏'])('%s retains the main client and sends no implicit command', async action => {
+  it.each(['记录选项', '时间块', '同步', '设置', '主题', '窗口隐藏'])('%s retains the main client and sends no implicit command', async action => {
     const client = timeblockClient(); client.profiles.mockResolvedValue([{ profile_id: P, display_name: '合成档案' }]);
     client.timeblocks.snapshot.mockResolvedValue(activeSnapshot());
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
@@ -43,7 +43,16 @@ describe('B12-07: presentation never owns the main client data lifecycle', () =>
       if (action === '窗口隐藏') {
         Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
         fireEvent(document, new Event('visibilitychange'));
-      } else fireEvent.click(screen.getByRole('button', { name: action, exact: true }));
+      } else if (action === '主题') {
+        fireEvent.click(screen.getByRole('button', { name: /切换到(亮色|暗色)主题/ }));
+      } else if (action === '同步') {
+        fireEvent.click(screen.getByRole('button', { name: '同步', exact: true }));
+      } else if (action === '设置') {
+        fireEvent.click(screen.getByRole('button', { name: '设置', exact: true }));
+      } else {
+        fireEvent.click(screen.getByTestId('beta-now-more'));
+        fireEvent.click(screen.getByRole('button', { name: action, exact: true }));
+      }
       await act(async () => { await vi.advanceTimersByTimeAsync(6500); });
       expect(bridge.focus).toBe(focus);
       expect(client.timeblocks.snapshot.mock.calls.length).toBeGreaterThan(initialReads);

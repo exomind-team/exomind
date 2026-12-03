@@ -7,7 +7,7 @@ import { ExistingBrowserIntentJournal,openDurableIntentStorage } from '@/beta/lo
 import { BetaDraftController } from '@/beta/drafts';
 import { BetaTimeblockController } from '@/beta/timeblocks-controller';
 import { BetaApp } from '@/beta/BetaApp';
-import { asyncDraftLocks,deferred,fakeClient,memoryStorage,saved } from './fixtures';
+import { asyncDraftLocks,deferred,fakeClient,memoryStorage,openBetaRecordsDrawer,saved } from './fixtures';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 import type { BetaReceipt } from '@/beta/client';
 import { P,Q,D,timeblockClient } from './timeblock-fixtures';
@@ -97,6 +97,7 @@ describe('Native private SQLite intent adapter and recovery',()=>{
     try{
       fireEvent.click(await screen.findByRole('button',{name:'恢复旧缓存（保留原缓存）'}));
       await screen.findByRole('textbox',{name:'记录当下'});
+      openBetaRecordsDrawer();
       await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toBeEnabled());
       await selectField(screen.getByRole('combobox',{name:'当前档案'}),Q);
       expect(await screen.findByRole('button',{name:'恢复旧缓存（保留原缓存）'})).toBeInTheDocument();

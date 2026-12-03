@@ -24,6 +24,7 @@ const LOCKED_ANDROID_VERSION_CODES: Readonly<Partial<Record<string, number>>> = 
   '0.6.0-beta27': 6027,
   '0.6.0-beta28': 6028,
   '0.6.0-beta29': 6029,
+  '0.6.0-beta30': 6030,
 };
 
 export type BetaBuildRequestErrorCode =

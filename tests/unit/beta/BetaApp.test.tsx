@@ -8,7 +8,7 @@ import { BetaApp } from '@/beta/BetaApp';
 import { setBetaDesktopAdaptiveEnabled } from '@/beta/preferences';
 import type { BetaPage, BetaReceipt } from '@/beta/client';
 import type { BetaShareHandoff, BetaShareHandoffSummary, BetaShareHandoffsClient } from '@/beta/share-handoff-client';
-import { asyncDraftLocks, deferred, fakeClient, saved } from './fixtures';
+import { asyncDraftLocks, deferred, fakeClient, openBetaRecordsDrawer, saved } from './fixtures';
 
 const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
 beforeEach(() => {
@@ -92,6 +92,7 @@ describe('Beta React entry', () => {
     const client=fakeClient();client.provisionProfile.mockRejectedValueOnce(new Error('synthetic profile failure'));
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
     await screen.findByRole('textbox',{name:'记录当下'});expect(screen.queryByRole('textbox',{name:'新档案名称'})).not.toBeInTheDocument();
+    openBetaRecordsDrawer();
     expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveAttribute('id','beta-profile');
     const profileEntry = screen.getAllByRole('button',{name:/^打开档案：/});
     expect(profileEntry).toHaveLength(1);
@@ -103,6 +104,8 @@ describe('Beta React entry', () => {
     await waitFor(()=>expect(screen.getByRole('button',{name:'创建档案'})).toBeEnabled());fireEvent.click(screen.getByRole('button',{name:'创建档案'}));
     await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(client.provisionProfile).toHaveBeenCalledTimes(2);expect(client.provisionProfile.mock.calls[1][0]).toBe(client.provisionProfile.mock.calls[0][0]);
+    await screen.findByRole('textbox',{name:'记录当下'});
+    openBetaRecordsDrawer();
     expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveValue(client.provisionProfile.mock.calls[1][0]);
     act(()=>setBetaDesktopAdaptiveEnabled(false));
     expect(screen.queryByRole('button',{name:'管理档案'})).not.toBeInTheDocument();
@@ -212,8 +215,12 @@ describe('Beta React entry', () => {
     editComposer(input, 'old text'); fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(client.capture).toHaveBeenCalledTimes(1));
     editComposer(input, 'new text');
+    openBetaRecordsDrawer();
     await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toBeEnabled());
     await selectField(screen.getByRole('combobox', { name: '当前档案' }),'q');
+    await waitFor(()=>expect(screen.queryByRole('combobox',{name:'当前档案'})).not.toBeInTheDocument());
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveValue('q'));
     editComposer(await screen.findByRole('textbox', { name: '记录当下' }), 'other profile');
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
@@ -221,6 +228,9 @@ describe('Beta React entry', () => {
     expect(readComposer(screen.getByRole('textbox', { name: '记录当下' }))).toBe('other profile');
     await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toBeEnabled());
     await selectField(screen.getByRole('combobox', { name: '当前档案' }),'p');
+    await waitFor(()=>expect(screen.queryByRole('combobox',{name:'当前档案'})).not.toBeInTheDocument());
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveValue('p'));
     expect(readComposer(await screen.findByRole('textbox', { name: '记录当下' }))).toBe('new text');
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
@@ -250,10 +260,15 @@ describe('Beta React entry', () => {
     const client = fakeClient(); const oldPage = deferred<BetaPage>();
     client.eventsPage.mockImplementationOnce(() => oldPage.promise as ReturnType<typeof client.eventsPage>);
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} />);
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
     const select = await screen.findByRole('combobox', { name: '当前档案' });
     await waitFor(() => expect(client.eventsPage).toHaveBeenCalledTimes(1));
     await selectField(select,'q');
-    await waitFor(()=>expect(select).toHaveValue('q'));
+    await waitFor(()=>expect(screen.queryByRole('combobox',{name:'当前档案'})).not.toBeInTheDocument());
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaRecordsDrawer();
+    await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveValue('q'));
     await act(async () => { oldPage.resolve({ items: [{ event_id:'old',profile_id:'p',device_id:'d',author_id:'a',author_kind:'human',occurred_at_ms:1234,text:'stale record',tags:[],digest:'a'.repeat(64),local_seq:1 }], next_before:null,highwater:1 }); });
     expect(screen.queryByText('stale record')).not.toBeInTheDocument();
     expect(await screen.findByText('还没有记录')).toBeInTheDocument();
@@ -267,6 +282,7 @@ describe('Beta React entry', () => {
     fireEvent.click(await screen.findByRole('button', { name: '加载更早记录' }));
     expect(await screen.findByText('older')).toBeInTheDocument();
     expect(client.eventsPage).toHaveBeenNthCalledWith(2, 'p', { before: 2, through: 2, limit: 100 });
+    openBetaRecordsDrawer();
     fireEvent.click(screen.getByRole('button',{name:'检索记录'}));
     fireEvent.change(screen.getByRole('textbox', { name: '搜索记录' }), { target: { value: "中文%_'" } });
     fireEvent.click(screen.getByRole('button', { name: '搜索' }));

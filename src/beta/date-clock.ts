@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
+import { betaNowMs } from './visual-mode';
 
 /** Date omission depends on wall time, including waking across midnight. */
 export function useBetaNow(active = true): number {
-  const [now, setNow] = useState(Date.now);
+  const [now, setNow] = useState(betaNowMs);
   useEffect(() => {
     if (!active) return;
     let timer: ReturnType<typeof setTimeout>;
     function refresh() {
       clearTimeout(timer);
-      const current = Date.now(); setNow(current);
+      const current = betaNowMs(); setNow(current);
       timer = setTimeout(refresh, 60_000 - (current % 60_000));
     }
     function visible() { if (!document.hidden) refresh(); }

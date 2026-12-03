@@ -7,7 +7,7 @@ import { BetaSummaryTasksPanel } from '@/beta/BetaSummaryTasksPanel';
 import { validateTimelineItem,validateTimelinePage } from '@/beta/timeblocks-validation';
 import type { SummaryClient,SummaryTaskView } from '@/beta/summary-types';
 import { A,B,D,E,N,O,P,R,T,artifact,receipt,record,snapshot,task } from './summary-client-fixtures';
-import { asyncDraftLocks,deferred,fakeClient } from './fixtures';
+import { asyncDraftLocks,deferred,fakeClient,openBetaRecordsDrawer } from './fixtures';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 import { externalRecord } from './external-summary-fixtures';
 
@@ -40,7 +40,7 @@ describe('summary/1 feed and qualified history rendering',()=>{
   });
   it('registers the Alpha task dialog, paged read-only startup and explicit confirmation before control',async()=>{
     const api=summaries();api.tasks.mockResolvedValue({items:[task()],next_after:null});api.task.mockResolvedValue(task());const base=fakeClient();base.status.mockResolvedValue({protocol:'exomind-beta/1',device_id:D,runtime_id:R,running:true});base.profiles.mockResolvedValue([{profile_id:P,display_name:'P'}]);
-    const client={...base,summaries:api,timelinePage:async()=>({items:[{kind:'summary/1' as const,record:record()}],highwater:3,next_before:null})};render(<BetaApp client={client} intentJournal={memoryIntentJournal()}/>);await screen.findByRole('textbox',{name:'记录当下'});fireEvent.click(screen.getByRole('button',{name:'回顾'}));
+    const client={...base,summaries:api,timelinePage:async()=>({items:[{kind:'summary/1' as const,record:record()}],highwater:3,next_before:null})};render(<BetaApp client={client} intentJournal={memoryIntentJournal()}/>);await screen.findByRole('textbox',{name:'记录当下'});openBetaRecordsDrawer();fireEvent.click(screen.getByRole('button',{name:'回顾'}));
     await waitFor(()=>expect(api.tasks).toHaveBeenCalledWith(P,null,25));const row=await screen.findByRole('button',{name:/回顾 ·/});fireEvent.click(row);await screen.findByRole('button',{name:'取消生成'});expect(api.control).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'取消生成'}));expect(api.control).not.toHaveBeenCalled();fireEvent.click(screen.getByRole('button',{name:'确认取消'}));await waitFor(()=>expect(api.control).toHaveBeenCalledTimes(1));expect(api.control.mock.calls[0][0]).toMatchObject({profile_id:P,task_id:T,expected_owner_generation:1,expected_owner_control_event_id:task().owner_control_event_id,expected_control_heads:task().control_heads});
   });

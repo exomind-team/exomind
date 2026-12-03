@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
 import { BetaApiError } from '@/beta/api-error';
-import { asyncDraftLocks } from './fixtures';
+import { asyncDraftLocks, openBetaRecordsDrawer, openBetaTimerDrawer } from './fixtures';
 import { D, P, activeSnapshot, timeblockClient } from './timeblock-fixtures';
 import { BetaFocusTimer } from '@/beta/BetaFocusTimer';
 import { BetaTimeblockController } from '@/beta/timeblocks-controller';
@@ -30,17 +30,19 @@ describe('Beta daily workspace continuity', () => {
     editComposer(input, '还在写的半句话');
     Object.defineProperties(history, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { configurable: true, value: 200 } });
     history.scrollTop = 280; fireEvent.scroll(history);
-    fireEvent.click(screen.getByRole('button', { name: '折叠记录' }));
-    expect(history).not.toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '折叠记录' }));
-    expect(history).toBeVisible(); expect(history.scrollTop).toBe(280);
-    fireEvent.click(screen.getByRole('button', { name: '隐藏记录' }));
-    fireEvent.click(screen.getByRole('button', { name: '隐藏专注' }));
-    expect(history).not.toBeVisible();
+    const readsBefore = client.eventsPage.mock.calls.length;
+    openBetaRecordsDrawer();
+    expect(history).toBe(history);
+    expect(history).toBeVisible();
     expect(screen.getByRole('textbox', { name: '记录当下' })).toBe(input);
     expect(readComposer(input)).toBe('还在写的半句话');
-    fireEvent.click(screen.getByRole('button', { name: '恢复默认视图' }));
+    expect(screen.queryByRole('button', { name: '折叠记录' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '隐藏记录' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '简洁记录' })).not.toBeInTheDocument();
+    expect(client.eventsPage).toHaveBeenCalledTimes(readsBefore);
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     expect(history).toBeVisible(); expect(history.scrollTop).toBe(280);
+    expect(readComposer(input)).toBe('还在写的半句话');
     expect(client.capture).not.toHaveBeenCalled(); expect(client.timeblocks.command).not.toHaveBeenCalled();
     const closing = vi.mocked(navigator.locks.request).mock.results.at(-1)?.value;
     view.unmount();
@@ -57,6 +59,8 @@ describe('Beta daily workspace continuity', () => {
     client.profiles.mockResolvedValue([{ profile_id: P, display_name: '我的档案' }]);
     client.timeblocks.snapshot.mockResolvedValue(activeSnapshot());
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
+    await screen.findByRole('textbox', { name: '记录当下' });
+    openBetaTimerDrawer();
     fireEvent.click(await screen.findByRole('button', { name: '追加反馈' }));
     const input = screen.getByTestId('new-focus-feedback-textarea');
     fireEvent.change(input, { target: { value: '保留输入上下文' } });
@@ -77,7 +81,6 @@ describe('Beta daily workspace continuity', () => {
     client.receipt.mockResolvedValue(null);
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
     const input = await screen.findByRole('textbox', { name: '记录当下' });
-    fireEvent.click(screen.getByRole('button', { name: '隐藏记录' }));
     editComposer(input, '不能被隐藏的失败记录');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     const alert = await screen.findByRole('alert');
@@ -116,39 +119,41 @@ describe('Beta daily workspace continuity', () => {
     expect(client.capture.mock.calls[0][0]).toMatchObject({ profile_id: P, text: '保留待查证的存储失败草稿' });
   });
 
-  it('applies a recoverable session layout even if saving the device preference fails', async () => {
+  it('keeps the now page usable when the legacy layout preference cannot be saved', async () => {
     const client = timeblockClient(); client.profiles.mockResolvedValue([{ profile_id: P, display_name: '我的档案' }]);
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
-    await screen.findByRole('textbox', { name: '记录当下' });
+    const input = await screen.findByRole('textbox', { name: '记录当下' });
     const original = localStorage.setItem.bind(localStorage);
     const write = vi.spyOn(localStorage, 'setItem').mockImplementation(function(key, value) {
       if (key === 'exomind:beta:workspace-layout') throw new Error('synthetic preference write failure');
       return original(key, value);
     });
     try {
-      fireEvent.click(screen.getByRole('button', { name: '隐藏记录' }));
-      expect(screen.getByLabelText('记录历史')).not.toBeVisible();
-      expect(screen.getByRole('alert')).toHaveTextContent('布局已应用，但本机偏好未能保存');
-      fireEvent.click(screen.getByRole('button', { name: '恢复默认视图' }));
+      openBetaRecordsDrawer();
       expect(screen.getByLabelText('记录历史')).toBeVisible();
+      expect(screen.queryByText('布局已应用，但本机偏好未能保存')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+      editComposer(input, '仍然可以记录');
+      expect(readComposer(input)).toBe('仍然可以记录');
       expect(client.capture).not.toHaveBeenCalled();
     } finally { write.mockRestore(); }
   });
 
-  it('defers a hidden history refresh and reconciles it once when the same pane returns', async () => {
+  it('keeps the history read scope stable while the records drawer opens and the draft is sent', async () => {
     const client = timeblockClient(); client.profiles.mockResolvedValue([{ profile_id: P, display_name: '我的档案' }]);
     render(<BetaApp client={client} intentJournal={memoryIntentJournal()} />);
     const input = await screen.findByRole('textbox', { name: '记录当下' });
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
     const before = client.eventsPage.mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: '隐藏记录' }));
+    openBetaRecordsDrawer();
+    expect(client.eventsPage).toHaveBeenCalledTimes(before);
     editComposer(input, '隐藏时仍然记录');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await screen.findByText('本机已保存');
-    expect(client.eventsPage).toHaveBeenCalledTimes(before);
-    fireEvent.click(screen.getByRole('button', { name: '隐藏记录' }));
-    await waitFor(() => expect(client.eventsPage).toHaveBeenCalledTimes(before + 1));
     expect(screen.getByRole('textbox', { name: '记录当下' })).toBe(input);
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    expect(screen.getByRole('textbox', { name: '记录当下' })).toBe(input);
+    expect(readComposer(input)).toBe('');
   });
 
   it('stops hidden repaint work while the data owner keeps observing independently of the view', async () => {

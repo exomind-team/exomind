@@ -1,6 +1,6 @@
 import { Tooltip } from '@/components/ui/tooltip';
 import { BetaTimelineItemRow } from './BetaTimelineItemRow';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MutableRefObject, type ReactNode } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { PanelsTopLeft, X } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
@@ -28,14 +28,14 @@ import { BetaSummarySourceDialog } from './BetaSummarySourceDialog';
 import type { SummaryTasksController } from './summary-tasks-controller';
 import { BetaTimeblockController } from './timeblocks-controller';
 import { BetaFocusTimer } from './BetaFocusTimer';
-import { BetaHistoryToolbar, BetaWorkspacePane, BetaWorkspaceToolbar } from './BetaWorkspaceView';
+import { BetaNowHeader } from './BetaNowHeader';
+import { BetaNowStatusBar } from './BetaNowStatusBar';
 import { useBetaWorkspacePresentation, type BetaWorkspaceLayout, type BetaWorkspacePresentation } from './workspace-layout';
 import { useBetaViewActive } from './view-activity';
 import { MainOverlayBridge } from './overlay/MainOverlayBridge';
 import { keepBetaEditableInViewport } from './editable-viewport';
 import { BetaAppShell, type BetaSection } from './BetaAppShell';
-import { BetaHomePanel } from './BetaHomePanel';
-import { useBetaHomeMode, useBetaHomeQuiet, type BetaHomeMode } from './home-view';
+import { useBetaHomeMode, type BetaHomeMode } from './home-view';
 import { BetaSettingsPage } from './BetaSettingsPage';
 import { BetaPeersPage } from './BetaPeersPage';
 import { nativeBetaPeersClient, type BetaPeersClient } from './peers-client';
@@ -333,9 +333,9 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   }
   const handoff=useBetaDeadlineHandoff(handoffs,status?`${status.device_id}:${status.runtime_id??''}:${generation.current}`:'',!!status&&switchGuardReady&&!switching&&!creating,openDeadlineHandoff);
   useEffect(()=>{if(handoff.pending||handoff.failed)setSection('now');},[handoff.pending?.handoff_id,handoff.failed]);
+  const profileControl = <FieldSelect id="beta-profile" label="当前档案" title="当前档案" className="max-w-36" value={profileId} disabled={!switchGuardReady||switching||creating} onValueChange={value=>{void changeProfile(value);}} options={profiles.map(profile=>({value:profile.profile_id,label:profileLabels.get(profile.profile_id)?.text??profile.display_name}))}/>;
   const workspaceTools = <>{client.originalExports&&<BetaOriginalExportCenter client={client} profileId={profileId} visible={section==='now'}/>}<BetaRuntimeLocation endpoint={endpoint} compact/>
     {isTauri()&&!/Android|iPhone|iPad/i.test(navigator.userAgent)&&<Tooltip content="在浮窗打开当前档案"><Button size="icon" variant="ghost" aria-label="专注浮窗"  onClick={()=>{void openBetaOverlayForProfile(profileId).catch(failure=>setError(errorMessage(failure)));}}><PanelsTopLeft size={16}/></Button></Tooltip>}
-    <FieldSelect id="beta-profile" label="当前档案" title="当前档案" className="max-w-28" value={profileId} disabled={!switchGuardReady||switching||creating} onValueChange={value=>{void changeProfile(value);}} options={profiles.map(profile=>({value:profile.profile_id,label:profileLabels.get(profile.profile_id)?.text??profile.display_name}))}/>
     {onDisconnect&&<Button variant="ghost" size="sm" disabled={persistenceBusy} onClick={onDisconnect}>断开</Button>}</>;
   return <><BetaAppShell section={section} onSectionChange={setSection} profileName={profileName} onProfileClick={()=>setProfileDialog(true)}
     sync={<BetaPeersPage peers={peers} visible={section==='sync'} profileId={profileId} profileName={profileName} runtimeId={status?.runtime_id??''} deviceId={status?.device_id??''} onJoined={joined} onEventsChanged={changed=>{if(changed===profileId)setEventRevision(value=>value+1);}}/>}
@@ -345,6 +345,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
       <label className="sr-only" htmlFor="beta-profile">当前档案</label>
       <FieldSelect id="beta-profile" label="当前档案" className="max-w-36" value={profileId} disabled={!switchGuardReady||switching||creating} onValueChange={value=>{void changeProfile(value);}} options={profiles.map(profile=>({value:profile.profile_id,label:profileLabels.get(profile.profile_id)?.text??profile.display_name}))}/>
       </>}
+      {!profileId && <Button variant="ghost" size="sm" aria-label="打开档案：未打开档案" onClick={()=>setProfileDialog(true)}>打开档案</Button>}
       <Button variant="ghost" size="sm" aria-label="管理档案" onClick={()=>setProfileDialog(true)}>档案</Button>
       {onDisconnect&&<Button variant="ghost" size="sm" disabled={persistenceBusy} onClick={onDisconnect}>断开</Button>}
     </div>}
@@ -360,17 +361,16 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
         <Button type="submit" variant="outline" disabled={creating || persistenceBusy || !name.trim()}>{creating ? '创建中…' : '创建档案'}</Button>
       </form>
     </div>}>
-    {status && profileId && <BetaWorkspaceToolbar layout={workspace.layout} onChange={workspace.change} hasFocus={!!client.timeblocks} tools={workspaceTools}/>}
     {workspace.error && <p role="alert" className="shrink-0 px-5 py-2 text-xs text-destructive">{workspace.error}</p>}
     {handoff.message&&<div data-testid="beta-deadline-handoff" className="shrink-0 space-y-2 border-b border-border-page px-5 py-3"><p role={handoff.failed?'alert':'status'} className={handoff.failed?'text-xs text-destructive':'text-xs text-secondary'}>{handoff.message}</p>{(handoff.pending||handoff.failed)&&<Button variant="outline" size="sm" disabled={handoff.busy} onClick={handoff.retry}>重试打开提醒</Button>}</div>}
     {loading && <p role="status" className="p-5 text-sm text-muted">正在连接…</p>}
     {error && <div role="alert" className="flex items-center gap-2 px-5 py-3 text-sm text-destructive">{error}
       {!status && <Button variant="outline" onClick={() => setReload(value => value + 1)}>重新连接</Button>}</div>}
-     {status && <DeviceWorkspace key={`${status.device_id}`} workspace={workspace} active={section==='now'} eventRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue.state} refreshShareHandoffs={shareQueue.refresh} deviceId={status.device_id} profileId={profileId} profiles={profiles} status={status} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor} onPersistenceBusy={setPersistenceBusy} prepareSwitch={prepareSwitch} deadlineLocation={deadlineLocation} onDeadlineLocated={(id,hint,attempt)=>{const waiter=locationWaiter.current;if(waiter?.id===id&&waiter.attempt===attempt)waiter.finish(undefined,hint);}} onConfigureSummary={()=>setSection('settings')} onOpenSync={peers?()=>setSection('sync'):undefined} onReturnToProfile={target=>{void changeProfile(target);}} />}
+     {status && <DeviceWorkspace key={`${status.device_id}`} workspace={workspace} tools={workspaceTools} profileControl={profileControl} active={section==='now'} eventRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue.state} refreshShareHandoffs={shareQueue.refresh} deviceId={status.device_id} profileId={profileId} profiles={profiles} status={status} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor} onPersistenceBusy={setPersistenceBusy} prepareSwitch={prepareSwitch} deadlineLocation={deadlineLocation} onDeadlineLocated={(id,hint,attempt)=>{const waiter=locationWaiter.current;if(waiter?.id===id&&waiter.attempt===attempt)waiter.finish(undefined,hint);}} onConfigureSummary={()=>setSection('settings')} onOpenSettings={()=>setSection('settings')} onOpenProfileDialog={()=>setProfileDialog(true)} onOpenSync={()=>setSection('sync')} onReturnToProfile={target=>{void changeProfile(target);}} />}
   </PageShell>}/><BetaProfileDialog open={profileDialog} onOpenChange={setProfileDialog} profiles={profiles} profileId={profileId} loading={loading} disabled={persistenceBusy||switching||!switchGuardReady} creating={creating} name={name} onNameChange={setName} onCreate={create} onSelect={changeProfile} error={error} archiveActions={<BetaProfileArchiveEntry client={client.profileArchives} profileId={profileId} profileName={profileName} onProfilesChanged={refreshArchiveProfiles} />}/></>;
 }
 
-function DeviceWorkspace({ workspace, client, deviceId, profileId, profiles, status, sourceStore, intentJournal, intentPredecessor, onPersistenceBusy, prepareSwitch, active, eventRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onReturnToProfile,shareHandoffs,shareQueue,refreshShareHandoffs }: { workspace: BetaWorkspacePresentation; client: BetaClient; deviceId: string; profileId: string; profiles:BetaProfile[]; status:BetaStatus; sourceStore?: FileSourceStore; intentJournal?:LocalIntentJournal; intentPredecessor?:IntentPredecessor; onPersistenceBusy:(busy:boolean)=>void; prepareSwitch:ProfileSwitchGuardGate; active:boolean;eventRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync?:()=>void;onReturnToProfile:(profileId:string)=>void;shareHandoffs:BetaShareHandoffsClient|null;shareQueue:BetaShareHandoffQueueSnapshot;refreshShareHandoffs:()=>Promise<void> }) {
+function DeviceWorkspace({ workspace, tools, profileControl, client, deviceId, profileId, profiles, status, sourceStore, intentJournal, intentPredecessor, onPersistenceBusy, prepareSwitch, active, eventRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onOpenSettings,onOpenProfileDialog,onReturnToProfile,shareHandoffs,shareQueue,refreshShareHandoffs }: { workspace: BetaWorkspacePresentation; tools?: ReactNode; profileControl?: ReactNode; client: BetaClient; deviceId: string; profileId: string; profiles:BetaProfile[]; status:BetaStatus; sourceStore?: FileSourceStore; intentJournal?:LocalIntentJournal; intentPredecessor?:IntentPredecessor; onPersistenceBusy:(busy:boolean)=>void; prepareSwitch:ProfileSwitchGuardGate; active:boolean;eventRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync:()=>void;onOpenSettings:()=>void;onOpenProfileDialog:()=>void;onReturnToProfile:(profileId:string)=>void;shareHandoffs:BetaShareHandoffsClient|null;shareQueue:BetaShareHandoffQueueSnapshot;refreshShareHandoffs:()=>Promise<void> }) {
   const summaryOwner=useRef<SummaryTasksController|null>(null);
   const profileNames=useMemo(()=>new Map([...betaProfileLabels(profiles)].map(([profileId,label])=>[profileId,label.text])),[profiles]);
   const profileNameFor=useCallback((id:string)=>profileNames.get(id)??id,[profileNames]);
@@ -487,7 +487,7 @@ function DeviceWorkspace({ workspace, client, deviceId, profileId, profiles, sta
   </div>;
   if(!owners||owners.profileId!==profileId)return <p role="status" className="p-5 text-xs text-muted">正在恢复本机草稿…</p>;
   if(!profileId)return null;
-  return <ProfileWorkspace workspace={workspace} key={profileId} visible={active} externalRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue} refreshShareHandoffs={refreshShareHandoffs} status={status} controller={owners.capture} focus={owners.focus} deviceId={deviceId} profileId={profileId} profileName={profileName} profileNameFor={profileNameFor} deadlineLocation={deadlineLocation} onDeadlineLocated={onDeadlineLocated} onConfigureSummary={onConfigureSummary} onOpenSync={onOpenSync} onReturnToProfile={onReturnToProfile} audioRecorder={audioRecorder} correctionOwner={correctionOwner} correctionOwnerError={correctionOwnerError} addRecordedFile={addRecordedFile} intentJournal={intentJournal} summaryOwner={summaryOwner}/>;
+  return <ProfileWorkspace workspace={workspace} tools={tools} profileControl={profileControl} key={profileId} visible={active} externalRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue} refreshShareHandoffs={refreshShareHandoffs} status={status} controller={owners.capture} focus={owners.focus} deviceId={deviceId} profileId={profileId} profileName={profileName} profileNameFor={profileNameFor} deadlineLocation={deadlineLocation} onDeadlineLocated={onDeadlineLocated} onConfigureSummary={onConfigureSummary} onOpenSync={onOpenSync} onOpenSettings={onOpenSettings} onOpenProfileDialog={onOpenProfileDialog} onReturnToProfile={onReturnToProfile} audioRecorder={audioRecorder} correctionOwner={correctionOwner} correctionOwnerError={correctionOwnerError} addRecordedFile={addRecordedFile} intentJournal={intentJournal} summaryOwner={summaryOwner}/>;
 }
 
 function isTimelinePeriodBudgetError(failure:unknown): boolean {
@@ -506,27 +506,25 @@ async function readTimeline(client:BetaClient,profileId:string,query:BetaQuery,t
   if(client.timelinePage&&typedTimelineAvailable)return client.timelinePage(profileId,query);
   const page=await client.eventsPage(profileId,query);return{...page,items:page.items.map(record=>({kind:'capture' as const,record}))};
 }
-function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refreshShareHandoffs, status, controller, focus, deviceId,profileId,profileName,profileNameFor, visible, externalRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onReturnToProfile,audioRecorder,correctionOwner,correctionOwnerError,addRecordedFile,intentJournal,summaryOwner }: { workspace: BetaWorkspacePresentation; client: BetaClient; shareHandoffs:BetaShareHandoffsClient|null; shareQueue:BetaShareHandoffQueueSnapshot; refreshShareHandoffs:()=>Promise<void>; status:BetaStatus; controller: BetaDraftController; focus:BetaTimeblockController|null; deviceId:string;profileId: string;profileName:string;profileNameFor:(profileId:string)=>string;visible:boolean;externalRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync?:()=>void;onReturnToProfile:(profileId:string)=>void;audioRecorder:BetaAudioRecordingController;correctionOwner:BetaRecordCorrectionOwner|null;correctionOwnerError:string;addRecordedFile:(profileId:string,file:File,sourceId:string)=>Promise<void>;intentJournal?:LocalIntentJournal;summaryOwner:MutableRefObject<SummaryTasksController|null> }) {
+function ProfileWorkspace({ workspace, tools, profileControl, client, shareHandoffs, shareQueue, refreshShareHandoffs, status, controller, focus, deviceId,profileId,profileName,profileNameFor, visible, externalRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onOpenSettings,onOpenProfileDialog,onReturnToProfile,audioRecorder,correctionOwner,correctionOwnerError,addRecordedFile,intentJournal,summaryOwner }: { workspace: BetaWorkspacePresentation; tools?: ReactNode; profileControl?: ReactNode; client: BetaClient; shareHandoffs:BetaShareHandoffsClient|null; shareQueue:BetaShareHandoffQueueSnapshot; refreshShareHandoffs:()=>Promise<void>; status:BetaStatus; controller: BetaDraftController; focus:BetaTimeblockController|null; deviceId:string;profileId: string;profileName:string;profileNameFor:(profileId:string)=>string;visible:boolean;externalRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync:()=>void;onOpenSettings:()=>void;onOpenProfileDialog:()=>void;onReturnToProfile:(profileId:string)=>void;audioRecorder:BetaAudioRecordingController;correctionOwner:BetaRecordCorrectionOwner|null;correctionOwnerError:string;addRecordedFile:(profileId:string,file:File,sourceId:string)=>Promise<void>;intentJournal?:LocalIntentJournal;summaryOwner:MutableRefObject<SummaryTasksController|null> }) {
   const drafts = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const deviceNames=useBetaDeviceNames(deviceId);
   const { layout, change: changeLayout } = workspace;
   const [homeMode, setHomeMode] = useBetaHomeMode();
-  const [homeQuiet, setHomeQuiet] = useBetaHomeQuiet();
+  const [nowDrawer, setNowDrawer] = useState<null | 'records' | 'timer'>(null);
+  useEffect(() => {
+    if (deadlineLocation?.profileId === profileId) setNowDrawer('timer');
+  }, [deadlineLocation?.handoffId, deadlineLocation?.profileId, profileId]);
   const selectHomeMode = (next: BetaHomeMode) => {
     setHomeMode(next);
     changeLayout(next === 'workbench' ? { focus: 'expanded', records: 'expanded', minimal: false }
       : next === 'activity' ? { focus: 'collapsed', records: 'expanded', minimal: false }
         : { focus: 'expanded', records: 'collapsed', minimal: false });
   };
-  const quickRecord = () => {
-    document.querySelector<HTMLElement>('[data-beta-view="now"] [data-testid="new-now-input-textarea"]')?.focus({ preventScroll: true });
-  };
-  const openTimer = () => {
-    document.querySelector<HTMLElement>('[data-beta-workspace] section[aria-label="时间块"]')?.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'smooth' });
-  };
+  const openTimer = () => setNowDrawer('timer');
   const workspaceActive = useBetaViewActive(visible);
-  const recordsActive = workspaceActive && (layout.minimal || layout.records === 'expanded');
-  const rangeExportViewActive = visible && (layout.minimal || layout.records === 'expanded');
+  const recordsActive = workspaceActive;
+  const rangeExportViewActive = visible && nowDrawer === 'records';
   const rangeExportSession = useUserRangeExportState(client.userRangeExports, {
     deviceId, runtimeId: status.runtime_id ?? '', profileId,
   }, rangeExportViewActive);
@@ -541,11 +539,11 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   const deferredRefresh = useRef(false);
   const inputSendMode = useBetaInputSendMode();
   const [page, setPage] = useState<BetaTimelinePage | null>(null);
-  const [timelineMode, setTimelineMode] = useState<'browse' | 'select-export'>('browse');
-  const pageRef=useRef(page);pageRef.current=page;
+  const [timelineMode, setTimelineMode] = useState<'browse' | 'select-export'>('browse');  const pageRef=useRef(page);pageRef.current=page;
   const pageOwner=useRef<BetaTimelinePageOwner>({client,profileId,query:'',tag:'',mode:'all',from_ms:null,to_ms:null});
   const tagReturnView=useRef<TagReturnView|null>(null);
   const [search, setSearch] = useState(''); const [query, setQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [tagSearch, setTagSearch] = useState(''); const [tagFilter, setTagFilter] = useState('');
   const [timelinePeriod, setTimelinePeriod] = useState<BetaTimelineMode>('all');
   const [periodAnchor, setPeriodAnchor] = useState(() => Date.now());
@@ -560,7 +558,6 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
     && (client.serviceScope === undefined || status.capabilities?.typed_timeline === true);
   const activePeriod:BetaTimelineMode=periodAvailable?timelinePeriod:'all';
   const periodViewActive=activePeriod!=='all';
-  const [searchOpen, setSearchOpen] = useState(false);
   const [revision, setRevision] = useState(0); const [loading, setLoading] = useState(false);
   const [error, setError] = useState(''); const generation = useRef(0);
   const [historyError, setHistoryError] = useState('');
@@ -1052,6 +1049,8 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   const hasDraftContent = !!draft?.text.trim() || !!draft?.files?.length || !!draft?.tags?.length;
   const canQueueClipboardPreSend=!!clipboardFlight.current&&!busy&&!preparingPreSendCurrent&&!drafts.persistenceError;
   const captureStatus = drafts.persistenceState === 'failed' || pending.some(item => item.state !== 'pending') ? 'error' : clipboardBusy || drafts.persistenceState === 'pending' || pending.length || preparingPreSendCurrent ? 'pending' : currentCommitted ? 'committed' : hasDraftContent ? 'draft' : 'idle';
+  const journalIdleHint = captureStatus === 'idle' && !latestConfirmation && !pending.length
+    && !preparingPreSendCurrent && !clipboardBusy && drafts.persistenceState !== 'failed' && !hasDraftContent;
   const dropRoot=useRef<HTMLDivElement>(null);
   useEffect(() => {
     const region = dropRoot.current;
@@ -1079,6 +1078,7 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
       deviceLabel={deviceNames.label} onQuote={quoteMessage} onOpenReference={openMessageReference} rangeExport={rangeExportActions}
       exportMode={timelineMode === 'select-export'}
       located={located}
+      journal
       onCorrect={client.recordOrganization?record=>setCorrectionTarget(record):undefined}
       sourceLabel={messageReferenceSourceLabel} onInspectSummary={record=>{setReviewTarget(record);setReviewsOpen(true);}}
       onOpenSource={sourceReader||correctionSourceReader?source=>setSummarySource({profileId,source}):undefined} />;
@@ -1099,7 +1099,7 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
     onReturnToReadingPosition={()=>closeMessageLocation('reading')}
     onReturnToLatest={()=>closeMessageLocation('latest')}
   />:null;
-  return <div ref={dropRoot} data-beta-workspace className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+  return <div ref={dropRoot} data-beta-workspace className="beta-now-app relative"
     onDragOver={event=>{if(workspaceActive&&Array.from(event.dataTransfer.types).includes('Files')){event.preventDefault();event.dataTransfer.dropEffect=client.originals?'copy':'none';}}}
     onDrop={event=>{
       const files=clipboardImageFiles(event.dataTransfer);if(!files.length)return;
@@ -1109,79 +1109,120 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
       void controller.addFiles(profileId,files).catch(failure=>{if(alive.current)setError(errorMessage(failure));});
     }}>
     {nativeDropOver&&<div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-brand-accent bg-page/90 text-sm font-medium text-brand-accent dark:bg-page-dark/90" role="status">松开以挂载附件 · 不会自动发送</div>}
-    <div data-beta-workspace-content className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
-    <MainOverlayBridge profileId={profileId} onCommitted={()=>setRevision(value=>value+1)}/>
-    {focus&&visible&&<BetaHomePanel mode={homeMode} onModeChange={selectHomeMode} focus={focus} items={timelineItems} now={now} quiet={homeQuiet} onQuietChange={setHomeQuiet} onQuickRecord={quickRecord} onOpenTimer={openTimer} visible={visible}/>}
-    {focus&&<BetaWorkspacePane kind="focus" chrome={layout.focus!=='expanded'} state={layout.minimal ? 'hidden' : layout.focus} onToggle={()=>changeLayout({focus:layout.focus==='collapsed'?'expanded':'collapsed'})}><div><BetaFocusTimer controller={focus} client={client} profileId={profileId} visible={visible&&!layout.minimal&&layout.focus==='expanded'} onCollapse={()=>changeLayout({focus:'collapsed'})}
-      onCommitted={()=>setRevision(value=>value+1)} onOpenSync={onOpenSync}
-      handoffTarget={visible&&layout.focus==='expanded'&&!homeQuiet&&deadlineLocation?.profileId===profileId?deadlineLocation:undefined}
-      onHandoffReady={(id,hint,attempt)=>{
-        const region=scroll.current?.closest('[data-beta-workspace]')?.querySelector<HTMLElement>('section[aria-label="时间块"]');
-        if(region){
-          region.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'});
-          onDeadlineLocated(id,hint,attempt);
-        }
-      }}/></div></BetaWorkspacePane>
-    }
-    {messageLocation?.state.kind==='profile-mismatch'&&messageLocationBoundary}
-    <BetaWorkspacePane kind="records" state={layout.minimal ? 'expanded' : layout.records} chrome={!layout.minimal&&layout.records!=='expanded'} onToggle={()=>changeLayout({records:layout.records==='collapsed'?'expanded':'collapsed'})}>
-    {rangeExportOwner && <BetaUserRangeExportControls owner={rangeExportOwner} state={rangeExportSnapshot}
-      mode={timelineMode} onModeChange={setTimelineMode} profileNameFor={profileNameFor} />}
-    {!periodViewActive&&!typedTimelineAvailable&&<p className="px-5 py-1 text-[11px] text-muted">此连接仅提供兼容记录历史，尚未提供完整时间线</p>}
-    {periodUnavailable&&<p role="status" className="px-5 py-1 text-[11px] text-muted">{client.serviceScope==='tauri-native-beta-v1'?'此本机 Beta 版本尚不支持日／周／月范围浏览；现有历史仍可阅读。更新应用后可用。':'当前 Beta 服务尚不支持日／周／月范围浏览；现有历史仍可阅读。请更新服务后重试。'}</p>}
-    {!layout.minimal&&<BetaHistoryToolbar onCollapse={()=>changeLayout({records:'collapsed'})} searchOpen={searchOpen||!!query||!!tagFilter} onSearch={()=>setSearchOpen(value=>!value)} onRefresh={()=>setRevision(value=>value+1)} onReview={()=>{setReviewTarget(null);setReviewsOpen(true);}}/>}
-    {periodAvailable&&<div className="flex flex-wrap items-center gap-2 border-b border-border-page px-3 py-2">
-      <div role="group" aria-label="浏览周期" className="flex items-center gap-1">
-        <Button type="button" size="sm" variant={activePeriod==='all'?'secondary':'ghost'} aria-pressed={activePeriod==='all'} className="focus-visible:ring-1" onClick={()=>setTimelinePeriod('all')}>全部</Button>
-        <Button type="button" size="sm" variant={activePeriod==='day'?'secondary':'ghost'} aria-pressed={activePeriod==='day'} className="focus-visible:ring-1" onClick={()=>setTimelinePeriod('day')}>日</Button>
-        <Button type="button" size="sm" variant={activePeriod==='week'?'secondary':'ghost'} aria-pressed={activePeriod==='week'} className="focus-visible:ring-1" onClick={()=>setTimelinePeriod('week')}>周</Button>
-        <Button type="button" size="sm" variant={activePeriod==='month'?'secondary':'ghost'} aria-pressed={activePeriod==='month'} className="focus-visible:ring-1" onClick={()=>setTimelinePeriod('month')}>月</Button>
+    <BetaNowHeader profileName={profileName} now={now}
+      onOpenRecords={()=>setNowDrawer('records')} onOpenTimer={openTimer}
+      onProfile={onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}/>
+    <div ref={scroll} className="beta-now-scroll" aria-label="记录历史" aria-busy={loading}
+      onScroll={event=>{if(!recordsActive)return;const element=event.currentTarget;readingTop.current=element.scrollTop;followTail.current=element.scrollHeight-element.clientHeight-element.scrollTop<64;}}>
+      <MainOverlayBridge profileId={profileId} onCommitted={()=>setRevision(value=>value+1)}/>
+      {messageLocation?.state.kind==='profile-mismatch'&&messageLocationBoundary}
+      {historyError && <p role="alert" className="px-2 py-2 text-sm text-destructive">{historyError}</p>}
+      {loading && !page && <p role="status" className="py-4 text-center text-sm text-muted">正在读取…</p>}
+      {error && <p role="alert" className="px-2 py-2 text-sm text-destructive">{error}</p>}
+      {periodBudgetExceeded&&periodViewActive&&<div className="flex flex-wrap items-center gap-2 px-2 pb-2 text-xs text-muted">
+        {activePeriod==='month'&&<Button size="sm" variant="outline" onClick={()=>setTimelinePeriod('week')}>缩小到周范围</Button>}
+        {activePeriod==='week'&&<Button size="sm" variant="outline" onClick={()=>setTimelinePeriod('day')}>缩小到日范围</Button>}
+        <Button size="sm" variant="outline" onClick={()=>setTimelinePeriod('all')}>返回全部历史</Button>
+      </div>}
+      {messageLocation&&messageLocation.state.kind!=='profile-mismatch'&&messageLocationBoundary}
+      <div ref={historyContent} className="beta-now-history" data-testid="beta-now-timeline">
+        <div className="beta-now-date">{formatJournalDate(now)}</div>
+        {page?.next_before !== null && page && <div className="text-center"><Button variant="ghost" disabled={loading} onClick={() => void older()}>加载更早记录</Button></div>}
+        {page?.items.length === 0 && <p className="py-8 text-center text-sm text-muted">{periodViewActive?(query||tagFilter?'此时间范围没有匹配记录':'此时间范围没有记录'):(query||tagFilter?'没有匹配记录':'还没有记录')}</p>}
+        {periodViewActive&&!!tagFilter&&<p className="pb-3 text-center text-[11px] text-muted">标签仅筛选记录；时间块与回顾仍按时间范围显示</p>}
+        {timelineItems.reverse().map(item=>
+          renderTimelineItem(item,timelineRevision,locatedTimelineItem?.record.event_id===item.record.event_id&&locatedTimelineItem.kind===item.kind)
+        )}
       </div>
-      {periodViewActive&&<>
-        <Button type="button" size="sm" variant="ghost" aria-label="上一个周期" onClick={()=>setPeriodAnchor(anchor=>shiftBetaPeriodAnchor(anchor,periodType,-1))}><span aria-hidden="true">‹</span></Button>
-        <Button type="button" size="sm" variant="ghost" aria-label="下一个周期" onClick={()=>setPeriodAnchor(anchor=>shiftBetaPeriodAnchor(anchor,periodType,1))}><span aria-hidden="true">›</span></Button>
-        <span aria-live="polite" className="text-xs text-secondary">{formatBetaPeriodWindow(periodWindow,periodType)}</span>
-      </>}
-    </div>}
-    {periodViewActive&&<p className="px-5 py-1 text-[11px] text-muted">时间块按生效时间归入范围，列表日期仍显示其记录时间。</p>}
-    {layout.minimal&&<div className="flex items-center gap-2 px-3 py-1">
-      <Button size="sm" variant={searchOpen||!!query||!!tagFilter?'secondary':'ghost'} aria-expanded={searchOpen||!!query||!!tagFilter} onClick={()=>setSearchOpen(value=>!value)}>检索记录</Button>
-      {(query||tagFilter)&&<Button size="sm" variant="ghost" onClick={clearAllFilters}>清除筛选</Button>}
-    </div>}
-    <div hidden={!searchOpen&&!query&&!tagFilter} className={!searchOpen&&!query&&!tagFilter ? 'hidden' : 'flex flex-wrap gap-2 border-b border-border-page px-3 py-2'}>
-      <form className="flex min-w-0 flex-1 basis-full gap-2 sm:basis-0" onSubmit={event => { event.preventDefault(); setQuery(search); }}>
-        <Input aria-label="搜索记录" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索文字" />
-        <Button variant="outline" type="submit">搜索</Button>
-      </form>
-      <BetaRecordTagFilter value={tagSearch} activeTag={tagFilter} onValueChange={setTagSearch}
-        onApply={tag=>{applyTagFilter(tag);setSearchOpen(true);}}
-        onClear={clearTagFilter} />
-      {(query||tagFilter)&&<Button size="sm" variant="ghost" onClick={clearAllFilters}>清除筛选</Button>}
-      <FieldSelect label="日期显示" value={mode} onValueChange={next => {
-        const value = next as EventDateDisplayMode;
-        try { setBetaDateDisplayMode(value); } catch { setError('日期偏好暂时无法保存'); }
-      }} options={[{value:'compact',label:'简略日期'},{value:'full',label:'完整日期'},{value:'weekday',label:'星期日期'}]}/>
     </div>
-    {historyError && <p role="alert" className="shrink-0 px-5 py-2 text-sm text-destructive">{historyError}</p>}
-    {periodBudgetExceeded&&periodViewActive&&<div className="flex flex-wrap items-center gap-2 px-5 pb-2 text-xs text-muted">
-      {activePeriod==='month'&&<Button size="sm" variant="outline" onClick={()=>setTimelinePeriod('week')}>缩小到周范围</Button>}
-      {activePeriod==='week'&&<Button size="sm" variant="outline" onClick={()=>setTimelinePeriod('day')}>缩小到日范围</Button>}
-      <Button size="sm" variant="outline" onClick={()=>setTimelinePeriod('all')}>返回全部历史</Button>
-    </div>}
-    {messageLocation&&messageLocation.state.kind!=='profile-mismatch'&&messageLocationBoundary}
-    <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4" aria-label="记录历史" aria-busy={loading} onScroll={event=>{if(!recordsActive)return;const element=event.currentTarget;readingTop.current=element.scrollTop;followTail.current=element.scrollHeight-element.clientHeight-element.scrollTop<64;}}>
-      {page?.next_before !== null && page && <div className="mb-4 text-center"><Button variant="ghost" disabled={loading} onClick={() => void older()}>加载更早记录</Button></div>}
-      {loading && !page && <p role="status" className="text-center text-sm text-muted">正在读取…</p>}
-      {page?.items.length === 0 && <p className="py-8 text-center text-sm text-muted">{periodViewActive?(query||tagFilter?'此时间范围没有匹配记录':'此时间范围没有记录'):(query||tagFilter?'没有匹配记录':'还没有记录')}</p>}
-      {periodViewActive&&!!tagFilter&&<p className="pb-3 text-center text-[11px] text-muted">标签仅筛选记录；时间块与回顾仍按时间范围显示</p>}
-      <div ref={historyContent} className="space-y-4">{timelineItems.reverse().map(item=>
-        renderTimelineItem(item,timelineRevision,locatedTimelineItem?.record.event_id===item.record.event_id&&locatedTimelineItem.kind===item.kind)
-      )}</div>
+    {focus
+      ? <BetaNowStatusBar controller={focus} onOpenTimer={openTimer}/>
+      : <button type="button" className="beta-now-status idle" data-testid="beta-now-status" onClick={openTimer}>
+        <span className="dot" aria-hidden="true"/><b>暂无进行中的时间块</b><span className="spacer"/><span className="beta-now-status-text">打开</span>
+      </button>}
+    <div className="beta-now-drawer-backdrop" hidden={!nowDrawer} aria-hidden={!nowDrawer}
+      onClick={()=>setNowDrawer(null)} role="presentation">
+      <aside className="beta-now-drawer" role="dialog" aria-modal="true" aria-label={nowDrawer==='timer'?'时间块':'记录选项'}
+        onClick={event=>event.stopPropagation()}>
+        <div className="beta-now-drawer-head">
+          <b>{nowDrawer==='timer'?'时间块':'记录选项'}</b>
+          <div className="flex min-w-0 items-center gap-2">{profileControl}</div>
+          <button type="button" className="beta-now-ghost" onClick={()=>setNowDrawer(null)}>关闭</button>
+        </div>
+        <div className="beta-now-drawer-body">
+          {nowDrawer==='records' && <>
+            <section className="beta-now-drawer-section">
+              <h3>视图模式</h3>
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="视图模式">
+                <Button type="button" size="sm" variant={homeMode==='workbench'?'secondary':'ghost'} aria-pressed={homeMode==='workbench'} onClick={()=>selectHomeMode('workbench')}>工作台</Button>
+                <Button type="button" size="sm" variant={homeMode==='activity'?'secondary':'ghost'} aria-pressed={homeMode==='activity'} onClick={()=>selectHomeMode('activity')}>活动流</Button>
+                <Button type="button" size="sm" variant={homeMode==='focus'?'secondary':'ghost'} aria-pressed={homeMode==='focus'} onClick={()=>selectHomeMode('focus')}>专注</Button>
+              </div>
+            </section>
+            <section className="beta-now-drawer-section">
+              <h3>检索与范围</h3>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="ghost" onClick={()=>searchInputRef.current?.focus()}>检索记录</Button>
+                <form className="flex min-w-0 flex-1 basis-full gap-2 sm:basis-0" onSubmit={event => { event.preventDefault(); setQuery(search); }}>
+                  <Input ref={searchInputRef} aria-label="搜索记录" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索文字" />
+                  <Button variant="outline" type="submit">搜索</Button>
+                </form>
+                <Button size="sm" variant="ghost" onClick={()=>setRevision(value=>value+1)}>刷新记录</Button>
+                <Button size="sm" variant="ghost" onClick={()=>{setReviewTarget(null);setReviewsOpen(true);}}>回顾</Button>
+                {(query||tagFilter)&&<Button size="sm" variant="ghost" onClick={clearAllFilters}>清除筛选</Button>}
+                <FieldSelect label="日期显示" value={mode} onValueChange={next => {
+                  const value = next as EventDateDisplayMode;
+                  try { setBetaDateDisplayMode(value); } catch { setError('日期偏好暂时无法保存'); }
+                }} options={[{value:'compact',label:'简略日期'},{value:'full',label:'完整日期'},{value:'weekday',label:'星期日期'}]}/>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <BetaRecordTagFilter value={tagSearch} activeTag={tagFilter} onValueChange={setTagSearch}
+                  onApply={tag=>{applyTagFilter(tag);}} onClear={clearTagFilter} />
+              </div>
+              {periodAvailable&&<div className="mt-3 flex flex-wrap items-center gap-2">
+                <div role="group" aria-label="浏览周期" className="flex items-center gap-1">
+                  <Button type="button" size="sm" variant={activePeriod==='all'?'secondary':'ghost'} aria-pressed={activePeriod==='all'} className="focus-visible:ring-1" onClick={()=>setTimelinePeriod('all')}>全部</Button>
+                  <Button type="button" size="sm" variant={activePeriod==='day'?'secondary':'ghost'} aria-pressed={activePeriod==='day'} className="focus-visible:ring-1" onClick={()=>setTimelinePeriod('day')}>日</Button>
+                  <Button type="button" size="sm" variant={activePeriod==='week'?'secondary':'ghost'} aria-pressed={activePeriod==='week'} className="focus-visible:ring-1" onClick={()=>setTimelinePeriod('week')}>周</Button>
+                  <Button type="button" size="sm" variant={activePeriod==='month'?'secondary':'ghost'} aria-pressed={activePeriod==='month'} className="focus-visible:ring-1" onClick={()=>setTimelinePeriod('month')}>月</Button>
+                </div>
+                {periodViewActive&&<>
+                  <Button type="button" size="sm" variant="ghost" aria-label="上一个周期" onClick={()=>setPeriodAnchor(anchor=>shiftBetaPeriodAnchor(anchor,periodType,-1))}><span aria-hidden="true">‹</span></Button>
+                  <Button type="button" size="sm" variant="ghost" aria-label="下一个周期" onClick={()=>setPeriodAnchor(anchor=>shiftBetaPeriodAnchor(anchor,periodType,1))}><span aria-hidden="true">›</span></Button>
+                  <span aria-live="polite" className="text-xs text-secondary">{formatBetaPeriodWindow(periodWindow,periodType)}</span>
+                </>}
+              </div>}
+              {periodViewActive&&<p className="mt-2 text-[11px] text-muted">时间块按生效时间归入范围，列表日期仍显示其记录时间。</p>}
+              {!periodViewActive&&!typedTimelineAvailable&&<p className="mt-2 text-[11px] text-muted">此连接仅提供兼容记录历史，尚未提供完整时间线</p>}
+              {periodUnavailable&&<p role="status" className="mt-2 text-[11px] text-muted">{client.serviceScope==='tauri-native-beta-v1'?'此本机 Beta 版本尚不支持日／周／月范围浏览；现有历史仍可阅读。更新应用后可用。':'当前 Beta 服务尚不支持日／周／月范围浏览；现有历史仍可阅读。请更新服务后重试。'}</p>}
+            </section>
+            <section className="beta-now-drawer-section">
+              <h3>导出</h3>
+              {rangeExportOwner
+                ? <BetaUserRangeExportControls owner={rangeExportOwner} state={rangeExportSnapshot}
+                  mode={timelineMode} onModeChange={setTimelineMode} profileNameFor={profileNameFor} />
+                : <p className="text-xs text-muted">此连接尚未提供范围导出。</p>}
+            </section>
+            {tools && <section className="beta-now-drawer-section">
+              <h3>工作区</h3>
+              <div className="flex flex-wrap items-center gap-2">{tools}</div>
+            </section>}
+          </>}
+          <section hidden={nowDrawer!=='timer'} aria-label="时间块面板">
+            {focus
+              ? <BetaFocusTimer controller={focus} client={client} profileId={profileId} visible={visible && nowDrawer==='timer'}
+                onCommitted={()=>setRevision(value=>value+1)} onOpenSync={onOpenSync}
+                handoffTarget={visible && nowDrawer==='timer' && deadlineLocation?.profileId===profileId?deadlineLocation:undefined}
+                onHandoffReady={(id,hint,attempt)=>{
+                  const region=dropRoot.current?.querySelector<HTMLElement>('section[aria-label="时间块"]');
+                  region?.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'});
+                  onDeadlineLocated(id,hint,attempt);
+                }}/>
+              : <p className="text-sm text-muted">此连接尚未提供时间块。</p>}
+          </section>
+        </div>
+      </aside>
     </div>
-    </BetaWorkspacePane>
-    {!layout.minimal&&layout.records!=='expanded'&&<div className="flex min-h-0 flex-1 items-center justify-center px-5 py-6">{layout.records==='hidden'&&(!focus||layout.focus==='hidden')&&<p className="text-center text-sm text-muted">工作区已收起，仍可记录想法。上方可恢复视图。</p>}</div>}
-    </div>
-    {error && <p role="alert" className="shrink-0 px-5 py-2 text-sm text-destructive">{error}</p>}
     <BetaRecordCorrectionDialog open={!!correctionTarget} target={correctionTarget} profileId={profileId} client={client}
       highwater={page?.highwater} now={now} dateMode={mode} owner={correctionOwner} ownerError={correctionOwnerError} onOpenChange={open=>{if(!open)setCorrectionTarget(null);}}
       onChanged={()=>{if(alive.current)setRevision(value=>value+1);}} />
@@ -1191,6 +1232,7 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
       requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
       onInsert={(range, comment) => appendCitation(annotation.source, range, comment)} />}
     <BetaComposerRow
+      variant="journal"
       editor={<BetaCitationEditor ref={editorRef} value={draft?.text ?? ''} sendMode={inputSendMode}
         onSubmit={submitAndRestoreComposerFocus} sourceLabel={citationLabel}
         onEscape={() => { if (messageLocation) closeMessageLocation('reading'); }}
@@ -1286,7 +1328,9 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
         {item.state !== 'pending' && <Button variant="outline" size="sm" onClick={() => void submit(item.command.command_id)}>查证并重试</Button>}
       </div>)}
       </>}
-      inputStatus={<><BetaCaptureStatus state={captureStatus} confirmedAt={latestConfirmation?.confirmed_at_ms} message={preparingPreSendCurrent?.clipboardAttempt?'预发送排队 · 剪贴板读取中':clipboardBusy?'剪贴板读取中 · 可预发送':drafts.persistenceState==='pending'?'正在暂存记录草稿…':drafts.persistenceState==='failed'?'暂存失败，请保留窗口并重试':preparingPreSendCurrent?'预发送排队中；附件校验完成后提交，继续输入会取消':pending.some(item=>item.state==='pending'&&item.capture_attempted===false)?'上一条尚未提交；继续输入会取消预发送并恢复原文与附件':pending.some(item=>item.state==='pending')?'上一条已进入发送和回执确认；当前输入属于下一条记录':pending.length?'上一条提交仍待查证；当前输入不会改写原命令':currentCommitted ? '本机已保存' : hasDraftContent?'记录草稿已暂存 · 尚未提交':`${inputSendShortcutLabel(inputSendMode)} · 支持粘贴图片`}/>{latestConfirmation && <BetaDeliveryFeedback key={latestConfirmation.receipt.command_id} receipt={latestConfirmation.receipt}/>}</>}
+      inputStatus={journalIdleHint
+        ? <span>语音：点击/按住说话 · Enter 发送</span>
+        : <><BetaCaptureStatus state={captureStatus} confirmedAt={latestConfirmation?.confirmed_at_ms} message={preparingPreSendCurrent?.clipboardAttempt?'预发送排队 · 剪贴板读取中':clipboardBusy?'剪贴板读取中 · 可预发送':drafts.persistenceState==='pending'?'正在暂存记录草稿…':drafts.persistenceState==='failed'?'暂存失败，请保留窗口并重试':preparingPreSendCurrent?'预发送排队中；附件校验完成后提交，继续输入会取消':pending.some(item=>item.state==='pending'&&item.capture_attempted===false)?'上一条尚未提交；继续输入会取消预发送并恢复原文与附件':pending.some(item=>item.state==='pending')?'上一条已进入发送和回执确认；当前输入属于下一条记录':pending.length?'上一条提交仍待查证；当前输入不会改写原命令':currentCommitted ? '本机已保存' : hasDraftContent?'记录草稿已暂存 · 尚未提交':`${inputSendShortcutLabel(inputSendMode)} · 支持粘贴图片`}/>{latestConfirmation && <BetaDeliveryFeedback key={latestConfirmation.receipt.command_id} receipt={latestConfirmation.receipt}/>}</>}
     />
   </div>;
 }
@@ -1295,4 +1339,10 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function formatJournalDate(ms: number): string {
+  const date = new Date(ms);
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日 · ${weekdays[date.getDay()]}`;
 }

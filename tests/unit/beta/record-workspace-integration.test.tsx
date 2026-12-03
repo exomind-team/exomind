@@ -8,7 +8,7 @@ import type { BetaRecordCorrectionOwner, BetaCorrectionOwnerSnapshot } from '@/b
 import { BetaApiError, type BetaClient, type BetaEvent, type BetaQuery, type BetaReceipt } from '@/beta/client';
 import type { BetaCorrectionPage, BetaRecordCorrectionCommand, BetaRecordOrganizationClient } from '@/beta/record-organization-client';
 import type { BetaTimelinePage } from '@/beta/timeblocks-types';
-import { asyncDraftLocks, deferred, fakeClient } from './fixtures';
+import { asyncDraftLocks, chooseBetaProfile, deferred, fakeClient, openBetaRecordsDrawer } from './fixtures';
 import { selectField } from './select-field';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 
@@ -256,6 +256,7 @@ describe('Beta record workspace organization', () => {
     expect(client.capture.mock.calls[0][0].tags).toEqual(['daily']);
 
     editComposer(editor, 'keep draft during filtering');
+    openBetaRecordsDrawer();
     fireEvent.click(screen.getByRole('button', { name: '检索记录' }));
     fireEvent.change(screen.getByRole('textbox', { name: '搜索记录' }), { target: { value: 'needle' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索' }));
@@ -290,6 +291,7 @@ describe('Beta record workspace organization', () => {
 
     await screen.findByRole('textbox', { name: '记录当下' });
     await waitFor(() => expect(screen.getByLabelText('记录历史')).toHaveAttribute('aria-busy', 'false'));
+    openBetaRecordsDrawer();
     fireEvent.click(screen.getByRole('button', { name: '检索记录' }));
     fireEvent.change(screen.getByRole('textbox', { name: '搜索记录' }), { target: { value: 'corrected wording' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索' }));
@@ -424,17 +426,14 @@ describe('Beta record workspace organization', () => {
 
     fireEvent.click(screen.getByRole('button', { name:'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    const profileSelect = screen.getByRole('combobox', { name: '当前档案' });
-    await selectField(profileSelect, 'q');
-    await waitFor(() => expect(profileSelect).toHaveValue('q'));
+    await chooseBetaProfile('q');
     const qEditor = await screen.findByRole('textbox', { name: '记录当下' });
     editComposer(qEditor, 'Q draft stays here');
     correctionAccepted = true;
     await act(async () => { flight.resolve(committed(pendingCommand!)); await flight.promise; });
     expect(readComposer(qEditor)).toBe('Q draft stays here');
 
-    await selectField(profileSelect, 'p');
-    await waitFor(() => expect(profileSelect).toHaveValue('p'));
+    await chooseBetaProfile('p');
     await openCorrection();
     expect(await screen.findByText('P correction')).toBeInTheDocument();
     expect(client.receipt).toHaveBeenCalledWith('p', pendingCommand?.command_id);
@@ -443,8 +442,7 @@ describe('Beta record workspace organization', () => {
 
     fireEvent.click(screen.getByRole('button', { name:'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    await selectField(profileSelect, 'q');
-    await waitFor(() => expect(profileSelect).toHaveValue('q'));
+    await chooseBetaProfile('q');
     expect(readComposer(await screen.findByRole('textbox', { name: '记录当下' }))).toBe('Q draft stays here');
   });
 

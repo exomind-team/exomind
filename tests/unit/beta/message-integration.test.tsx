@@ -1,6 +1,6 @@
 import { editComposer, readComposer, readComposerSelection, selectComposer } from './composer-dom';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
-import { asyncDraftLocks, deferred, fakeClient } from './fixtures';
+import { asyncDraftLocks, chooseBetaProfile, deferred, expectBetaProfile, fakeClient, openBetaRecordsDrawer } from './fixtures';
 import { selectField } from './select-field';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -327,11 +327,12 @@ describe('Beta message actions in the record workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: /在外心档案内回看原文/ }));
 
     expect(await screen.findByText(/此引用属于另一个外心档案/)).toBeInTheDocument();
+    openBetaRecordsDrawer();
     expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(PROFILE);
     expect(readComposer(editor)).toBe('keep this draft\n' + uri);
     expect(timelineEvent).not.toHaveBeenCalled();
     expect(client.eventsPage).toHaveBeenCalledTimes(readsBefore);
-    expect(screen.getByLabelText('记录历史')).not.toBeVisible();
+    expect(screen.getByLabelText('记录历史')).toBeVisible();
     expect(JSON.parse(localStorage.getItem('exomind:beta:workspace-layout') ?? '{}')).toMatchObject({ records: 'collapsed', minimal: false });
   });
 
@@ -349,9 +350,10 @@ describe('Beta message actions in the record workspace', () => {
     expect(await screen.findByText('正在定位引用原文…')).toBeInTheDocument();
     expect(timelineEvent).toHaveBeenCalledWith(PROFILE, TARGET);
 
+    openBetaRecordsDrawer();
     const profileSelect = screen.getByRole('combobox', { name: '当前档案' });
     await selectField(profileSelect, OTHER_PROFILE);
-    await waitFor(() => expect(profileSelect).toHaveValue(OTHER_PROFILE));
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: '当前档案' })).not.toBeInTheDocument());
     const newEditor = await screen.findByRole('textbox', { name: '记录当下' });
     editComposer(newEditor, '新档案的输入');
     await act(async () => {
@@ -360,7 +362,7 @@ describe('Beta message actions in the record workspace', () => {
     });
 
     expect(readComposer(newEditor)).toBe('新档案的输入');
-    expect(screen.getByRole('combobox', { name: '当前档案' })).toHaveValue(OTHER_PROFILE);
+    await expectBetaProfile(OTHER_PROFILE);
     expect(screen.queryByText('已在当前外心档案内找到引用原文')).not.toBeInTheDocument();
     expect(screen.queryByText('迟到的旧档案原文')).not.toBeInTheDocument();
   });
@@ -399,10 +401,10 @@ describe('Beta message actions in the record workspace', () => {
   });
 
   it.each([
-    {mode:'collapsed',records:'collapsed',minimal:false,visibleBefore:false},
-    {mode:'hidden',records:'hidden',minimal:false,visibleBefore:false},
-    {mode:'minimal',records:'hidden',minimal:true,visibleBefore:true},
-  ] as const)('opens a reference from $mode mode and restores the prior layout on return', async ({records,minimal,visibleBefore}) => {
+    {mode:'collapsed',records:'collapsed',minimal:false},
+    {mode:'hidden',records:'hidden',minimal:false},
+    {mode:'minimal',records:'hidden',minimal:true},
+  ] as const)('opens a reference with legacy $mode layout preference and preserves that preference', async ({records,minimal}) => {
     localStorage.setItem('exomind:beta:workspace-layout', JSON.stringify({ version: 1, focus: 'expanded', records, minimal }));
     const target = { kind: 'capture' as const, record: eventRecord(PROFILE, TARGET, '折叠视图中的原文', 1) };
     const timelineEvent = vi.fn(async () => target);
@@ -411,7 +413,7 @@ describe('Beta message actions in the record workspace', () => {
 
     const editor = await screen.findByRole('textbox', { name: '记录当下' });
     const history = screen.getByLabelText('记录历史');
-    if(visibleBefore)expect(history).toBeVisible();else expect(history).not.toBeVisible();
+    expect(history).toBeVisible();
     editComposer(editor, buildBetaMessageReferenceUri({ profileId: PROFILE, eventId: TARGET }));
     fireEvent.click(screen.getByRole('button', { name: /在外心档案内回看原文/ }));
 
@@ -419,7 +421,7 @@ describe('Beta message actions in the record workspace', () => {
     expect(history).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '回到原阅读位置' }));
     await waitFor(() => expect(screen.queryByTestId('beta-message-location-boundary')).not.toBeInTheDocument());
-    if(visibleBefore)expect(history).toBeVisible();else expect(history).not.toBeVisible();
+    expect(history).toBeVisible();
     expect(JSON.parse(localStorage.getItem('exomind:beta:workspace-layout') ?? '{}')).toMatchObject({ records, minimal });
   });
 });

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
 import type { BetaOriginalExportResult } from '@/beta/original-export';
 import { MAX_BASIC_DOWNLOAD_BYTES } from '@/beta/original-download';
-import { asyncDraftLocks, deferred, fakeClient } from './fixtures';
+import { asyncDraftLocks, deferred, fakeClient, openBetaRecordsDrawer } from './fixtures';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 
 const locks=Object.getOwnPropertyDescriptor(navigator,'locks');
@@ -19,10 +19,14 @@ describe('Native original export UI',()=>{
     render(<BetaApp intentJournal={memoryIntentJournal()} client={{...base,originalExports:{save,cancel}}}/>);
     await waitFor(() => expect(base.eventsPage).toHaveBeenCalledWith('p', { limit: 100 }));
     await screen.findByText(original.file_name);
-    const download = screen.getByRole('button', { name: '下载 search-safe.raw' });
+    fireEvent.click(screen.getByRole('button', { name: '更多操作 search-safe.raw' }));
+    const download = await screen.findByRole('button', { name: '下载 search-safe.raw' });
     expect(download).toBeEnabled();
     fireEvent.click(download);
     await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button',{name:'Close'}));
+    await waitFor(()=>expect(screen.queryByRole('button',{name:'下载 search-safe.raw'})).not.toBeInTheDocument());
+    openBetaRecordsDrawer();
     fireEvent.click(screen.getByRole('button',{name:'检索记录'}));
     fireEvent.change(screen.getByRole('textbox',{name:'搜索记录'}),{target:{value:'another fact'}});
     fireEvent.click(screen.getByRole('button',{name:'搜索',exact:true}));
@@ -30,9 +34,10 @@ describe('Native original export UI',()=>{
     await waitFor(()=>expect(screen.queryByRole('button',{name:'下载 search-safe.raw'})).not.toBeInTheDocument());
     expect(cancel).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'附件导出任务'}));
-    expect(screen.getByRole('dialog')).toHaveTextContent('search-safe.raw');
+    const exportDialog = screen.getByRole('dialog',{name:'附件导出任务'});
+    expect(exportDialog).toHaveTextContent('search-safe.raw');
     await act(async()=>{gate.resolve({cancelled:false,byte_length:original.byte_length,sha256:original.sha256});});
-    expect(screen.getByRole('dialog')).toHaveTextContent('原件已导出并完成校验');
+    expect(exportDialog).toHaveTextContent('原件已导出并完成校验');
     expect(cancel).not.toHaveBeenCalled();
   });
   it('enables large originals, discloses partial documents and cancels only on an explicit action',async()=>{
@@ -42,6 +47,7 @@ describe('Native original export UI',()=>{
     const base=fakeClient();
     base.eventsPage.mockResolvedValue({items:[{event_id:'event',profile_id:'p',device_id:'device-a',author_id:'author',author_kind:'human',occurred_at_ms:Date.now(),text:'fixture',tags:[],digest:'a'.repeat(64),local_seq:1,originals:[{original_id:'original',sha256:'b'.repeat(64),byte_length:MAX_BASIC_DOWNLOAD_BYTES+1,file_name:'large.raw',media_type:'application/octet-stream'}]}],highwater:1,next_before:null});
     const view=render(<BetaApp intentJournal={memoryIntentJournal()} client={{...base,originalExports:{save,cancel}}}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'更多操作 large.raw'}));
     const button=await screen.findByRole('button',{name:'下载 large.raw'});
     expect(button).toBeEnabled();fireEvent.click(button);
     await screen.findByText('正在流式导出并校验原件…');

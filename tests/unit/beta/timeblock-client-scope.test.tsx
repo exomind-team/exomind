@@ -3,7 +3,7 @@ import { selectField } from './select-field';
 import { act,cleanup,fireEvent,render,screen,waitFor,within } from '@testing-library/react';
 import { afterEach,describe,expect,it } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
-import { asyncDraftLocks,deferred,fakeClient } from './fixtures';
+import { asyncDraftLocks,deferred,fakeClient,openBetaNowMenu,openBetaRecordsDrawer } from './fixtures';
 import { rememberLastBetaProfile,restoreLastBetaProfile } from '@/beta/last-profile';
 
 const originalLocks=Object.getOwnPropertyDescriptor(navigator,'locks');
@@ -30,9 +30,12 @@ describe('late profile operations stay in their original client/device generatio
     const f=context();const ui=render(<BetaApp client={f.old} intentJournal={f.journal}/>);
     try{
       const input=await screen.findByRole('textbox',{name:'记录当下'});editComposer(input, 'old P durable draft');
+      openBetaRecordsDrawer();
       const select=screen.getByRole('combobox',{name:'当前档案'});await selectField(select,'old-q');
       expect(select).toHaveValue('old-p');
       await acknowledgeThenReplace(f,()=>ui.rerender(<BetaApp client={f.next} intentJournal={f.journal}/>));
+      await screen.findByRole('textbox',{name:'记录当下'});
+      openBetaRecordsDrawer();
       await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveValue('new-p'));
       await screen.findByRole('textbox',{name:'记录当下'});
       await act(async()=>{await Promise.resolve();});
@@ -47,13 +50,15 @@ describe('late profile operations stay in their original client/device generatio
     const f=context();const provision=deferred<{profile_id:string;display_name:string}>();f.old.provisionProfile.mockReturnValueOnce(provision.promise);
     const ui=render(<BetaApp client={f.old} intentJournal={f.journal}/>);
     try{
-      const input=await screen.findByRole('textbox',{name:'记录当下'});fireEvent.click(screen.getByRole('button',{name:/^打开档案：/}));fireEvent.change(screen.getByRole('textbox',{name:'新档案名称'}),{target:{value:'Late old profile'}});
+      const input=await screen.findByRole('textbox',{name:'记录当下'});openBetaNowMenu();fireEvent.click(screen.getByRole('button',{name:/^打开档案：/}));fireEvent.change(screen.getByRole('textbox',{name:'新档案名称'}),{target:{value:'Late old profile'}});
       await waitFor(()=>expect(screen.getByRole('button',{name:'创建档案'})).toBeEnabled());fireEvent.click(screen.getByRole('button',{name:'创建档案'}));
       await waitFor(()=>expect(f.old.provisionProfile).toHaveBeenCalledTimes(1));
       editComposer(input, 'P input while provisioning');
       const id=f.old.provisionProfile.mock.calls[0][0];
       await act(async()=>{provision.resolve({profile_id:id,display_name:'Late old profile'});await provision.promise;});
       await acknowledgeThenReplace(f,()=>ui.rerender(<BetaApp client={f.next} intentJournal={f.journal}/>));
+      await screen.findByRole('textbox',{name:'记录当下'});
+      openBetaRecordsDrawer();
       await waitFor(()=>expect(screen.getByRole('combobox',{name:'当前档案'})).toHaveValue('new-p'));await screen.findByRole('textbox',{name:'记录当下'});
       await act(async()=>{await Promise.resolve();});
       const current=screen.getByRole('combobox',{name:'当前档案'});expect(current).toHaveValue('new-p');expect(current).toBeEnabled();
