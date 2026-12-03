@@ -24,7 +24,7 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
   sync: ReactNode;
   settings: ReactNode;
 }) {
-  const wide = useIsDesktop();
+  const wide = useIsDesktop(1024);
   const desktop = useBetaDesktopAdaptiveEnabled() && wide;
   const [compactEditing, setCompactEditing] = useState(false);
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem(SIDEBAR_KEY) === 'true'; } catch { return false; } });
@@ -65,10 +65,11 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
   </>;
   const renderNavigationItem = (item: typeof items[number], view: { className: string; children: ReactNode; testId?: string }) =>
     <Tooltip content={item.title}><button type="button" data-testid={view.testId} aria-label={item.title} aria-current={item.active ? 'page' : undefined}  className={view.className} onClick={() => select(item.key)}>{view.children}</button></Tooltip>;
-  const slot=<div ref={attachWorkspace} className="h-full min-h-0 overflow-hidden"/>;
-  // The now page is a full-height journal column. Sync/settings keep the
-  // existing desktop sidebar and mobile tab shell unchanged.
-  const immersive = section === 'now';
+  const slot=<div ref={attachWorkspace} data-beta-now-desktop={section==='now'&&desktop?'true':undefined} className="h-full min-h-0 overflow-hidden"/>;
+  // The now page is a full-height journal. Phones keep the immersive column;
+  // desktop keeps the β27 collapsible sidebar so navigation and the journal
+  // share one persistent workspace.
+  const immersive = section === 'now' && !desktop;
   const shell=immersive
     ? <div data-beta-now-shell className="h-full min-h-0 bg-[#FAF7F5] dark:bg-[#0C0A09]">{slot}</div>
     : !desktop?<AlphaMobileShellView items={items} fillContainer fullscreen={compactEditing} renderNavigationItem={renderNavigationItem}>{slot}</AlphaMobileShellView>
@@ -79,7 +80,7 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
       try { localStorage.setItem(SIDEBAR_KEY, String(!collapsed)); setPreferenceError(''); }
       catch { setPreferenceError('侧边栏已切换，但显示设置未能保存；本窗口仍可继续使用'); }
     }}
-    footer={<button type="button" aria-label={`打开档案：${profileName || '未打开档案'}`} onClick={onProfileClick} className={collapsed ? 'flex w-full justify-center rounded-md px-2 py-2 transition-colors hover:bg-[hsl(var(--sidebar-accent))]' : 'flex w-full items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-[hsl(var(--sidebar-accent))]'}>
+    footer={<button type="button" aria-label={`当前档案：${profileName || '未打开档案'}`} onClick={onProfileClick} className={collapsed ? 'flex w-full justify-center rounded-md px-2 py-2 transition-colors hover:bg-[hsl(var(--sidebar-accent))]' : 'flex w-full items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-[hsl(var(--sidebar-accent))]'}>
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--sidebar-accent))] text-xs font-semibold text-[hsl(var(--sidebar-accent-foreground))]" aria-hidden="true">{profileName.trim().charAt(0) || '?'}</div>
       {!collapsed && <div className="min-w-0"><p className="truncate text-sm font-medium">{profileName || '未打开档案'}</p><p className="truncate text-xs text-[hsl(var(--sidebar-muted))]">本机档案</p></div>}
     </button>}/>}>{slot}</AlphaDesktopShellView>;

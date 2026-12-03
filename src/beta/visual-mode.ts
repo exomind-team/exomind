@@ -21,6 +21,7 @@ export function isBetaVisualMode(): boolean {
   return visual;
 }
 
+
 /** Fixed wall clock for the journal; the regular path stays on Date.now(). */
 export function betaNowMs(): number {
   return visual ? BETA_VISUAL_NOW_MS : Date.now();

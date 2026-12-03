@@ -6,18 +6,18 @@ const layout=vi.hoisted(()=>({desktop:false}));
 vi.mock('@/ui/app/hooks/useIsDesktop',()=>({useIsDesktop:()=>layout.desktop}));
 
 describe('Beta shell workspace ownership',()=>{
-  it('uses the immersive now shell without the old chrome and keeps the draft mounted',()=>{
+  it('uses the desktop sidebar on the now page and keeps the draft mounted',()=>{
     layout.desktop=true; localStorage.clear();
     const props={section:'now' as const,onSectionChange:vi.fn(),profileName:'P',onProfileClick:vi.fn(),sync:<p>同步</p>,settings:<p>设置</p>};
     const {rerender}=render(<BetaAppShell {...props} now={<textarea aria-label="brand draft" defaultValue="kept"/>}/>);
     const editor=screen.getByRole('textbox',{name:'brand draft'});
-    expect(document.querySelector('[data-beta-now-shell]')).toBeInTheDocument();
-    expect(screen.queryByTestId('desktop-sidebar')).not.toBeInTheDocument();
+    expect(document.querySelector('[data-beta-now-shell]')).not.toBeInTheDocument();
+    expect(screen.getByTestId('desktop-sidebar')).toBeInTheDocument();
+    expect(screen.getAllByTestId('desktop-sidebar-toggle')).toHaveLength(1);
     expect(screen.queryByTestId('mobile-bottom-tab')).not.toBeInTheDocument();
     fireEvent.change(editor,{target:{value:'still mine'}});
     rerender(<BetaAppShell {...props} section="settings" now={<textarea aria-label="brand draft" defaultValue="kept"/>}/>);
     expect(screen.getByTestId('desktop-sidebar')).toBeInTheDocument();
-    expect(screen.getAllByTestId('desktop-sidebar-toggle')).toHaveLength(1);
     expect(screen.getByRole('textbox',{name:'brand draft',hidden:true})).toBe(editor);
     expect(editor).toHaveValue('still mine');
   });

@@ -1,11 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Activity, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, MapPin, Monitor, RefreshCw } from 'lucide-react';
+import { Activity, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, MapPin, Monitor, MousePointerClick, RefreshCw, Timer } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
 import type { SettingsItem } from '@/ui/app/config/settings/settings-types';
 import { DATE_DISPLAY_SETTING_OPTIONS, INPUT_SEND_SETTING_OPTIONS, PORTABLE_SETTINGS, THEME_SETTING_OPTIONS } from '@/ui/app/config/settings/portable-settings';
 import { QuickExitShortcutSetting } from '@/ui/app/components/settings/quick-exit-shortcut-setting';
-import { getBetaDateDisplayMode, getBetaDesktopAdaptiveEnabled, getBetaOverlayEnabled, getBetaTheme, setBetaDateDisplayMode, setBetaDesktopAdaptiveEnabled, setBetaOverlayEnabled, setBetaTheme, subscribeBetaDisplayPreference } from './preferences';
+import { getBetaDateDisplayMode, getBetaDesktopAdaptiveEnabled, getBetaOverlayEnabled, getBetaTheme, getBetaTimerStripClick, getBetaTimerStripPosition, setBetaDateDisplayMode, setBetaDesktopAdaptiveEnabled, setBetaOverlayEnabled, setBetaTheme, setBetaTimerStripClick, setBetaTimerStripPosition, subscribeBetaDisplayPreference } from './preferences';
 import { getBetaInputSendMode, setBetaInputSendMode, subscribeBetaInputSendMode } from './input-preferences';
 import { getCitationMode, setCitationMode, subscribeCitationMode } from './citation-display';
 import { betaDesktopPreferences } from './desktop-preferences';
@@ -176,6 +176,8 @@ export interface BetaSettingsBindings {
 }
 const subscribeTheme = (listener: (value: string) => void) => subscribeBetaDisplayPreference(() => listener(getBetaTheme()));
 const subscribeDate = (listener: (value: string) => void) => subscribeBetaDisplayPreference(() => listener(getBetaDateDisplayMode()));
+const subscribeTimerPosition = (listener: (value: string) => void) => subscribeBetaDisplayPreference(() => listener(getBetaTimerStripPosition()));
+const subscribeTimerClick = (listener: (value: string) => void) => subscribeBetaDisplayPreference(() => listener(getBetaTimerStripClick()));
 const subscribeDesktopAdaptive = (listener: (value: boolean) => void) => subscribeBetaDisplayPreference(() => listener(getBetaDesktopAdaptiveEnabled()));
 const subscribeOverlay = (listener: (value: boolean) => void) => subscribeBetaDisplayPreference(() => listener(getBetaOverlayEnabled()));
 const subscribeShortcut = (listener: (value: string) => void) => betaDesktopPreferences.subscribe(() => { const value = betaDesktopPreferences.get(); if (value) listener(value.shortcut ?? ''); });
@@ -199,6 +201,24 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
         if (value !== 'compact' && value !== 'full' && value !== 'weekday') throw new Error('请选择有效的日期显示方式');
         setBetaDateDisplayMode(value);
       }, subscribe: subscribeDate,
+    },
+    {
+      id: 'beta-timer-strip-position', label: '计时条位置', category: 'timer', icon: Timer, type: 'enum',
+      options: [{ value: 'bottom', label: '底栏' }, { value: 'top', label: '顶栏' }],
+      description: '默认贴在输入框上方；移到顶栏后始终显示在记录上方。',
+      get: getBetaTimerStripPosition, set: (value: string) => {
+        if (value !== 'bottom' && value !== 'top') throw new Error('请选择有效的计时条位置');
+        setBetaTimerStripPosition(value);
+      }, subscribe: subscribeTimerPosition,
+    },
+    {
+      id: 'beta-timer-strip-click', label: '点击计时条', category: 'timer', icon: MousePointerClick, type: 'enum',
+      options: [{ value: 'expand', label: '展开计时卡' }, { value: 'ignore', label: '忽略' }],
+      description: '展开：在顶部显示大字时钟、暂停与进度；忽略：只显示状态，时间块面板仍从「更多」打开。',
+      get: getBetaTimerStripClick, set: (value: string) => {
+        if (value !== 'expand' && value !== 'ignore') throw new Error('请选择有效的计时条点击行为');
+        setBetaTimerStripClick(value);
+      }, subscribe: subscribeTimerClick,
     },
     {
       ...PORTABLE_SETTINGS.desktopAdaptive, type: 'boolean', visible: () => bindings.nativeDesktop,

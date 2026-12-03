@@ -6,7 +6,9 @@ import { BetaAttachmentCard } from './BetaAttachmentCard';
 import { BetaImagePreview, canPreviewImage, MAX_IMAGE_PREVIEW_BYTES } from './BetaImagePreview';
 import { BetaMediaPreview } from './BetaMediaPreview';
 import { BetaTextPreview } from './BetaTextPreview';
-import { collectOriginalDownload, collectVerifiedPrefix } from './original-download';
+import { collectOriginalDownload, collectVerifiedPrefix, exportOriginalDownload } from './original-download';
+import { betaUuid } from './initialization';
+import { useIsDesktop } from '@/ui/app/hooks/useIsDesktop';
 import { resolveMediaPreviewFormat } from './media-preview';
 import { isTextPreviewCandidate } from './text-preview';
 import { OriginalDownloads } from './OriginalDownloads';
@@ -53,12 +55,27 @@ function JournalCard({ client, deviceId, profileId, original, visible }: {
   client: BetaClient; deviceId: string; profileId: string; original: BetaOriginal; visible: boolean;
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const desktop = useIsDesktop();
   const kind = attachmentKind(original);
   const identity = `${deviceId}:${profileId}:${original.original_id}:${original.sha256}`;
   const load = () => collectOriginalDownload(client, profileId, original);
+  async function downloadFromPreview(): Promise<string> {
+    const result = await exportOriginalDownload(client, profileId, original, betaUuid());
+    if (result.kind === 'native') {
+      if (!result.result.cancelled) return '原件已下载并完成校验';
+      return result.result.partial_output ? '下载已取消；保存位置可能留下未完成文件，请检查后清理' : '下载已取消';
+    }
+    const url = URL.createObjectURL(result.blob);
+    const anchor = document.createElement('a');
+    anchor.href = url; anchor.download = original.file_name;
+    document.body.append(anchor); anchor.click(); anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    return '已开始浏览器下载，请查看下载目录';
+  }
   const preview = kind === 'image'
     ? <BetaImagePreview identity={identity} sourceScope={client} visible={visible} thumbnail
-      fileName={original.file_name} mediaType={original.media_type} byteLength={original.byte_length} load={load} />
+      fileName={original.file_name} mediaType={original.media_type} byteLength={original.byte_length} load={load}
+      onDownload={desktop ? downloadFromPreview : undefined} />
     : kind === 'audio' || kind === 'video'
       ? <span className="beta-now-media-wrap">
         <BetaMediaPreview identity={identity} sourceScope={client} visible={visible}

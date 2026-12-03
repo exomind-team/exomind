@@ -6,8 +6,12 @@ const DATE_KEY = 'exomind:beta:date-display';
 const THEME_KEY = 'exomind:beta:theme';
 const ADAPTIVE_KEY = 'exomind:beta:desktop-adaptive';
 const OVERLAY_KEY = 'exomind:beta:overlay-enabled';
+const TIMER_POSITION_KEY = 'exomind:beta:timer-strip-position';
+const TIMER_CLICK_KEY = 'exomind:beta:timer-strip-click';
 const CHANGE_EVENT = 'exomind:beta:display-preference-changed';
 export type BetaTheme = 'system' | 'light' | 'dark';
+export type BetaTimerStripPosition = 'bottom' | 'top';
+export type BetaTimerStripClick = 'expand' | 'ignore';
 
 function read(key: string): string | null {
   try { return typeof window === 'undefined' ? null : localStorage.getItem(key); }
@@ -23,6 +27,8 @@ export function getBetaTheme(): BetaTheme {
 }
 export function getBetaDesktopAdaptiveEnabled(): boolean { return read(ADAPTIVE_KEY) !== 'false'; }
 export function getBetaOverlayEnabled(): boolean { return read(OVERLAY_KEY) === 'true'; }
+export function getBetaTimerStripPosition(): BetaTimerStripPosition { return read(TIMER_POSITION_KEY) === 'top' ? 'top' : 'bottom'; }
+export function getBetaTimerStripClick(): BetaTimerStripClick { return read(TIMER_CLICK_KEY) === 'ignore' ? 'ignore' : 'expand'; }
 function persist(key: string, value: string): void {
   if (typeof window === 'undefined') throw new Error('当前环境无法保存显示设置');
   localStorage.setItem(key, value);
@@ -30,6 +36,8 @@ function persist(key: string, value: string): void {
 }
 export function setBetaDateDisplayMode(value: EventDateDisplayMode): void { persist(DATE_KEY, value); }
 export function setBetaTheme(value: BetaTheme): void { persist(THEME_KEY, value); }
+export function setBetaTimerStripPosition(value: BetaTimerStripPosition): void { persist(TIMER_POSITION_KEY, value); }
+export function setBetaTimerStripClick(value: BetaTimerStripClick): void { persist(TIMER_CLICK_KEY, value); }
 export function setBetaDesktopAdaptiveEnabled(value: boolean): void { persist(ADAPTIVE_KEY, String(value)); }
 let overlayQueue: Promise<unknown> = Promise.resolve();
 type OverlayFailureStage = 'setting' | 'setting-binding' | 'binding' | 'open';
@@ -137,7 +145,7 @@ export async function openBetaOverlayForProfile(profileId: string): Promise<void
 }
 function subscribe(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, OVERLAY_KEY].includes(event.key)) listener(); };
+  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY].includes(event.key)) listener(); };
   window.addEventListener(CHANGE_EVENT, listener);
   window.addEventListener('storage', storage);
   return () => { window.removeEventListener(CHANGE_EVENT, listener); window.removeEventListener('storage', storage); };
@@ -148,6 +156,12 @@ export function useBetaDesktopAdaptiveEnabled(): boolean {
 }
 export function useBetaOverlayEnabled(): boolean {
   return useSyncExternalStore(subscribe, getBetaOverlayEnabled, () => false);
+}
+export function useBetaTimerStripPosition(): BetaTimerStripPosition {
+  return useSyncExternalStore(subscribe, getBetaTimerStripPosition, () => 'bottom');
+}
+export function useBetaTimerStripClick(): BetaTimerStripClick {
+  return useSyncExternalStore(subscribe, getBetaTimerStripClick, () => 'expand');
 }
 export function useBetaDateDisplayMode(): EventDateDisplayMode {
   return useSyncExternalStore(subscribe, getBetaDateDisplayMode, () => 'compact');

@@ -18,10 +18,10 @@
   --bp-tint-ink: #9A3412;
   --bp-user-bubble: linear-gradient(145deg, #E8866F 0%, #D4664A 50%, #C75B3A 100%);
   width: 100%;
-  max-width: 560px;
+  max-width: none;
   height: 100%;
   min-height: 0;
-  margin: 0 auto;
+  margin: 0;
   display: flex;
   flex-direction: column;
   background: var(--bp-page);
@@ -101,6 +101,10 @@
 .beta-now-msg { display: flex; gap: 8px; align-items: flex-start; }
 .beta-now-msg.user { justify-content: flex-end; }
 .beta-now-msg .beta-now-body { display: flex; flex-direction: column; gap: 3px; max-width: 84%; min-width: 0; }
+@media (min-width: 768px) {
+  /* The desktop pane fills the window; only the reading measure is capped. */
+  .beta-now-msg .beta-now-body { max-width: min(84%, 760px); }
+}
 .beta-now-msg.user .beta-now-body { align-items: flex-end; }
 .beta-now-who {
   width: 30px; height: 30px; border-radius: 50%; flex: none; margin-top: 2px;
@@ -209,14 +213,40 @@
   border: 0; font-family: inherit; text-align: left; cursor: pointer;
 }
 .beta-now-status.idle { background: var(--bp-well); color: var(--bp-muted); }
+.beta-now-status.passive { cursor: default; }
 .beta-now-status .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
 .beta-now-status b { font-weight: 600; white-space: nowrap; flex: none; }
+.beta-now-status-clock { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .2px; flex: none; }
 .beta-now-status-text { white-space: nowrap; flex: none; }
 .beta-now-status-age { font-size: 10px; opacity: .5; flex: none; white-space: nowrap; }
 .beta-now-status .spacer { flex: 1; }
 .beta-now-status .bar { width: 70px; height: 4px; border-radius: 2px; background: rgba(154, 52, 18, .18); overflow: hidden; }
 .dark .beta-now-status .bar { background: rgba(253, 186, 116, .18); }
 .beta-now-status .bar i { display: block; height: 100%; background: currentColor; }
+.beta-now-timer-dock {
+  position: relative; flex: none; margin: 10px 14px 0; padding: 10px 12px 12px;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--bp-card); border: 1px solid var(--bp-line); border-radius: 14px;
+  color: var(--bp-ink);
+}
+.beta-now-timer-dock .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bp-accent); flex: none; }
+.beta-now-timer-dock .copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.beta-now-timer-dock .copy b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.beta-now-timer-dock .copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--bp-muted); }
+.beta-now-timer-dock .clock { flex: none; font-size: 24px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
+.beta-now-timer-dock .control {
+  flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0;
+  display: grid; place-items: center; cursor: pointer;
+  background: var(--bp-tint); color: var(--bp-tint-ink);
+}
+.beta-now-timer-dock .control:disabled { opacity: .5; cursor: default; }
+.beta-now-timer-dock .bar { position: absolute; left: 12px; right: 12px; bottom: 5px; height: 3px; border-radius: 2px; background: var(--bp-well-2); overflow: hidden; }
+.beta-now-timer-dock .bar i { display: block; height: 100%; background: var(--bp-accent); }
+.beta-now-timer-dock .error { flex-basis: 100%; margin: 0; font-size: 11px; color: var(--bp-accent-2); }
+.beta-now-dialog-primary { background: #C75B3A; color: #fff; }
+.beta-now-dialog-primary:hover { background: #B24D2F; }
+.dark .beta-now-dialog-primary { background: #E8734E; color: #0C0A09; }
+.dark .beta-now-dialog-primary:hover { background: #F08A6E; }
 .beta-now-composer {
   position: relative; padding: 0 14px 14px; background: var(--bp-page); flex: none;
   max-height: none; overflow: visible; border: 0;
@@ -283,12 +313,12 @@
 }
 .beta-now-menu-body .beta-now-ghost { text-align: left; }
 @media (max-width: 420px) {
-  .beta-now-app { max-width: 100%; }
   .beta-now-top { padding: 10px 12px; gap: 8px; }
   .beta-now-top-actions { gap: 4px; }
   .beta-now-brand small { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .beta-now-status { margin: 0 10px 8px; padding: 8px 10px; gap: 6px; }
   .beta-now-status .bar { width: 48px; }
+  .beta-now-status-age { display: none; }
   .beta-now-composer { padding: 0 10px 10px; }
 }
 @media (prefers-reduced-motion: reduce) {

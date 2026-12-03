@@ -360,9 +360,9 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
       } else if (action.kind === 'rotate') {
         state.active = { ...action.next, phase: 'running', work_ms: 0, deadline_reached: false, deadline: null };
       } else if (action.kind === 'pause' && state.active?.block_id === action.block_id) {
-        state.active = { ...state.active, phase: 'paused' };
+        state.active = { ...state.active, phase: 'paused', deadline: state.active.deadline ? { ...state.active.deadline, eligible: false } : null };
       } else if (action.kind === 'resume' && state.active?.block_id === action.block_id) {
-        state.active = { ...state.active, phase: 'running' };
+        state.active = { ...state.active, phase: 'running', deadline: state.active.deadline ? { ...state.active.deadline, eligible: true } : null };
       } else if (action.kind === 'end_action' && state.active?.block_id === action.block_id) {
         state.active = { ...state.active, phase: 'feedback_pending' };
         state.pendingFeedback.add(action.block_id);

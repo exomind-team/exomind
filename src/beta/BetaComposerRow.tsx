@@ -46,7 +46,7 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
       </div>}
     </div>
     {pasteFeedback !== 'idle' && <span role="status" className="text-xs text-muted">{pasteFeedback === 'success' ? '已粘贴' : '未粘贴'}</span>}
-    <div className={journal ? 'beta-now-hint' : undefined}>{inputStatus}</div>
+    {inputStatus ? <div className={journal ? 'beta-now-hint' : undefined}>{inputStatus}</div> : null}
   </section>;
 }
 

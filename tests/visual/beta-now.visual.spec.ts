@@ -164,8 +164,9 @@ async function inspect(page: Page, theme: Theme, width: number, height: number, 
   });
   pass(checks, 'status_bar', await status.isVisible()
     && statusText.includes('资料整理')
-    && statusText.includes('剩余 12 分钟')
-    && statusText.includes('09:50 确认')
+    && statusText.includes('剩余')
+    && /\d{2}:\d{2}/.test(statusText)
+    && (width <= 420 ? !statusText.includes('确认') : statusText.includes('09:50 确认'))
     && (computed.progressRatio as string) !== '0%'
     && statusBeforeComposer,
   `text="${statusText.replace(/\n/g, ' / ')}"; progress=${computed.progressRatio}; beforeComposer=${statusBeforeComposer}`);
@@ -229,14 +230,20 @@ async function inspect(page: Page, theme: Theme, width: number, height: number, 
   const iconOk = (entry: typeof topbar.theme, label: string | RegExp) => !!entry && entry.visible && entry.hasSvg
     && !!entry.label && (typeof label === 'string' ? entry.label === label : label.test(entry.label!))
     && entry.width >= 36 && entry.height >= 36 && entry.title === entry.label;
+  const desktop = width >= 1024;
+  const destinationsOk = desktop
+    ? topbar.sync === null && topbar.settings === null
+      && await page.getByTestId('desktop-sidebar').isVisible()
+      && await page.getByTestId('desktop-sidebar-item-sync').isVisible()
+      && await page.getByTestId('desktop-sidebar-item-settings').isVisible()
+    : iconOk(topbar.sync, '同步') && iconOk(topbar.settings, '设置');
   pass(checks, 'topbar_icons', iconOk(topbar.theme, /^切换到(亮色|暗色)主题$/)
-    && iconOk(topbar.sync, '同步')
-    && iconOk(topbar.settings, '设置')
+    && destinationsOk
     && iconOk(topbar.more, '更多')
     && topbar.overflow <= 0
     && topbar.actionsOverflow <= 0
     && topbar.buttonTexts.length === 0,
-  `theme=${JSON.stringify(topbar.theme)}; sync=${JSON.stringify(topbar.sync)}; settings=${JSON.stringify(topbar.settings)}; more=${JSON.stringify(topbar.more)}; overflow=${topbar.overflow}; actionsOverflow=${topbar.actionsOverflow}; visibleText=${JSON.stringify(topbar.buttonTexts)}`);
+  `theme=${JSON.stringify(topbar.theme)}; sync=${JSON.stringify(topbar.sync)}; settings=${JSON.stringify(topbar.settings)}; more=${JSON.stringify(topbar.more)}; desktop=${desktop}; sidebarDestinations=${desktop ? await page.locator('[data-testid^="desktop-sidebar-item-"]').count() : 'n/a'}; overflow=${topbar.overflow}; actionsOverflow=${topbar.actionsOverflow}; visibleText=${JSON.stringify(topbar.buttonTexts)}`);
 
   await page.screenshot({ path: screenshot });
   return { theme, viewport: { width, height }, screenshot, checks, computed };

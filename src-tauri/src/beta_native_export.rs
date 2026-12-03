@@ -502,7 +502,15 @@ async fn choose_destination(
         .file()
         .set_file_name(suggested_name(&original.file_name));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let dialog = dialog.set_parent(window);
+    let dialog = {
+        let dialog = dialog.set_parent(window);
+        // Desktop downloads land in the user's Downloads folder by default.
+        // The save picker still owns the final destination and file name.
+        match app.path().download_dir() {
+            Ok(directory) if directory.is_dir() => dialog.set_directory(directory),
+            _ => dialog,
+        }
+    };
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let _ = window;
     dialog.save_file(move |path| {

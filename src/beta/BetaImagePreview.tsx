@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Image as ImageIcon, Share2 } from 'lucide-react';
+import { Download, Image as ImageIcon, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { readFileSource, type FileSource } from './file-source-store';
@@ -95,11 +95,13 @@ type FileShareNavigator = Navigator & {
 
 /** Identity includes device/profile and immutable file identity. Inline reads
  * require viewport attention; explicit previews have a separate byte budget. */
-export function BetaImagePreview({ identity, fileName, mediaType, byteLength, load, thumbnail = false, inline = false, visible = true, sourceScope, onShare, shareDisabled = false }: {
+export function BetaImagePreview({ identity, fileName, mediaType, byteLength, load, thumbnail = false, inline = false, visible = true, sourceScope, onShare, shareDisabled = false, onDownload }: {
   identity: string; fileName: string; mediaType: string; byteLength: number;
   load: () => Promise<FileSource | null>; thumbnail?: boolean; inline?: boolean; visible?: boolean; sourceScope?: object;
   /** When provided, the owning original row performs the same Native share action. */
   onShare?: () => Promise<BetaOriginalShareOutcome>;
+  /** Desktop preference: replace share with a verified download action. */
+  onDownload?: () => Promise<string>;
   shareDisabled?: boolean;
 }) {
   const loader = useRef(load); loader.current = load;
@@ -110,6 +112,9 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
   const [shareBusy, setShareBusy] = useState(false);
   const [shareError, setShareError] = useState('');
   const [shareNotice, setShareNotice] = useState('');
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+  const [downloadNotice, setDownloadNotice] = useState('');
   const shareOwner = useRef<object | null>(null);
   useEffect(() => () => { shareOwner.current = null; }, [identity, sourceScope, visible]);
   useEffect(() => {
@@ -139,6 +144,7 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
   }, [identity, sourceScope, mediaType, byteLength, requested, supported, revision]);
   useEffect(() => {
     setOpen(false); setShareBusy(false); setShareError(''); setShareNotice('');
+    setDownloadBusy(false); setDownloadError(''); setDownloadNotice('');
   }, [identity, sourceScope, visible]);
   if (!canPreviewImage(mediaType)) return null;
   const bound = state.identity === identity && state.scope === sourceScope && visible ? state : null;
@@ -181,6 +187,17 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
       if (shareOwner.current === owner) { shareOwner.current = null; setShareBusy(false); }
     }
   }
+  async function downloadImage() {
+    if (!onDownload || downloadBusy || shareBusy) return;
+    setDownloadBusy(true); setDownloadError(''); setDownloadNotice('');
+    try {
+      setDownloadNotice(await onDownload());
+    } catch (failure) {
+      setDownloadError(previewFailureMessage(failure, '下载未完成，请重试'));
+    } finally {
+      setDownloadBusy(false);
+    }
+  }
   return <div ref={region} className="space-y-1">
     <Button ref={trigger} data-beta-attachment-primary type="button" variant="ghost" size={thumbnail ? 'icon' : 'sm'} className={inline ? 'h-auto min-h-28 w-full overflow-hidden rounded-xl border border-input bg-surface p-0' : thumbnail ? 'h-16 w-16 overflow-hidden rounded-xl border border-input bg-surface p-0' : 'h-8 text-xs'}
       aria-label={`预览图片 ${fileName}`} disabled={!supported} onClick={() => { setOpen(true); if (bound?.status !== 'ready') setRevision(value => value + 1); }}>
@@ -196,9 +213,12 @@ export function BetaImagePreview({ identity, fileName, mediaType, byteLength, lo
         : bound?.status === 'error' ? <p role="alert" className="text-sm text-destructive">{bound.error}</p>
           : <p role="status" className="text-sm text-muted">正在读取本机图片…</p>}
       <div className="flex flex-wrap gap-2">
-        {imageUrl && <Button type="button" aria-label={`分享图片 ${fileName}`} disabled={shareBusy||shareDisabled} onClick={() => { void shareImage(); }}><Share2 size={14}/>{shareBusy||shareDisabled ? '正在准备分享…' : '分享'}</Button>}
+        {imageUrl && onDownload && <Button type="button" className="beta-now-dialog-primary" aria-label={`下载图片 ${fileName}`} disabled={downloadBusy || shareBusy} onClick={() => { void downloadImage(); }}><Download size={14}/>{downloadBusy ? '正在下载…' : '下载'}</Button>}
+        {imageUrl && !onDownload && <Button type="button" className="beta-now-dialog-primary" aria-label={`分享图片 ${fileName}`} disabled={shareBusy||shareDisabled} onClick={() => { void shareImage(); }}><Share2 size={14}/>{shareBusy||shareDisabled ? '正在准备分享…' : '分享'}</Button>}
         {bound?.status === 'error' && <Button variant="outline" onClick={() => setRevision(value => value + 1)}>重新预览</Button>}
       </div>
+      {downloadError && <p role="alert" className="text-sm text-destructive">{downloadError}</p>}
+      {downloadNotice && <p role="status" className="text-sm text-secondary">{downloadNotice}</p>}
       {shareError && <p role="alert" className="text-sm text-destructive">{shareError}</p>}
       {shareNotice && <p role="status" className="text-sm text-secondary">{shareNotice}</p>}
     </DialogContent></Dialog>

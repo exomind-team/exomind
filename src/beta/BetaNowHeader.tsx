@@ -24,7 +24,7 @@ function dateSubtitle(nowMs: number): string {
 
 /** Icon-led journal header. High-frequency destinations (sync, settings) stay
  * directly visible; only low-frequency entries live behind the more menu. */
-export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenTimer, onProfile, onSync, onSettings }: {
+export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenTimer, onProfile, onSync, onSettings, showDestinations = true }: {
   profileName: string;
   now: number;
   onOpenRecords: () => void;
@@ -32,6 +32,8 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenTimer, on
   onProfile?: () => void;
   onSync?: () => void;
   onSettings: () => void;
+  /** Desktop keeps sync/settings in the sidebar; phones keep them here. */
+  showDestinations?: boolean;
 }) {
   const theme = useBetaTheme();
   const dark = useResolvedDark(theme);
@@ -48,12 +50,14 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenTimer, on
         aria-label={`切换到${dark ? '亮色' : '暗色'}主题`} title={`切换到${dark ? '亮色' : '暗色'}主题`} onClick={toggleTheme}>
         {dark ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
       </button>
-      {onSync
+      {showDestinations && onSync
         ? <button type="button" className="beta-now-icon-btn" data-testid="beta-now-sync"
           aria-label="同步" title="同步" onClick={onSync}><Waypoints size={17} aria-hidden="true" /></button>
         : null}
-      <button type="button" className="beta-now-icon-btn" data-testid="beta-now-settings"
-        aria-label="设置" title="设置" onClick={onSettings}><Settings size={17} aria-hidden="true" /></button>
+      {showDestinations
+        ? <button type="button" className="beta-now-icon-btn" data-testid="beta-now-settings"
+          aria-label="设置" title="设置" onClick={onSettings}><Settings size={17} aria-hidden="true" /></button>
+        : null}
       <details className="beta-now-menu">
         <summary className="beta-now-icon-btn" data-testid="beta-now-more" aria-label="更多" title="更多">
           <Ellipsis size={17} aria-hidden="true" />

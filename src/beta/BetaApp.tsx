@@ -30,6 +30,8 @@ import { BetaTimeblockController } from './timeblocks-controller';
 import { BetaFocusTimer } from './BetaFocusTimer';
 import { BetaNowHeader } from './BetaNowHeader';
 import { BetaNowStatusBar } from './BetaNowStatusBar';
+import { useIsDesktop } from '@/ui/app/hooks/useIsDesktop';
+import { BetaNowTimerDock } from './BetaNowTimerDock';
 import { useBetaWorkspacePresentation, type BetaWorkspaceLayout, type BetaWorkspacePresentation } from './workspace-layout';
 import { useBetaViewActive } from './view-activity';
 import { MainOverlayBridge } from './overlay/MainOverlayBridge';
@@ -39,7 +41,7 @@ import { useBetaHomeMode, type BetaHomeMode } from './home-view';
 import { BetaSettingsPage } from './BetaSettingsPage';
 import { BetaPeersPage } from './BetaPeersPage';
 import { nativeBetaPeersClient, type BetaPeersClient } from './peers-client';
-import { openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation } from './preferences';
+import { openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation, useBetaTimerStripClick, useBetaTimerStripPosition, useBetaDesktopAdaptiveEnabled } from './preferences';
 import { mergeTimelineItems, refreshTimelineWindow } from './timeline-refresh';
 import { BetaProfileDialog } from './BetaProfileDialog';
 import { BetaProfileArchiveEntry } from './BetaProfileArchives';
@@ -512,6 +514,11 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const { layout, change: changeLayout } = workspace;
   const [homeMode, setHomeMode] = useBetaHomeMode();
   const [nowDrawer, setNowDrawer] = useState<null | 'records' | 'timer'>(null);
+  const [timerExpanded, setTimerExpanded] = useState(false);
+  const timerStripPosition = useBetaTimerStripPosition();
+  const timerStripClick = useBetaTimerStripClick();
+  useEffect(() => { if (timerStripClick === 'ignore') setTimerExpanded(false); }, [timerStripClick]);
+  useEffect(() => { if (!focus) setTimerExpanded(false); }, [focus]);
   useEffect(() => {
     if (deadlineLocation?.profileId === profileId) setNowDrawer('timer');
   }, [deadlineLocation?.handoffId, deadlineLocation?.profileId, profileId]);
@@ -538,6 +545,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     : undefined;
   const deferredRefresh = useRef(false);
   const inputSendMode = useBetaInputSendMode();
+  const desktopShell = useIsDesktop(1024) && useBetaDesktopAdaptiveEnabled();
   const [page, setPage] = useState<BetaTimelinePage | null>(null);
   const [timelineMode, setTimelineMode] = useState<'browse' | 'select-export'>('browse');  const pageRef=useRef(page);pageRef.current=page;
   const pageOwner=useRef<BetaTimelinePageOwner>({client,profileId,query:'',tag:'',mode:'all',from_ms:null,to_ms:null});
@@ -1051,6 +1059,11 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const captureStatus = drafts.persistenceState === 'failed' || pending.some(item => item.state !== 'pending') ? 'error' : clipboardBusy || drafts.persistenceState === 'pending' || pending.length || preparingPreSendCurrent ? 'pending' : currentCommitted ? 'committed' : hasDraftContent ? 'draft' : 'idle';
   const journalIdleHint = captureStatus === 'idle' && !latestConfirmation && !pending.length
     && !preparingPreSendCurrent && !clipboardBusy && drafts.persistenceState !== 'failed' && !hasDraftContent;
+  const timerStrip = focus
+    ? <BetaNowStatusBar controller={focus} onActivate={timerStripClick === 'expand' ? () => setTimerExpanded(true) : undefined}/>
+    : <button type="button" className="beta-now-status idle" data-testid="beta-now-status" onClick={openTimer}>
+      <span className="dot" aria-hidden="true"/><b>暂无进行中的时间块</b><span className="spacer"/><span className="beta-now-status-text">打开</span>
+    </button>;
   const dropRoot=useRef<HTMLDivElement>(null);
   useEffect(() => {
     const region = dropRoot.current;
@@ -1111,7 +1124,10 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     {nativeDropOver&&<div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-brand-accent bg-page/90 text-sm font-medium text-brand-accent dark:bg-page-dark/90" role="status">松开以挂载附件 · 不会自动发送</div>}
     <BetaNowHeader profileName={profileName} now={now}
       onOpenRecords={()=>setNowDrawer('records')} onOpenTimer={openTimer}
-      onProfile={onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}/>
+      onProfile={onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}
+      showDestinations={!desktopShell}/>
+    {timerExpanded && focus && <BetaNowTimerDock controller={focus} onCollapse={()=>setTimerExpanded(false)}/>}
+    {timerStripPosition === 'top' && !timerExpanded && timerStrip}
     <div ref={scroll} className="beta-now-scroll" aria-label="记录历史" aria-busy={loading}
       onScroll={event=>{if(!recordsActive)return;const element=event.currentTarget;readingTop.current=element.scrollTop;followTail.current=element.scrollHeight-element.clientHeight-element.scrollTop<64;}}>
       <MainOverlayBridge profileId={profileId} onCommitted={()=>setRevision(value=>value+1)}/>
@@ -1135,11 +1151,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
         )}
       </div>
     </div>
-    {focus
-      ? <BetaNowStatusBar controller={focus} onOpenTimer={openTimer}/>
-      : <button type="button" className="beta-now-status idle" data-testid="beta-now-status" onClick={openTimer}>
-        <span className="dot" aria-hidden="true"/><b>暂无进行中的时间块</b><span className="spacer"/><span className="beta-now-status-text">打开</span>
-      </button>}
+    {timerStripPosition === 'bottom' && !timerExpanded && timerStrip}
     <div className="beta-now-drawer-backdrop" hidden={!nowDrawer} aria-hidden={!nowDrawer}
       onClick={()=>setNowDrawer(null)} role="presentation">
       <aside className="beta-now-drawer" role="dialog" aria-modal="true" aria-label={nowDrawer==='timer'?'时间块':'记录选项'}
@@ -1329,7 +1341,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       </div>)}
       </>}
       inputStatus={journalIdleHint
-        ? <span>语音：点击/按住说话 · Enter 发送</span>
+        ? null
         : <><BetaCaptureStatus state={captureStatus} confirmedAt={latestConfirmation?.confirmed_at_ms} message={preparingPreSendCurrent?.clipboardAttempt?'预发送排队 · 剪贴板读取中':clipboardBusy?'剪贴板读取中 · 可预发送':drafts.persistenceState==='pending'?'正在暂存记录草稿…':drafts.persistenceState==='failed'?'暂存失败，请保留窗口并重试':preparingPreSendCurrent?'预发送排队中；附件校验完成后提交，继续输入会取消':pending.some(item=>item.state==='pending'&&item.capture_attempted===false)?'上一条尚未提交；继续输入会取消预发送并恢复原文与附件':pending.some(item=>item.state==='pending')?'上一条已进入发送和回执确认；当前输入属于下一条记录':pending.length?'上一条提交仍待查证；当前输入不会改写原命令':currentCommitted ? '本机已保存' : hasDraftContent?'记录草稿已暂存 · 尚未提交':`${inputSendShortcutLabel(inputSendMode)} · 支持粘贴图片`}/>{latestConfirmation && <BetaDeliveryFeedback key={latestConfirmation.receipt.command_id} receipt={latestConfirmation.receipt}/>}</>}
     />
   </div>;
