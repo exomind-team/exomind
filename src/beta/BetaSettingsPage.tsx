@@ -99,6 +99,8 @@ export function BetaSettingsPage({ profileName, profileId='', deviceId='', summa
         onDiagnosticsMount: setDiagnosticsMounted,
         agentGrants: agentGrantsHost,
         onAgentGrantsMount: setAgentGrantsMounted,
+        reminderRules: { profileId, deviceId },
+        reminderRulesVisible: visible,
       }}>
         {desktopLayout ? <DesktopSettingsLayout items={items} ctx={ctx}/> : <MobileSettingsLayout items={items} ctx={ctx}/>}
       </BetaSettingsPanels.Provider>

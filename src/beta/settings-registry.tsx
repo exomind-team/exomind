@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Activity, Command, Copy, FolderOpen, Keyboard, KeyRound, MapPin, Monitor, RefreshCw } from 'lucide-react';
+import { Activity, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, MapPin, Monitor, RefreshCw } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
 import type { SettingsItem } from '@/ui/app/config/settings/settings-types';
@@ -9,11 +9,12 @@ import { getBetaDateDisplayMode, getBetaDesktopAdaptiveEnabled, getBetaOverlayEn
 import { getBetaInputSendMode, setBetaInputSendMode, subscribeBetaInputSendMode } from './input-preferences';
 import { getCitationMode, setCitationMode, subscribeCitationMode } from './citation-display';
 import { betaDesktopPreferences } from './desktop-preferences';
+import { BetaReminderRulesSettings } from './BetaReminderRulesSettings';
 
 /** Stable custom slots preserve the model editor's component lifetime while
  * registry values change. They contain existing multi-field stateful editors,
  * not alternate renderers for ordinary boolean/enum/string settings. */
-export const BetaSettingsPanels = createContext<{ model: HTMLElement | null; alerts: ReactNode; location: ReactNode; diagnostics?: HTMLElement | null; onDiagnosticsMount?: (active: boolean) => void; agentGrants?: HTMLElement | null; onAgentGrantsMount?: (active: boolean) => void }>({ model: null, alerts: null, location: null });
+export const BetaSettingsPanels = createContext<{ model: HTMLElement | null; alerts: ReactNode; location: ReactNode; diagnostics?: HTMLElement | null; onDiagnosticsMount?: (active: boolean) => void; agentGrants?: HTMLElement | null; onAgentGrantsMount?: (active: boolean) => void; reminderRules?: { profileId: string; deviceId: string } | null; reminderRulesVisible?: boolean }>({ model: null, alerts: null, location: null });
 function PanelMount({host,onActive}:{host:HTMLElement|null;onActive?:(active:boolean)=>void}) {
   const mount = useCallback((node: HTMLDivElement | null) => { if (node && host) node.append(host); }, [host]);
   useEffect(()=>{if(!host)return;onActive?.(true);return()=>onActive?.(false);},[host,onActive]);
@@ -152,6 +153,12 @@ function AlertsPanel() {
   </div>;
 }
 function LocationPanel() { return <div className="px-4 py-4">{useContext(BetaSettingsPanels).location}</div>; }
+function ReminderRulesPanel() {
+  const panels = useContext(BetaSettingsPanels);
+  if (panels.reminderRulesVisible === false) return <div className="p-4 text-sm text-secondary">打开设置后加载提醒规则。</div>;
+  const scope = panels.reminderRules;
+  return scope ? <BetaReminderRulesSettings profileId={scope.profileId} deviceId={scope.deviceId}/> : <div className="p-4 text-sm text-secondary">请先选择并加载本机档案，再配置提醒规则。</div>;
+}
 
 export interface BetaSettingsBindings {
   nativeDesktop: boolean;
@@ -268,6 +275,7 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
     });
   }
   if (bindings.android) items.push({ id: 'beta-deadline-alert-settings', label: '安卓系统提醒', category: 'timer', type: 'custom', component: AlertsPanel });
+  items.push({ id: 'beta-reminder-rules', label: '提醒规则', description: '时间块到点、提前、延后与每日空闲提醒；支持列表、时间轴、按事件分组与固定时钟试跑', category: 'timer', icon: Bell, type: 'custom', component: ReminderRulesPanel });
   items.push({ id: 'beta-summary-model-settings', label: '回顾模型', category: 'ai', type: 'custom', component: ModelPanel }, {
     id: 'beta-runtime-location', label: '当前运行位置', category: 'connection', icon: MapPin, type: 'custom', component: LocationPanel,
   }, {

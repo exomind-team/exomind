@@ -34,6 +34,8 @@ import { useBetaViewActive } from './view-activity';
 import { MainOverlayBridge } from './overlay/MainOverlayBridge';
 import { keepBetaEditableInViewport } from './editable-viewport';
 import { BetaAppShell, type BetaSection } from './BetaAppShell';
+import { BetaHomePanel } from './BetaHomePanel';
+import { useBetaHomeMode, useBetaHomeQuiet, type BetaHomeMode } from './home-view';
 import { BetaSettingsPage } from './BetaSettingsPage';
 import { BetaPeersPage } from './BetaPeersPage';
 import { nativeBetaPeersClient, type BetaPeersClient } from './peers-client';
@@ -508,6 +510,20 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
   const drafts = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const deviceNames=useBetaDeviceNames(deviceId);
   const { layout, change: changeLayout } = workspace;
+  const [homeMode, setHomeMode] = useBetaHomeMode();
+  const [homeQuiet, setHomeQuiet] = useBetaHomeQuiet();
+  const selectHomeMode = (next: BetaHomeMode) => {
+    setHomeMode(next);
+    changeLayout(next === 'workbench' ? { focus: 'expanded', records: 'expanded', minimal: false }
+      : next === 'activity' ? { focus: 'collapsed', records: 'expanded', minimal: false }
+        : { focus: 'expanded', records: 'collapsed', minimal: false });
+  };
+  const quickRecord = () => {
+    document.querySelector<HTMLElement>('[data-beta-view="now"] [data-testid="new-now-input-textarea"]')?.focus({ preventScroll: true });
+  };
+  const openTimer = () => {
+    document.querySelector<HTMLElement>('[data-beta-workspace] section[aria-label="时间块"]')?.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'smooth' });
+  };
   const workspaceActive = useBetaViewActive(visible);
   const recordsActive = workspaceActive && (layout.minimal || layout.records === 'expanded');
   const rangeExportViewActive = visible && (layout.minimal || layout.records === 'expanded');
@@ -1095,9 +1111,10 @@ function ProfileWorkspace({ workspace, client, shareHandoffs, shareQueue, refres
     {nativeDropOver&&<div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-brand-accent bg-page/90 text-sm font-medium text-brand-accent dark:bg-page-dark/90" role="status">松开以挂载附件 · 不会自动发送</div>}
     <div data-beta-workspace-content className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
     <MainOverlayBridge profileId={profileId} onCommitted={()=>setRevision(value=>value+1)}/>
+    {focus&&visible&&<BetaHomePanel mode={homeMode} onModeChange={selectHomeMode} focus={focus} items={timelineItems} now={now} quiet={homeQuiet} onQuietChange={setHomeQuiet} onQuickRecord={quickRecord} onOpenTimer={openTimer} visible={visible}/>}
     {focus&&<BetaWorkspacePane kind="focus" chrome={layout.focus!=='expanded'} state={layout.minimal ? 'hidden' : layout.focus} onToggle={()=>changeLayout({focus:layout.focus==='collapsed'?'expanded':'collapsed'})}><div><BetaFocusTimer controller={focus} client={client} profileId={profileId} visible={visible&&!layout.minimal&&layout.focus==='expanded'} onCollapse={()=>changeLayout({focus:'collapsed'})}
       onCommitted={()=>setRevision(value=>value+1)} onOpenSync={onOpenSync}
-      handoffTarget={visible&&layout.focus==='expanded'&&deadlineLocation?.profileId===profileId?deadlineLocation:undefined}
+      handoffTarget={visible&&layout.focus==='expanded'&&!homeQuiet&&deadlineLocation?.profileId===profileId?deadlineLocation:undefined}
       onHandoffReady={(id,hint,attempt)=>{
         const region=scroll.current?.closest('[data-beta-workspace]')?.querySelector<HTMLElement>('section[aria-label="时间块"]');
         if(region){
