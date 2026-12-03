@@ -1,10 +1,10 @@
 # ExoMind 0.6 · 版本与维护入口
 
-核对日期 2026-12-02。本页回答三个问题：应该运行哪条产品线、哪个候选包含这项改动、该从哪里验证。首次开发从[快速上手](development/quickstart.md)进入；按功能查资料使用[文档导航](README.md)。
+核对日期 2026-12-03。本页回答三个问题：应该运行哪条产品线、哪个候选包含这项改动、该从哪里验证。首次开发从[快速上手](development/quickstart.md)进入；按功能查资料使用[文档导航](README.md)。
 
 ## 当前阶段
 
-`dev-0.6` 的日用反馈基线是 **β27**（#31，实际构建提交 `2d4e166f`）。**β28** 输入区已出包：构建 `46802456854`，源码 `232fd29a`（含 `f9a76e35`），版本 `0.6.0-beta28` / versionCode `6028`；Windows/Android 制品已下载核验，待设备验收。产品优先级、32 条批注及验收条件由[批注后迭代计划](plans/2026-11-25-beta-iteration-after-user-review.md)维护。β27 第一轮已收束；#31 已包含第二批四个主要提交，`a47974cf` 与 β28 输入区已随 β28 构建出包。见[第一轮实测清单](plans/2026-11-25-beta27-round1-closeout.md)。
+`dev-0.6` 的日用反馈基线是 **β27**（#31，实际构建提交 `2d4e166f`）。**β28** 输入区已出包：构建 `46802456854`，源码 `232fd29a`（含 `f9a76e35`），版本 `0.6.0-beta28` / versionCode `6028`。**β29** 主面板与提醒规则已出包：构建 `47130788036`（attempt 2），源码 `bc9ade66`，版本 `0.6.0-beta29` / versionCode `6029`；Windows/Android 制品已下载核验，两版均待设备验收。产品优先级、32 条批注及验收条件由[批注后迭代计划](plans/2026-11-25-beta-iteration-after-user-review.md)维护。β27 第一轮已收束；#31 已包含第二批四个主要提交，`a47974cf` 与 β28 输入区已随 β28 构建出包。见[第一轮实测清单](plans/2026-11-25-beta27-round1-closeout.md)。
 
 | 核对对象 | 可复查的版本 | 证据能回答的问题 |
 |---|---|---|
@@ -13,9 +13,10 @@
 | β27 键盘更新候选 | `0.6.0-beta27`，应用源码 `5e704ec8`，构建请求 `ac682eab`，Android versionCode `6027` | Windows x64、macOS arm64、Linux x64、Android 构建均成功。同一构建请求的源码 CI #101 失败，后续 `4a241ceb` 的 #102 通过。设备验收按实际制品记录。[构建 #29](https://github.com/exomind-team/exomind/actions/runs/45548377937) · [源码 CI #101](https://github.com/exomind-team/exomind/actions/runs/45548377895) · [#102](https://github.com/exomind-team/exomind/actions/runs/45553925101) |
 | β27 第一轮可测构建 | 实际构建提交 `2d4e166f`（构建锁 `14c34093`，dispatch 覆盖）；构建验证 `45624168457`（制品名带 `2d4e166f`） | 图片分享（`dfb2b73c`）、预发送（`e5c61220`）、时间块结束提示与通知文案（`8077d0f7`）、快捷退出作用域（`14c34093`）、键盘 fallback（`5e704ec8`）；第二批的 `401d8d7e`、`a42ea51f`、`e95083a6`、`27e22949` 也已包含。不包含 `a47974cf` 与 `f9a76e35`。四平台构建成功；设备待验。[构建 #31](https://github.com/exomind-team/exomind/actions/runs/45624168457) · [源码 CI #103](https://github.com/exomind-team/exomind/actions/runs/45588938602) · [#104](https://github.com/exomind-team/exomind/actions/runs/45596484811) |
 | β28 输入区构建 | `0.6.0-beta28`，构建提交 `232fd29a`（含 `f9a76e35` 与版本/文档更正），构建验证 `46802456854`，Android versionCode `6028` | 纯文本 citation markers、回复/批注、图片/视频/音频/文本预览、文件打开/分享、引用呈现三态；四平台成功。Windows x64 51,462,656B，SHA-256 `a632ce67a1df0e3877b39d510643fc3048336067e4c701c31da64458f3a5a71d`；Android arm64 58,947,187B，SHA-256 `956de65b8208625ac31b08ef0251a913159f54cebafcab74a9523f498e5dd1e4`，versionCode 6028。已下载核验，待设备验收。[构建 #46802456854](https://github.com/exomind-team/exomind/actions/runs/46802456854) · [源码提交](https://github.com/exomind-team/exomind/commit/f9a76e352d0a49e7c1f166e1af2b63b1dd87dc1d) |
+| β29 主面板与提醒规则构建 | `0.6.0-beta29`，应用源码 `bc9ade66`，构建请求 `02a3b61f`，构建验证 `47130788036`（attempt 2），Android versionCode `6029` | r04 主面板三视图（工作台/活动流/专注）与安静模式、r03 提醒规则三布局（列表/时间轴/分组）与固定时钟试跑、设置搜索入口；四平台与 source contracts 全绿。Windows x64 51,470,848B，SHA-256 `f5f7809d3d14672c9a44802e09625a64518d76289cf74d7f796bca7939ee868f`；Android arm64 58,955,379B，SHA-256 `39a7e5c5d26aa2e59d3d344a205f6677202c7c6595309770710432a97936ce33`，versionCode 6029。已下载核验，待设备验收；提醒规则尚未接入 Host 调度，试跑不会创建真实时间块。[构建 #47130788036](https://github.com/exomind-team/exomind/actions/runs/47130788036) · [源码提交](https://github.com/exomind-team/exomind/commit/bc9ade666663387ac5b480912442f93f432350d5) |
 | β27 第二批 | `401d8d7e`/`a42ea51f`/`e95083a6`/`27e22949` 已随 #31；`a47974cf` 已随 β28 构建 `232fd29a` | 消息就地定位/标签/引用 Markdown、时间块名称+备注/提醒重试、运行范围持久化、别名测试已在 #31；`scrollIntoView` 保护（`a47974cf`）已随 β28 构建出包。[源码合同](https://github.com/exomind-team/exomind/actions/runs/45624555297) · [分层验收](development/beta-iteration-guards.md) |
 
-源码版本看 [Beta 配置](../src-tauri/tauri.beta.conf.json)，请求打包的应用提交看[构建锁](../.github/beta-build-candidate.json)，已构建的包以对应 run 的产物及 build-info 为准。日用验收看具体设备、操作和回读。公开分发单独查 [GitHub Releases](https://github.com/exomind-team/exomind/releases)：在上述核对日，Latest 标记为 `v0.4.23`，`v0.5.1` 标记为 prerelease，β27/β28 通过 Actions 分发验证制品。跨批次更新时应同时核对这四类证据。
+源码版本看 [Beta 配置](../src-tauri/tauri.beta.conf.json)，请求打包的应用提交看[构建锁](../.github/beta-build-candidate.json)，已构建的包以对应 run 的产物及 build-info 为准。日用验收看具体设备、操作和回读。公开分发单独查 [GitHub Releases](https://github.com/exomind-team/exomind/releases)：在上述核对日，Latest 标记为 `v0.4.23`，`v0.5.1` 标记为 prerelease，β27/β28/β29 通过 Actions 分发验证制品。跨批次更新时应同时核对这四类证据。
 
 ## 选择运行入口
 
