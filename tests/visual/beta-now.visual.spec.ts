@@ -216,6 +216,7 @@ async function inspect(page: Page, theme: Theme, width: number, height: number, 
     const header = document.querySelector<HTMLElement>('[data-testid="beta-now-header"]');
     const actions = document.querySelector<HTMLElement>('.beta-now-top-actions');
     return {
+      search: read('beta-now-search'),
       theme: read('beta-now-theme'),
       sync: read('beta-now-sync'),
       settings: read('beta-now-settings'),
@@ -237,13 +238,14 @@ async function inspect(page: Page, theme: Theme, width: number, height: number, 
       && await page.getByTestId('desktop-sidebar-item-sync').isVisible()
       && await page.getByTestId('desktop-sidebar-item-settings').isVisible()
     : iconOk(topbar.sync, '同步') && iconOk(topbar.settings, '设置');
-  pass(checks, 'topbar_icons', iconOk(topbar.theme, /^切换到(亮色|暗色)主题$/)
+  pass(checks, 'topbar_icons', iconOk(topbar.search, '搜索记录')
+    && iconOk(topbar.theme, /^切换到(亮色|暗色)主题$/)
     && destinationsOk
     && iconOk(topbar.more, '更多')
     && topbar.overflow <= 0
     && topbar.actionsOverflow <= 0
     && topbar.buttonTexts.length === 0,
-  `theme=${JSON.stringify(topbar.theme)}; sync=${JSON.stringify(topbar.sync)}; settings=${JSON.stringify(topbar.settings)}; more=${JSON.stringify(topbar.more)}; desktop=${desktop}; sidebarDestinations=${desktop ? await page.locator('[data-testid^="desktop-sidebar-item-"]').count() : 'n/a'}; overflow=${topbar.overflow}; actionsOverflow=${topbar.actionsOverflow}; visibleText=${JSON.stringify(topbar.buttonTexts)}`);
+  `search=${JSON.stringify(topbar.search)}; theme=${JSON.stringify(topbar.theme)}; sync=${JSON.stringify(topbar.sync)}; settings=${JSON.stringify(topbar.settings)}; more=${JSON.stringify(topbar.more)}; desktop=${desktop}; sidebarDestinations=${desktop ? await page.locator('[data-testid^="desktop-sidebar-item-"]').count() : 'n/a'}; overflow=${topbar.overflow}; actionsOverflow=${topbar.actionsOverflow}; visibleText=${JSON.stringify(topbar.buttonTexts)}`);
 
   await page.screenshot({ path: screenshot });
   return { theme, viewport: { width, height }, screenshot, checks, computed };

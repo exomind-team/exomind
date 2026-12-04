@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { Share2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { BetaClient } from './client';
 import type { BetaOriginal } from './original-types';
@@ -12,6 +13,9 @@ import { useIsDesktop } from '@/ui/app/hooks/useIsDesktop';
 import { resolveMediaPreviewFormat } from './media-preview';
 import { isTextPreviewCandidate } from './text-preview';
 import { OriginalDownloads } from './OriginalDownloads';
+import { previewFailureMessage } from './attachment-preview-error';
+import type { BetaOriginalShareOutcome } from './original-share';
+import { BetaApiError } from './api-error';
 
 type AttachmentKind = 'text' | 'image' | 'pdf' | 'audio' | 'video' | 'binary';
 
@@ -55,10 +59,57 @@ function JournalCard({ client, deviceId, profileId, original, visible }: {
   client: BetaClient; deviceId: string; profileId: string; original: BetaOriginal; visible: boolean;
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
-  const desktop = useIsDesktop();
+  const [sharing, setSharing] = useState(false);
+  const [shareCancelBusy, setShareCancelBusy] = useState(false);
+  const [shareNotice, setShareNotice] = useState('');
+  const [shareError, setShareError] = useState('');
+  const shareFlight = useRef<{ requestId: string; promise: Promise<BetaOriginalShareOutcome> } | null>(null);
+  const desktop = useIsDesktop(1024);
   const kind = attachmentKind(original);
+  const sharer = client.originalSharer;
   const identity = `${deviceId}:${profileId}:${original.original_id}:${original.sha256}`;
   const load = () => collectOriginalDownload(client, profileId, original);
+  // The Host verifies a complete local copy before the chooser opens, so this
+  // reuses the exact native path of the full attachment card.
+  function beginNativeShare(): Promise<BetaOriginalShareOutcome> {
+    if (!sharer) return Promise.reject(new BetaApiError('share_unavailable', '当前环境没有系统分享入口；可下载原件后再分享'));
+    const pending = shareFlight.current;
+    if (pending) return pending.promise;
+    const requestId = betaUuid();
+    const promise = sharer.share(profileId, original.original_id, requestId);
+    shareFlight.current = { requestId, promise };
+    setSharing(true); setShareCancelBusy(false);
+    const finish = () => {
+      if (shareFlight.current?.requestId !== requestId) return;
+      shareFlight.current = null; setSharing(false); setShareCancelBusy(false);
+    };
+    void promise.then(finish, finish);
+    return promise;
+  }
+  async function shareOriginal() {
+    if (!sharer || sharing) return;
+    setShareError(''); setShareNotice('');
+    try {
+      const outcome = await beginNativeShare();
+      setShareNotice(outcome === 'system_chooser_opened' ? '已打开系统分享；接收应用尚未确认发送' : '分享准备已取消；原件保持不变');
+    } catch (failure) {
+      setShareError(previewFailureMessage(failure));
+    }
+  }
+  async function cancelSharePreparation() {
+    const flight = shareFlight.current;
+    if (!flight || !sharer || shareCancelBusy) return;
+    setShareCancelBusy(true); setShareError('');
+    try {
+      const accepted = await sharer.cancel(flight.requestId);
+      if (shareFlight.current?.requestId !== flight.requestId) return;
+      setShareNotice(accepted ? '已请求取消分享准备；正在确认本机状态' : '分享已进入系统阶段；如选择器已打开，请在系统界面取消');
+    } catch (failure) {
+      if (shareFlight.current?.requestId === flight.requestId) setShareError(previewFailureMessage(failure));
+    } finally {
+      if (shareFlight.current?.requestId === flight.requestId) setShareCancelBusy(false);
+    }
+  }
   async function downloadFromPreview(): Promise<string> {
     const result = await exportOriginalDownload(client, profileId, original, betaUuid());
     if (result.kind === 'native') {
@@ -75,7 +126,8 @@ function JournalCard({ client, deviceId, profileId, original, visible }: {
   const preview = kind === 'image'
     ? <BetaImagePreview identity={identity} sourceScope={client} visible={visible} thumbnail
       fileName={original.file_name} mediaType={original.media_type} byteLength={original.byte_length} load={load}
-      onDownload={desktop ? downloadFromPreview : undefined} />
+      onDownload={desktop ? downloadFromPreview : undefined}
+      onShare={sharer ? beginNativeShare : undefined} shareDisabled={sharing} />
     : kind === 'audio' || kind === 'video'
       ? <span className="beta-now-media-wrap">
         <BetaMediaPreview identity={identity} sourceScope={client} visible={visible}
@@ -92,8 +144,10 @@ function JournalCard({ client, deviceId, profileId, original, visible }: {
           aria-label={`打开 ${original.file_name}`} onClick={() => setMoreOpen(true)} />;
   return <>
     <BetaAttachmentCard identity={identity} sourceScope={client} visible={visible}
-      ready={true} fileName={original.file_name} mediaType={original.media_type}
-      byteLength={original.byte_length} load={load} className="beta-now-att-shell">
+      ready fileName={original.file_name} mediaType={original.media_type}
+      byteLength={original.byte_length} load={load} className="beta-now-att-shell"
+      nativeShare={sharer ? beginNativeShare : undefined}
+      cancelNativeShare={sharer ? cancelSharePreparation : undefined}>
       <div className="beta-now-att" data-testid="beta-now-attachment" data-kind={kind}>
         <span className="beta-now-att-visual" data-media-kind={kind}>
           <span className={`beta-now-att-icon beta-now-fallback-badge ${KIND_CLASS[kind]}`} aria-hidden="true">
@@ -106,9 +160,17 @@ function JournalCard({ client, deviceId, profileId, original, visible }: {
           <b>{original.file_name}</b>
           <span>{KIND_LABEL[kind]} · {formatSize(original.byte_length)} · {actionHint(kind)}</span>
         </span>
+        {sharer && !desktop && (sharing
+          ? <button type="button" className="beta-now-att-share" aria-label={`取消分享准备 ${original.file_name}`}
+            disabled={shareCancelBusy} onClick={event => { event.stopPropagation(); event.preventDefault(); void cancelSharePreparation(); }}>
+            {shareCancelBusy ? '…' : '取消'}</button>
+          : <button type="button" className="beta-now-att-share" aria-label={`分享 ${original.file_name}`}
+            onClick={event => { event.stopPropagation(); event.preventDefault(); void shareOriginal(); }}>
+            <Share2 size={13} aria-hidden="true" /></button>)}
         <button type="button" className="beta-now-att-more" aria-label={`更多操作 ${original.file_name}`}
           title="完整附件操作" onClick={() => setMoreOpen(true)}>⋯</button>
       </div>
+      {(shareNotice || shareError) && <p role={shareError ? 'alert' : 'status'} className={shareError ? 'beta-now-att-share-error' : 'beta-now-att-share-notice'}>{shareError || shareNotice}</p>}
     </BetaAttachmentCard>
     <Dialog open={moreOpen} onOpenChange={setMoreOpen}>
       <DialogContent className="max-w-xl">

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Ellipsis, Moon, Settings, Sun, Waypoints } from 'lucide-react';
+import { Ellipsis, Moon, Search, Settings, Sun, Waypoints } from 'lucide-react';
 import { setBetaTheme, useBetaTheme, type BetaTheme } from './preferences';
 
 function useResolvedDark(theme: BetaTheme): boolean {
@@ -24,10 +24,11 @@ function dateSubtitle(nowMs: number): string {
 
 /** Icon-led journal header. High-frequency destinations (sync, settings) stay
  * directly visible; only low-frequency entries live behind the more menu. */
-export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenTimer, onProfile, onSync, onSettings, showDestinations = true }: {
+export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, onOpenTimer, onProfile, onSync, onSettings, showDestinations = true }: {
   profileName: string;
   now: number;
   onOpenRecords: () => void;
+  onOpenSearch: () => void;
   onOpenTimer: () => void;
   onProfile?: () => void;
   onSync?: () => void;
@@ -46,6 +47,8 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenTimer, on
       <div className="beta-now-brand-copy"><b>外心 · 记录</b><small>{profileName || '未打开档案'} · {dateSubtitle(now)}</small></div>
     </div>
     <div className="beta-now-top-actions">
+      <button type="button" className="beta-now-icon-btn" data-testid="beta-now-search"
+        aria-label="搜索记录" title="搜索记录" onClick={onOpenSearch}><Search size={17} aria-hidden="true" /></button>
       <button type="button" className="beta-now-icon-btn" data-testid="beta-now-theme"
         aria-label={`切换到${dark ? '亮色' : '暗色'}主题`} title={`切换到${dark ? '亮色' : '暗色'}主题`} onClick={toggleTheme}>
         {dark ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}

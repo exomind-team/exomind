@@ -14,10 +14,13 @@ const message=(error:unknown)=>error&&typeof error==='object'&&'message'in error
 type Panel={kind:'start'}|{kind:'rotate';from:string;name:string}|null;
 type FeedbackTarget={id:string;kind:'submit'|'append'}|null;
 export interface BetaFocusHandoffTarget {handoffId:string;blockId:string;attempt:number}
+/** An explicit in-app request from the compact timer card. Unlike a deadline
+ * handoff this never acknowledges an external notification. */
+export interface BetaFocusFeedbackRequest {blockId:string;attempt:number}
 
 /** Presentation is the actual Alpha View. This component owns only transient
  * panel/dialog choices; controller/journal/Host own intent and business state. */
-export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffTarget,onHandoffReady,onOpenSync,onCollapse,visible=true}:{controller:BetaTimeblockController;client:BetaClient;profileId:string;onCommitted?:()=>void;handoffTarget?:BetaFocusHandoffTarget;onHandoffReady?:(id:string,hint:string,attempt:number)=>void;onOpenSync?:()=>void;onCollapse?:()=>void;visible?:boolean}){
+export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffTarget,feedbackRequest,onHandoffReady,onOpenSync,onCollapse,visible=true}:{controller:BetaTimeblockController;client:BetaClient;profileId:string;onCommitted?:()=>void;handoffTarget?:BetaFocusHandoffTarget;feedbackRequest?:BetaFocusFeedbackRequest;onHandoffReady?:(id:string,hint:string,attempt:number)=>void;onOpenSync?:()=>void;onCollapse?:()=>void;visible?:boolean}){
   const state=useSyncExternalStore(controller.subscribe,controller.snapshot);
   const observing = useBetaViewActive(visible);
   const [panel,setPanel]=useState<Panel>(null);
@@ -97,6 +100,19 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
       setPanel(null);setFeedback(handoffPending?{id:handoffTarget.blockId,kind:'submit'}:null);
     }else if(!handoffPending&&feedback?.id===handoffTarget.blockId&&feedback.kind==='submit')setFeedback(null);
   },[handoffKey,handoffTarget,state.remote,disabled,handoffPending,feedback,openedHandoff]);
+  const feedbackRequestKey=feedbackRequest?`${feedbackRequest.blockId}:${feedbackRequest.attempt}`:'';
+  const openedFeedbackRequest=useRef('');
+  useEffect(()=>{
+    if(!feedbackRequest||!state.remote)return;
+    if(openedFeedbackRequest.current===feedbackRequestKey)return;
+    openedFeedbackRequest.current=feedbackRequestKey;
+    if(disabled||!active)return;
+    // Same path as the explicit end action: end the block first (no-op when it
+    // already awaits feedback), then open that block's feedback form.
+    setPanel(null);
+    if(active.phase==='feedback_pending'){setFeedback({id:active.block_id,kind:'submit'});return;}
+    void run(()=>controller.control('end_action',active.block_id),()=>setFeedback({id:active.block_id,kind:'submit'}));
+  },[feedbackRequestKey,feedbackRequest,state.remote,disabled,active]);
   useLayoutEffect(()=>{
     if(!handoffTarget||!state.remote||disabled||openedHandoff!==handoffKey||readyHandoff.current===handoffKey)return;
     if(handoffPending){

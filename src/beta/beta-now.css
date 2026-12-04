@@ -184,6 +184,18 @@
 }
 .beta-now-att:hover .beta-now-att-more, .beta-now-att-more:focus-visible { opacity: 1; }
 .beta-now-att-more:hover { color: var(--bp-accent); }
+.beta-now-att-share {
+  position: absolute; right: 22px; top: 2px; z-index: 3; flex: none;
+  border: 0; background: var(--bp-card); color: var(--bp-faint); border-radius: 5px;
+  cursor: pointer; font-size: 11px; line-height: 1; padding: 2px 3px; opacity: 0;
+  display: grid; place-items: center;
+}
+.beta-now-att:hover .beta-now-att-share, .beta-now-att-share:focus-visible { opacity: 1; }
+@media (hover: none) { .beta-now-att-share { opacity: 1; } }
+.beta-now-att-share:hover { color: var(--bp-accent); }
+.beta-now-att-share-error { margin: 0 0 0 6px; padding-top: 2px; font-size: 10px; color: #B91C1C; }
+.beta-now-att-share-notice { margin: 0 0 0 6px; padding-top: 2px; font-size: 10px; color: var(--bp-muted); }
+.dark .beta-now-att-share-error { color: #FCA5A5; }
 .beta-now-msg.agent .beta-now-att { background: var(--bp-well); border-color: var(--bp-line); }
 .beta-now-att:hover { filter: brightness(.98); }
 .beta-now-att-icon {
@@ -240,6 +252,13 @@
   background: var(--bp-tint); color: var(--bp-tint-ink);
 }
 .beta-now-timer-dock .control:disabled { opacity: .5; cursor: default; }
+.beta-now-timer-dock .feedback {
+  flex: none; height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid var(--bp-line);
+  background: var(--bp-card); color: var(--bp-ink-2); font: inherit; font-size: 12px; cursor: pointer;
+}
+.beta-now-timer-dock .feedback:hover { background: var(--bp-well); }
+.beta-now-timer-dock .feedback:disabled { opacity: .5; cursor: default; }
+.beta-now-timer-dock .feedback:focus-visible { outline: 2px solid color-mix(in srgb, var(--bp-accent) 40%, transparent); outline-offset: 1px; }
 .beta-now-timer-dock .bar { position: absolute; left: 12px; right: 12px; bottom: 5px; height: 3px; border-radius: 2px; background: var(--bp-well-2); overflow: hidden; }
 .beta-now-timer-dock .bar i { display: block; height: 100%; background: var(--bp-accent); }
 .beta-now-timer-dock .error { flex-basis: 100%; margin: 0; font-size: 11px; color: var(--bp-accent-2); }

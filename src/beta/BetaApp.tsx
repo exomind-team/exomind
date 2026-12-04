@@ -515,6 +515,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const [homeMode, setHomeMode] = useBetaHomeMode();
   const [nowDrawer, setNowDrawer] = useState<null | 'records' | 'timer'>(null);
   const [timerExpanded, setTimerExpanded] = useState(false);
+  const [focusFeedbackRequest, setFocusFeedbackRequest] = useState<{blockId:string;attempt:number}|null>(null);
   const timerStripPosition = useBetaTimerStripPosition();
   const timerStripClick = useBetaTimerStripClick();
   useEffect(() => { if (timerStripClick === 'ignore') setTimerExpanded(false); }, [timerStripClick]);
@@ -552,6 +553,14 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const tagReturnView=useRef<TagReturnView|null>(null);
   const [search, setSearch] = useState(''); const [query, setQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingSearchFocus = useRef(false);
+  const openSearch = () => { pendingSearchFocus.current = true; setNowDrawer('records'); };
+  useEffect(() => {
+    if (nowDrawer !== 'records' || !pendingSearchFocus.current) return;
+    pendingSearchFocus.current = false;
+    let frame = requestAnimationFrame(() => { frame = 0; searchInputRef.current?.focus(); });
+    return () => { if (frame) cancelAnimationFrame(frame); };
+  }, [nowDrawer]);
   const [tagSearch, setTagSearch] = useState(''); const [tagFilter, setTagFilter] = useState('');
   const [timelinePeriod, setTimelinePeriod] = useState<BetaTimelineMode>('all');
   const [periodAnchor, setPeriodAnchor] = useState(() => Date.now());
@@ -1123,10 +1132,15 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     }}>
     {nativeDropOver&&<div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-brand-accent bg-page/90 text-sm font-medium text-brand-accent dark:bg-page-dark/90" role="status">松开以挂载附件 · 不会自动发送</div>}
     <BetaNowHeader profileName={profileName} now={now}
-      onOpenRecords={()=>setNowDrawer('records')} onOpenTimer={openTimer}
+      onOpenRecords={()=>setNowDrawer('records')} onOpenSearch={openSearch} onOpenTimer={openTimer}
       onProfile={onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}
       showDestinations={!desktopShell}/>
-    {timerExpanded && focus && <BetaNowTimerDock controller={focus} onCollapse={()=>setTimerExpanded(false)}/>}
+    {timerExpanded && focus && <BetaNowTimerDock controller={focus} onCollapse={()=>setTimerExpanded(false)}
+      onRequestFeedback={()=>{
+        const blockId=focus.snapshot().remote?.active?.block_id;
+        if(blockId){setFocusFeedbackRequest(current=>({blockId,attempt:(current?.attempt??0)+1}));setNowDrawer('timer');}
+        setTimerExpanded(false);
+      }}/>}
     {timerStripPosition === 'top' && !timerExpanded && timerStrip}
     <div ref={scroll} className="beta-now-scroll" aria-label="记录历史" aria-busy={loading}
       onScroll={event=>{if(!recordsActive)return;const element=event.currentTarget;readingTop.current=element.scrollTop;followTail.current=element.scrollHeight-element.clientHeight-element.scrollTop<64;}}>
@@ -1224,6 +1238,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
             {focus
               ? <BetaFocusTimer controller={focus} client={client} profileId={profileId} visible={visible && nowDrawer==='timer'}
                 onCommitted={()=>setRevision(value=>value+1)} onOpenSync={onOpenSync}
+                feedbackRequest={focusFeedbackRequest??undefined}
                 handoffTarget={visible && nowDrawer==='timer' && deadlineLocation?.profileId===profileId?deadlineLocation:undefined}
                 onHandoffReady={(id,hint,attempt)=>{
                   const region=dropRoot.current?.querySelector<HTMLElement>('section[aria-label="时间块"]');

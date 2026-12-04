@@ -88,6 +88,18 @@ describe('Beta React entry', () => {
     expect(client.capture).not.toHaveBeenCalled();
   });
 
+  it('opens the records drawer from the header search icon and focuses the search field', async () => {
+    const client = fakeClient();
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client} />);
+    await screen.findByRole('textbox', { name: '记录当下' });
+    fireEvent.click(screen.getByTestId('beta-now-search'));
+    const dialog = await screen.findByRole('dialog', { name: '记录选项' });
+    const input = await within(dialog).findByRole('textbox', { name: '搜索记录' });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    fireEvent.change(input, { target: { value: 'needle' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '搜索' }));
+    await waitFor(() => expect(client.eventsPage).toHaveBeenLastCalledWith('p', { limit: 100, search: 'needle' }));
+  });
   it('uses the existing profile dialog for creation, retains a failed draft there and closes after a confirmed creation',async()=>{
     const client=fakeClient();client.provisionProfile.mockRejectedValueOnce(new Error('synthetic profile failure'));
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);

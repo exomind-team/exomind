@@ -4,11 +4,13 @@ import type { BetaTimeblockController } from './timeblocks-controller';
 import { timeblockControlsBlocked } from './timeblocks-controller';
 import { isBetaVisualMode } from './visual-mode';
 
-/** Expanded timer card. The card itself is the collapse target; its only
- * control is the time action (pause/resume), keeping the surface quiet. */
-export function BetaNowTimerDock({ controller, onCollapse }: {
+/** Expanded timer card. Blank space collapses it; the round control only
+ * pauses/resumes. Ending the block lives in its own explicit action so it can
+ * never be confused with the time control. */
+export function BetaNowTimerDock({ controller, onCollapse, onRequestFeedback }: {
   controller: BetaTimeblockController;
   onCollapse: () => void;
+  onRequestFeedback: () => void;
 }) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const active = state.remote?.active ?? null;
@@ -63,6 +65,12 @@ export function BetaNowTimerDock({ controller, onCollapse }: {
       <small>{phaseLabel} · {confirmedLabel}</small>
     </span>
     <span className="clock" data-testid="beta-now-timer-dock-clock">{clockText}</span>
+    <button type="button" className="feedback" data-testid="beta-now-timer-feedback" disabled={disabled}
+      aria-label={block.phase === 'feedback_pending' ? '填写结束反馈' : '结束时间块并填写反馈'}
+      onClick={event => { event.stopPropagation(); onRequestFeedback(); }}
+      onKeyDown={event => event.stopPropagation()}>
+      {block.phase === 'feedback_pending' ? '填写反馈' : '结束'}
+    </button>
     <button type="button" className="control" disabled={disabled} aria-label={block.phase === 'paused' ? '继续计时' : '暂停计时'}
       onClick={event => { event.stopPropagation(); void togglePause(); }}
       onKeyDown={event => event.stopPropagation()}>
