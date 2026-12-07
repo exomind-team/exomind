@@ -56,3 +56,13 @@
 - `tsc --noEmit`：0
 - 新增 `tests/unit/beta/mobile-display-warning.test.tsx`（6 条）与 `native-source-store.test.ts` 追加 3 条（Ready 复用、Frozen 密封、取消短路）
 - Beta 全量：**125 文件 / 1030 测试通过**（β32 基线为 124 / 1021）
+
+## β33 出包（2026-12-07）
+
+- 版本 `0.6.0-beta33` / versionCode `6033`；应用源码 `dcc8d89d`，构建请求 `65cb54b2`
+- [Beta Build Validation #47764880893](https://github.com/exomind-team/exomind/actions/runs/47764880893) 成功（10m36s，四平台 + resolve-source 全绿）
+- [Beta Source Contracts #47764880975](https://github.com/exomind-team/exomind/actions/runs/47764880975) 成功
+- Windows x64 51,494,912B `c148ef0d…4871`；Android arm64 58,979,955B `de910544…f0d5`；Android x86_64 67,303,024B `09c7a49f…7c70`
+- 下载位置 `C:\Users\56506\Downloads\ExoMind-Beta33-65cb54b2\`
+
+**首次构建失败与修复**：β33 第一次构建（`47762614378`）在 `bun run build:web` 的 `tsc --noEmit` 阶段失败，七个文件报 TS18046，全部是本轮未触碰的旧文件。根因是根目录 `bun.lock` 被 gitignore、CI 只能从 `package.json` 重新解析：`@noble/hashes` 的 `^2.0.1` 解析到 2.5.0，其 `digest(): Uint8Array<ArrayBuffer>` 使用 TypeScript 5.7+ 的泛型 typed array，在项目锁定的 `~5.6.2` 下把元素类型折叠成 `unknown`。在干净目录复现：2.5.0 出现全部七个错误，2.0.1 一个都没有。修复为显式钉住 `@noble/hashes` 2.0.1 与 `@types/node` 25.3.3（`dcc8d89d`），随后构建通过。
