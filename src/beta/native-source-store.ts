@@ -136,6 +136,14 @@ export class NativeFileSourceStore implements NativeAttachmentSources {
   async verifySource(key:string,work:FileSourceWork):Promise<{size:number;sha256:string}>{
     this.active();if(work.cancelled())throw new BetaApiError('selection_removed','附件准备已取消');
     work.progress('verifying_source',null,0);
+    // Import already hashed these bytes and `seal` recorded that digest only
+    // after its own whole-file verification. Re-running `finish_local_source`
+    // on a Ready copy would read and hash the same file a second time with no
+    // new evidence. Copying/Frozen copies still need that sealing step, and
+    // the stage is independently re-hashed before commit, so end-to-end
+    // integrity does not depend on this local re-read.
+    const current=info(await this.rpc('beta_local_source_status',{key}),key);
+    if(current.state==='ready')return{size:current.byte_length,sha256:current.sha256};
     const result=info(await this.rpc('beta_finish_local_source',{key}),key);if(result.state!=='ready')throw invalid();
     return{size:result.byte_length,sha256:result.sha256};
   }

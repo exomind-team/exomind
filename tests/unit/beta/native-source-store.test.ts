@@ -163,3 +163,25 @@ describe('explicit source replacement',()=>{
     const bytes=new Uint8Array([1]),call=vi.fn(async(name:string)=>{if(name==='beta_begin_local_source'||name==='beta_local_source_status')return ready(bytes);if(name==='beta_finish_local_source'||name==='beta_read_local_source_range')throw{code:'local_source_corrupt',message:'damaged old chunk'};if(name==='beta_remove_local_source')throw{code:'local_source_corrupt',message:'remove requires recovery'};throw Error('unexpected destructive retry');}),store=new NativeFileSourceStore(call as ConstructorParameters<typeof NativeFileSourceStore>[0]);await expect(store.put(key,new Blob([bytes]))).rejects.toMatchObject({code:'local_source_corrupt',message:'remove requires recovery'});expect(call.mock.calls.filter(([name])=>name==='beta_begin_local_source')).toHaveLength(1);expect(call.mock.calls.filter(([name])=>name==='beta_remove_local_source')).toHaveLength(1);
   });
 });
+
+describe('verifySource reuses an already sealed copy',()=>{
+  const work=()=>({cancelled:()=>false,progress:vi.fn()});
+  it('returns the recorded digest of a Ready copy without re-hashing it',async()=>{
+    const bytes=new Uint8Array([9,8,7]),call=vi.fn(async(name:string)=>{if(name==='beta_local_source_status')return ready(bytes);throw Error(`unexpected ${name}`);});
+    const store=new NativeFileSourceStore(call as ConstructorParameters<typeof NativeFileSourceStore>[0]);
+    await expect(store.verifySource(key,work())).resolves.toEqual({size:3,sha256:digest(bytes)});
+    expect(call.mock.calls.map(([name])=>name)).toEqual(['beta_local_source_status']);
+  });
+  it('still seals a Frozen copy before reporting its digest',async()=>{
+    const bytes=new Uint8Array([1,2]);let state='frozen';const call=vi.fn(async(name:string)=>{if(name==='beta_local_source_status')return{...ready(bytes),state};if(name==='beta_finish_local_source'){state='ready';return ready(bytes);}throw Error(`unexpected ${name}`);});
+    const store=new NativeFileSourceStore(call as ConstructorParameters<typeof NativeFileSourceStore>[0]);
+    await expect(store.verifySource(key,work())).resolves.toEqual({size:2,sha256:digest(bytes)});
+    expect(call.mock.calls.map(([name])=>name)).toEqual(['beta_local_source_status','beta_finish_local_source']);
+  });
+  it('rejects an already cancelled verification before any native call',async()=>{
+    const call=vi.fn();
+    const store=new NativeFileSourceStore(call as ConstructorParameters<typeof NativeFileSourceStore>[0]);
+    await expect(store.verifySource(key,{cancelled:()=>true,progress:vi.fn()})).rejects.toMatchObject({code:'selection_removed'});
+    expect(call).not.toHaveBeenCalled();
+  });
+});

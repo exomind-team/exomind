@@ -1,7 +1,9 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BetaApp } from './beta/BetaApp';
-import { applyBetaMobileDisplayPreference, initializeBetaUuid } from './beta/initialization';
+import { BetaDisplayWarning } from './beta/BetaDisplayWarning';
+import { useMobileDisplayWarning } from './beta/use-mobile-display-warning';
+import { initializeBetaUuid } from './beta/initialization';
 import { errorMessage } from './beta/drafts';
 import { isBetaMockProfileRequested } from './beta/dev-mock-mode';
 import { BETA_VISUAL_NOW_MS, initBetaVisualMode } from './beta/visual-mode';
@@ -16,27 +18,27 @@ const visualMode = initBetaVisualMode(window.location.search, import.meta.env.DE
 const mockMode = isBetaMockProfileRequested(window.location.search, import.meta.env.DEV) || visualMode;
 
 function BetaEntry() {
-  const [displayError, setDisplayError] = React.useState('');
+  const [mockError, setMockError] = React.useState('');
   const [mockProfile, setMockProfile] = React.useState<BetaMockProfile | null>(null);
+  const display = useMobileDisplayWarning(!mockMode);
   React.useEffect(() => {
-    if (mockMode) {
-      let active = true;
-      void import('./beta/dev-mock-profile').then(({ createBetaMockProfile }) => {
-        if (active) setMockProfile(createBetaMockProfile(visualMode ? { visual: true, now: () => BETA_VISUAL_NOW_MS } : undefined));
-      }).catch(error => { if (active) setDisplayError(errorMessage(error)); });
-      return () => { active = false; };
-    }
-    void applyBetaMobileDisplayPreference().catch(error => setDisplayError(errorMessage(error)));
+    if (!mockMode) return;
+    let active = true;
+    void import('./beta/dev-mock-profile').then(({ createBetaMockProfile }) => {
+      if (active) setMockProfile(createBetaMockProfile(visualMode ? { visual: true, now: () => BETA_VISUAL_NOW_MS } : undefined));
+    }).catch(error => { if (active) setMockError(errorMessage(error)); });
+    return () => { active = false; };
   }, []);
 
   if (mockMode && !mockProfile) {
-    return <div className="flex h-full items-center justify-center p-5" role={displayError ? 'alert' : 'status'}>
-      {displayError || '正在准备内存测试档案…'}
+    return <div className="flex h-full items-center justify-center p-5" role={mockError ? 'alert' : 'status'}>
+      {mockError || '正在准备内存测试档案…'}
     </div>;
   }
 
   return <div className="flex h-full flex-col">
-    {displayError && <p role="alert" className="shrink-0 bg-page px-5 py-2 text-sm text-destructive dark:bg-page-dark">系统栏显示设置未能应用：{displayError}</p>}
+    {display.visible && <BetaDisplayWarning error={display.error} retrying={display.retrying}
+      onRetry={() => { void display.retry(); }} onDismiss={display.dismiss} />}
     {!visualMode && mockMode && mockProfile && <div className="flex shrink-0 items-center gap-3 border-b border-border-page bg-page px-4 py-2 text-xs text-secondary dark:bg-page-dark" data-testid="beta-mock-profile-banner">
       <p role="status" className="min-w-0 flex-1">内存测试档案：事件、附件和时间块只存在于本页面；刷新或重置后恢复为合成样本。</p>
       <button type="button" className="rounded-md border border-border-page px-2 py-1" data-testid="beta-mock-profile-reset"
