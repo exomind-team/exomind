@@ -66,3 +66,26 @@
 - 下载位置 `C:\Users\56506\Downloads\ExoMind-Beta33-65cb54b2\`
 
 **首次构建失败与修复**：β33 第一次构建（`47762614378`）在 `bun run build:web` 的 `tsc --noEmit` 阶段失败，七个文件报 TS18046，全部是本轮未触碰的旧文件。根因是根目录 `bun.lock` 被 gitignore、CI 只能从 `package.json` 重新解析：`@noble/hashes` 的 `^2.0.1` 解析到 2.5.0，其 `digest(): Uint8Array<ArrayBuffer>` 使用 TypeScript 5.7+ 的泛型 typed array，在项目锁定的 `~5.6.2` 下把元素类型折叠成 `unknown`。在干净目录复现：2.5.0 出现全部七个错误，2.0.1 一个都没有。修复为显式钉住 `@noble/hashes` 2.0.1 与 `@types/node` 25.3.3（`dcc8d89d`），随后构建通过。
+
+## β34 依赖可复现性（2026-12-07）
+
+用户裁定：依赖可复现性按业界惯例**纳入**，而非继续忽略。
+
+**做了什么**
+
+- 根 `bun.lock` 恢复跟踪（`.gitignore` 移除 `/bun.lock`）。锁文件用 CI 同版 bun 1.3.8、`--registry https://registry.npmjs.org` 生成；其中 `@noble/hashes@2.0.1`、`@types/node@25.3.3` 已固定，没有任何镜像 URL（resolved 为空＝默认 registry）。
+- CI 门禁 `scripts/dev/verify-lockfile.ts verify`：缺锁、非 Bun 格式、钉死项漂移都会非零退出。它单独存在的原因：`bun install --frozen-lockfile` 在**缺锁时不报错**（Bun 官方行为），实测 exit 0 且静默安装；锁与 `package.json` 不同步才由 `--frozen-lockfile` 自身失败（实测 exit 1）。
+- 安装后 `report-installed` 打印 `@noble/hashes` / `@types/node` / `typescript` 实际版本。
+- 其余 62 个范围为可变依赖**不钉死**：锁文件已固定整棵树，升级走可评审的锁文件 diff。
+
+**门禁自证**：临时分支 `tmp/gate-proof` 删除 `bun.lock` 后 workflow_dispatch 构建 `47772924707`——`android`、`linux-x64`、`macos-arm64`（及 windows）全部在 `Verify the dependency lockfile is committed and pinned` 一步失败，日志为 `bun.lock is missing. CI installs must be reproducible…`，后续步骤全部 skipped。证明门禁真实生效，随后分支已删除。
+
+**出包**：版本 `0.6.0-beta34` / versionCode `6034`；应用源码 `000fc49d`，构建请求 `3f562d53`
+
+- [Beta Build Validation #47776209221](https://github.com/exomind-team/exomind/actions/runs/47776209221) 成功（12m22s，四平台 + resolve-source 全绿）
+- [Beta Source Contracts #47776209133](https://github.com/exomind-team/exomind/actions/runs/47776209133) 成功
+- Windows x64 51,494,912B `e96f912b…f266e`；Android arm64 58,979,955B `487c2e3a…dbd33e`；Android x86_64 67,303,024B `05fa193c…cdb13a02`
+- `build-info` 的 `source_sha` 为 `000fc49d`，PE `ProductVersion/FileVersion` 与 APK `versionCode 6034` 均已核对；实测 SHA-256 与 `build-info` 一致
+- 下载位置 `C:\Users\56506\Downloads\ExoMind-Beta34-000fc49d\`
+
+**清理**：删除 `ExoMind-Beta31`、`ExoMind-Beta33`（各自之后被取代；β33 一度在运行，用户随后改用 β34 前保留即可），保留下载目录中的 β34。
