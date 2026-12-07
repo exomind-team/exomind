@@ -9,7 +9,7 @@ lerna-debug.log*
 
 # Dependencies
 node_modules
-/bun.lock
+# Root bun.lock is tracked: CI resolves the build from it (see docs/development/repo-agent-workflow.md).
 /package-lock.json
 
 # Build outputs

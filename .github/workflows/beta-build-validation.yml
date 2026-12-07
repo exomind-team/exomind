@@ -171,8 +171,14 @@ jobs:
           if (-not (Test-Path -LiteralPath $linker -PathType Leaf)) { throw 'Owned Rust toolchain lld-link is missing' }
           "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
           'RUSTFLAGS=-C linker-flavor=lld-link -C link-arg=/threads:1 -C link-arg=/DEBUG:NONE' >> $env:GITHUB_ENV
+      - name: Verify the dependency lockfile is committed and pinned
+        # `bun install --frozen-lockfile` succeeds when the lockfile is absent,
+        # so the missing-lock case needs its own gate. See verify-lockfile.ts.
+        run: bun scripts/dev/verify-lockfile.ts verify
       - name: Install frozen frontend dependencies (no lifecycle scripts)
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Report installed dependency versions
+        run: bun scripts/dev/verify-lockfile.ts report-installed
       - name: Verify checkout and Beta configuration before building
         shell: bash
         run: |
@@ -374,8 +380,12 @@ jobs:
           export ANDROID_NDK_HOME="$ndk_home"
           export BETA_ANDROID_NODE_EXECUTABLE="$node_binary"
           bun recipe/scripts/dev/beta-android-ci.ts verify-ndk
+      - name: Verify the dependency lockfile is committed and pinned
+        run: bun scripts/dev/verify-lockfile.ts verify
       - name: Install frozen frontend dependencies (no lifecycle scripts)
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Report installed dependency versions
+        run: bun scripts/dev/verify-lockfile.ts report-installed
       - name: Verify exact candidate before Android generation
         shell: bash
         run: |

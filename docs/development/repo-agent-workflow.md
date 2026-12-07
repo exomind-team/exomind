@@ -33,6 +33,18 @@ npx tsc --noEmit
 npx vitest run <相关测试>
 ```
 
+### 依赖锁文件（根 `bun.lock` 纳入版本控制）
+
+根 `bun.lock` **必须提交**。CI 只拿得到 `package.json`，没有锁文件时每次构建都可能解析到不同的传递依赖；β33 首次构建即因此失败：`@noble/hashes` 的 `^2.0.1` 漂到 2.5.0，其 `digest(): Uint8Array<ArrayBuffer>` 使用 TypeScript 5.7+ 的泛型 typed array，在项目锁定的 `~5.6.2` 下把元素类型折叠成 `unknown`，七个文件报 TS18046。
+
+**为什么纳入**：npm、pnpm、yarn、bun 四个生态的官方文档一致要求应用型仓库提交锁文件（`npm ci` 更以「缺锁即失败」为语义）；本仓库的 `packages/mcp/bun.lock` 与 `website/bun.lock` 一直是被跟踪的，根目录只是历史例外。Renovate/Dependabot 会在锁文件存在时自动开 PR 更新它，所以「提交锁文件 = 升级噪音」并不成立。
+
+**为什么不全钉死**：锁文件已经固定了整棵解析树；保留其余 `^`/`~` 范围，升级才会以可评审的锁文件 diff 出现，而不是变成一堆没有语义的版本常量。只有经过验证必须锁的两项显式钉死（`@noble/hashes@2.0.1`、`@types/node@25.3.3`）。
+
+**生成规则**：用 CI 的 `BUN_VERSION` 生成，且指定官方 registry（`bun install --registry https://registry.npmjs.org`）。本地 1.3.14 写出的锁可能被 1.3.8 判为需更新；用国内镜像会让锁里写进镜像 URL，把镜像依赖带进 CI。
+
+**门禁**：`bun install --frozen-lockfile` 在**锁文件缺失时不报错**（Bun 官方行为），所以 Beta 构建在安装前先跑 `bun scripts/dev/verify-lockfile.ts verify`——缺锁、非 Bun 格式、或钉死项漂移都会非零退出；锁与 `package.json` 不同步则由 `--frozen-lockfile` 自身失败。安装后 `report-installed` 打印实际版本，便于下次漂移一行定位。
+
 ### Windows 有限命令的执行监督
 
 构建、测试等可能长时间运行的有限命令，使用 [supervised-command 合同](../../scripts/dev/supervised-command-contract.md) 的后台启动/短查询模式，明确总时限与无进展时限。任务输出直写自有日志，不能让子孙进程继承工具输出管道并靠 EOF 判定结束。
