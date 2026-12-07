@@ -1,0 +1,58 @@
+# β32 后续反馈归档：电量、同步速率、附件管道与重试
+
+2026-12-07。来源：β 日用巡检 2026-12-06 夜至 2026-12-07 凌晨（seq 1208–1232）。用户裁定：**除已交付的两处修复外，其余全部归档**；不派工、不出包，等后续排期。
+
+两处已修复的内容见下节；四个议题（电池、附件管道、同步速率、日界）保留为此后设计输入。
+
+## 已交付：两处零风险修复
+
+| 反馈 | 事件 | 修复 |
+|---|---|---|
+| 系统栏横幅常驻、无恢复入口 | 1214、1215 | 横幅新增「重试」「忽略」；重试重新调用 `mobile_fullscreen_set`，成功后横幅自行消失；忽略只影响本视图，不宣称设置已应用。见 `src/beta/BetaDisplayWarning.tsx`、`src/beta/use-mobile-display-warning.ts`。 |
+| 附件校验链路重复整文件重算 | 1230 的前半 | `NativeFileSourceStore.verifySource` 在源已 `Ready` 时直接复用 `seal` 记录的摘要，不再调 `beta_finish_local_source` 重算；`Copying`/`Frozen` 仍照旧密封。见 `src/beta/native-source-store.ts`。 |
+
+**横幅判读修正**：此前巡检推测「Activity onResume 已把系统栏设对」，源码不成立——`exomindFullscreen` 默认 `false`，Activity 只重放当前字段（`scripts/dev/android-manifest-permission-lib.ts:443-466`）。横幅反映的是启动那次 JNI 调用失败，不一定代表当前全屏状态错误。设置页本来就有全屏开关（`settings-registry.tsx:237`），缺的是横幅层面的恢复入口，现已补上。
+
+## 归档议题（不派工）
+
+### 1. 后台耗电（1225，P1，用户首次明确归因）
+
+用户原话：「电量占用，外心是元凶。这比微信还狠，后续需要性能优化、遥测/日志（类似 OpenSwipe 那种）等等，重点分析后台时的性能占用在哪里」。
+
+按可省电量排序的候选（源码核对，均未设备实测）：
+
+| # | 机制 | 频率 | 位置 |
+|---|---|---|---|
+| 1 | 时间块控制器 1 Hz 轮询，每次 5 个 native 命令（`status` → `snapshot` 内含两次 `status` → 结尾 `status`） | 1 次/秒，后台不停 | `src/beta/timeblocks-controller.ts:103-107`；`src/beta/timeblocks-client.ts:18-23` |
+| 2 | Android 到点提醒循环 | 1 次/**500 ms** | `src-tauri/src/beta_native_deadlines.rs:311` |
+| 3 | 该循环每 tick 同步写 SharedPreferences（`commit()`），零截止时也照写 | 500 ms/次 ≈ 每天 17 万次 | `crates/exomind-android-timeblock-end-alert/android/src/main/java/BetaDeadlineAlerts.kt:156-158,214` |
+| 4 | 前台保活服务在 runtime 启动时无条件开启，之后无人关闭 | 常驻 | `src-tauri/src/lib.rs:483-491`；`beta_native_deadlines.rs:196-213` 只管理自己那一路，初值 `false` |
+| 5 | mDNS `MulticastLock` 从 `onCreate` 持到 `onDestroy` | 常驻 | `scripts/dev/android-manifest-permission-lib.ts:191-206` |
+
+现有 `BetaDiagnosticsPanel` 只有 cpu / memory / storage（`src/beta/diagnostics-client.ts:43-52`），没有电量与后台唤醒维度。**先补遥测，再谈优化**；优化项需逐条设备实测，不接受源码推断作为结论。
+
+### 2. 附件管道（1228、1230、1231 合并）
+
+三条大概率同源：附件从选中到对端可见，中间串了串行队列、多阶段校验与同步阻塞。
+
+- **1230 校验链路**：`attachment-progress.ts` 定义 7 个阶段；一张 2 MiB 图在 native 路径上实际经历 4 遍完整字节遍历（导入 hash+copy → `verifySource` 整文件重算 → 写入 stage → `verify_stage` 整文件重算）。其中「导入 hash」与「verifySource 重算」的重复已在本轮消除；`verify_stage` 的独立重算保留（暂存副本可能被篡改，这是完整性设计，不是冗余）。后续可讨论的仍是：按大小分级、后台并行、可见进度与取消语义。
+- **1231 重试占地方**：`BetaAttachmentProgress.tsx:14-19` 的「等待自动重试（N/3）」与 `BetaAttachmentCard.tsx:88` 的「分享未完成，请重试或关闭面板」都会占用卡片空间；具体是哪一处需要用户截图才能定责（截图未读）。
+- **1228 同步 30 秒未到**：未定位驱动节奏，需要设备、档案、版本三上下文；与 1230 同属一条主线。
+
+建议作为一个「附件管道」议题整体设计，不分别打补丁。
+
+### 3. 日界「一天从几点开始」（1232）
+
+用户裁定：**这是《生活记录》插件的事**，已转交该线程思考（2026-12-07）。外心侧的同构点记录在此备查：`period-window.ts:141-169` 按本地零点切日，无「一天从几点开始」的概念；`reminder-rules.ts` 的 `idle_day` 是「几点检查空闲」，与日界是不同概念。若外心将来跟进，它属于 D19 的档案级分层，而非设备级偏好。
+
+## 明确不做
+
+- 本轮不出包、不改版本号、不触发构建。
+- 不实现跨设备自动 modal（沿用 β32 结论）。
+- 不基于源码推断写性能结论；所有优化项需设备数据支撑。
+
+## 验证记录
+
+- `tsc --noEmit`：0
+- 新增 `tests/unit/beta/mobile-display-warning.test.tsx`（6 条）与 `native-source-store.test.ts` 追加 3 条（Ready 复用、Frozen 密封、取消短路）
+- Beta 全量：**125 文件 / 1030 测试通过**（β32 基线为 124 / 1021）
