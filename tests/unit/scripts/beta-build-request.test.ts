@@ -70,6 +70,9 @@ function beta16Config() {
 }
 
 describe('Beta build request validation', () => {
+  // Drives real git and a real bun subprocess in a temp repo; that is several
+  // seconds of unavoidable process spawns, well over the default 5s budget on
+  // a loaded machine. The assertion is about the resolved SHAs, not latency.
   it('resolves a real multi-commit push when Actions omits commit file arrays',()=>{
     const root=mkdtempSync(join(tmpdir(),'exomind-build-request-'));
     const git=(args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
@@ -86,7 +89,7 @@ describe('Beta build request validation', () => {
       expect(readFileSync(output,'utf8')).toContain(`recipe_sha=${after}`);
       expect(readFileSync(output,'utf8')).toContain(`sha=${CANDIDATE_SHA}`);
     } finally { rmSync(root,{recursive:true,force:true}); }
-  });
+  }, 30_000);
   it('accepts only an explicit request-file push on dev-0.6 and preserves both SHAs', () => {
     expect(resolveBetaBuildRequest(pushInput())).toEqual({
       sourceRef: CANDIDATE_SHA,
@@ -239,7 +242,7 @@ describe('Beta build request validation', () => {
 
   it('validates the exact current Beta config file through the immutable request identity', () => {
     const request = resolveBetaBuildRequest(dispatchInput({
-      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta33' },
+      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta34' },
     }));
     const config = JSON.parse(readFileSync(resolve('src-tauri/tauri.beta.conf.json'), 'utf8')) as unknown;
     expect(validateBetaCandidateIdentity(request, CANDIDATE_SHA, config)).toBeUndefined();
@@ -364,13 +367,13 @@ describe('Beta build request validation', () => {
       }), 'version_code_mismatch');
     }
   });
-  it('accepts Beta33 only with Android versionCode 6033 and rejects adjacent codes', () => {
+  it('accepts Beta34 only with Android versionCode 6034 and rejects adjacent codes', () => {
     const request = resolveBetaBuildRequest(dispatchInput({
-      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta33' },
+      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta34' },
     }));
-    const config = { ...beta16Config(), version: '0.6.0-beta33', bundle: { android: { versionCode: 6033 } } };
+    const config = { ...beta16Config(), version: '0.6.0-beta34', bundle: { android: { versionCode: 6034 } } };
     expect(validateBetaCandidateIdentity(request, CANDIDATE_SHA, config)).toBeUndefined();
-    for (const versionCode of [6031, 6032, 6034]) {
+    for (const versionCode of [6032, 6033, 6035]) {
       expectCode(() => validateBetaCandidateIdentity(request, CANDIDATE_SHA, {
         ...config, bundle: { android: { versionCode } },
       }), 'version_code_mismatch');
