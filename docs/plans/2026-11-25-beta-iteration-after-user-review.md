@@ -81,6 +81,27 @@ RT 对界面出具业务状态与回执。每种档案模式指定一处正式�
 - **β28 内容兼容。** 使用“生活记录”的“样式测试”，把该仓所装公众号发布插件实际生成的 HTML/预览作为显示基准。生活记录中已定位安装版 `1.4.0` 的公众号发布插件及[实际样式测试](<H:/A137442/Document/life-series/publish/test/样式测试 - 全元素覆盖.md>)（SHA-256 `69f8700dcd138e50d029fbea8204018fa7799212a26f16ba4be350a950077b88`）。插件源码检视点为 `249bcb9`，其夹具与仓内生活记录样本的字节存在差异。β28 实测从实际样本重新生成基准，并与[现存 E2E HTML](<H:/A137442/Document/life-series/publish/test/样式测试 - 全元素覆盖 E2E.html>) 核对来源。正文与引用的常用表达、单/双波浪线、高亮、纯数字与多行公式、代码围栏、窄屏溢出分别比较，预期呈现至少等价；外心可增加可靠内链。保留安全 HTML 边界。T3 主动拖入 `file://` 走正常附件流程，语音录制／停止／放弃／试听／时长也在此阶段按各宿主取证。**A25**。[预览维护入口](H:/A137442/Develop/Obsidian/obsidian-wechat-publish/src/main.ts) · [参考夹具](<H:/A137442/Develop/Obsidian/obsidian-wechat-publish/tests/样式测试 - 全元素覆盖.md>)
 - **原有低频问题的归宿。** 消息操作遮挡、更正失败接管、标签、复制确认、默认元素及无障碍入口归日志／命令面。引用应通过完整 `(profile,event)` 回原行，成功打开过一篇公众号文章只覆盖该场景。时间块预计结束、名称备注与追加反馈目标归专注页；离线后补提醒与锁屏披露归提醒策略。发现范围、设备别名、原件进度、接收后打开与档案退出归对应 Link／文件／档案流程。GKD 采用既有用户侧缓解。明细与历史正反例按既有检索索引回查。
 
+## 提醒：手机后台按配置发声
+
+**目标**（用户 2026-12-09 明确）：手机在后台也能按用户配置的提示音行事，而不是只响一个写死的系统默认声。
+
+β35 已让 Android 前台用 `MediaPlayer` 播应用内素材，并在应用音启动成功时把系统通知设为静音（`crates/exomind-android-timeblock-end-alert/android/src/main/java/BetaDeadlineAlerts.kt`）。但这条路径目前有三处与配置脱节：
+
+| 缺口 | 现状 | 影响 |
+|---|---|---|
+| 开关不生效 | 前台固定播 `timer-end-dang.ogg`，不读 `countdownEndSoundEnabled` | 用户关掉提示音，到点照样响 |
+| 预设不生效 | 不读 `countdownEndSoundPresetId` | 选「space-center-alert」等仍是 dang |
+| 后台不跟配置 | 后台只能走系统通知渠道，渠道音由系统设置决定 | 前后台听到的可能是两种声音，且后台完全不看应用内配置 |
+
+**实施边界**
+
+- 把 `countdownEndSoundEnabled` 与 `countdownEndSoundPresetId` 一并送到原生侧（`syncBetaDeadlines` 的参数或独立命令），由 `deliverDeadlineAlert` 统一决策，不在两处各判一次。
+- 预设素材随 ABI 打进 assets，命名与 `src/lib/media/timer-end-sounds.ts` 保持一一对应；缺素材时降级到 dang 并明确记录，不静默换声。
+- 后台路径关键在于通知渠道：Android O+ 的渠道音在建渠道后不可改，需要「按预设分渠道」或「自定义通知音 + 渠道静音」两种方案之一。先做原型确认哪条在 MIUI/HyperOS 上实际可行，再定方案。
+- 关闭提示音时必须**前后台一致地**安静，不能前台静、后台响。
+
+**验收**：同一份配置，分别在应用前台、切后台但进程存活、进程被系统回收后由闹钟唤醒三种状态下触发，听到的声音与配置一致；关掉开关时三种状态都不响。真机（MIUI/HyperOS）必须实测，模拟器不算。**不与 1276 同步延迟、1295 soft 语义混做。**
+
 ## Agent 值守和授权基础设施
 
 值守 Skill 负责冷启动自动取得授权引用、发现受信任 RT、有限重试、续页和去重提醒。外心 Host 负责当前 P/角色/能力及撤销执法，Core 负责本机提交结果。许可绑定稳定 RT 身份，endpoint/PID/runtime 代次只参与本次路由。普通 Agent 会话与定时运行共用状态语义；多台设备接入多个 Agent 时，按受信任 OS 主体、签发 RT、P、角色、用途及能力上限隔离。未来默认 pin 的授权可显式流转／委托，单独检验安全交接与撤销，受控的 Agent grant 和 peer membership 各自验权。**A15、A19**。[既有协议及存储研究](2026-11-25-beta28-architecture-decisions.md#9-agent-授权与外心访问的连续性)

@@ -116,8 +116,21 @@
 - 实测 SHA-256 与 `build-info` 一致；PE `ProductVersion` 与 APK `versionCode` 已核对
 - 下载位置 `C:\Users\56506\Downloads\ExoMind-Beta35-4a4b0a1c\`
 
-**安装**：桌面版装到 `C:\Users\56506\AppData\Local\ExoMind\beta35\`，并修复了指向 `F:\` 已不存在路径的桌面快捷方式。手机端 APK 已推送至 `/data/local/tmp/beta35.apk`，但小米 `INSTALL_FAILED_USER_RESTRICTED` 拦截了 ADB 静默安装，待用户手动确认。
+**安装**：桌面版装到 `C:\Users\56506\AppData\Local\ExoMind\beta35\`，并修复了指向 `F:\` 已不存在路径的桌面快捷方式。手机端 ADB 静默安装被小米 `INSTALL_FAILED_USER_RESTRICTED` 拒绝，改用 `pm install -r -d -g --user 0` 完成覆盖安装（不改系统「USB 安装」开关）；方法已记入 [Android playbook](../development/tauri-android-windows-playbook.md#5-覆盖安装-apk)。装后回读 `0.6.0-beta35` / `6035` 并对设备端实际渲染截图核对。
 
 **未验**：Android 实际发声、前后台切换去重、静音与勿扰行为仍需真机验收；`macos-arm64` 未出制品。
 
-**已知遗留（未改）**：Android 到点音固定播放 `dang` 素材，不读应用内的提示音预设与音量关闭开关；即使 `countdownEndSoundEnabled` 关闭，前台仍会响。声音开关对 Android 到点路径尚未生效。
+**已知遗留（未改）**：Android 到点音固定播放 `dang` 素材，不读应用内的提示音预设与音量关闭开关；即使 `countdownEndSoundEnabled` 关闭，前台仍会响。用户 2026-12-09 裁定：目标改为「手机后台也按配置发声」，实施方案见[提醒：手机后台按配置发声](2026-11-25-beta-iteration-after-user-review.md#提醒手机后台按配置发声)，本项不在 β35 内补。
+
+## 用户实测确认（2026-12-09）
+
+- **时间块反馈侧边栏问题已解决**：用户实测确认，点击计时卡「结束」不再打开记录抽屉，就地表单正常工作。对应 `488a3ab3` 的 `BetaNowTimerFeedback` 与 β35 的 `beta-now-status` 计时条路径。
+- **桌面与手机均已升级 β35**：用户确认两台设备都已更新。
+
+## 巡检记录（2026-12-09）
+
+范围 2026-12-08 15:41 → 12-09，新增 97 条记录，仅 1 条产品反馈。
+
+- **seq 1335**（手机版时间块浮层不按秒更新）：**源码层面已闭合**。β27 无计时条组件（`BetaNowStatusBar.tsx` 在 `452bed08` 之后引入）；β35 计时条有 1 秒 tick，浏览器实测在会推进 `work_ms` 的夹具下采样 `00:09→00:08→00:07→00:06→00:05`（5 采样 5 值）。测试夹具另有两处行为，**不是产品缺陷**：mock 的 `start` 动作后 `work_ms` 恒为 0、`visual=1` 模式故意跳过 tick（视觉基线需要静态画面）。
+- 其余 96 条为个人记录（服务器 CVE、学工系统、Acrobat 分发、AirHand 远程等），按来源边界不转发为产品问题。
+- seq 1422（「后续性能跟功耗再优化，至少达到微信水平」）与已归档的电池议题同源，无新信息。

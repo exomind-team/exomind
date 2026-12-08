@@ -178,6 +178,28 @@ $adb = Join-Path $androidSdkRoot 'platform-tools\adb.exe'
   (Join-Path $repoRoot "src-tauri\\gen\\android\\app\\build\\outputs\\apk\\$abi\\debug\\app-$abi-debug.apk")
 ```
 
+#### MIUI / HyperOS：`INSTALL_FAILED_USER_RESTRICTED`
+
+小米系设备默认拒绝经 ADB 的静默安装，`install -r` 返回
+`Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]`。
+这不是包坏了、也不是签名不符——同一 APK 走系统安装器点确认即可装。
+
+`pm install` 带 `--user 0` 可在不改变「USB 安装」系统开关的前提下完成覆盖安装：
+
+```powershell
+& $adb -s $deviceSerial push <apk-path> /data/local/tmp/beta-upgrade.apk
+& $adb -s $deviceSerial shell pm install -r -d -g --user 0 /data/local/tmp/beta-upgrade.apk
+& $adb -s $deviceSerial shell rm -f /data/local/tmp/beta-upgrade.apk
+```
+
+`-d` 允许版本降级（回滚旧候选时需要），`-g` 一并授予清单内运行时权限。
+安装后用 `dumpsys package <pkg> | Select-String 'versionName|versionCode|lastUpdateTime'`
+回读实际版本，不要凭 `Success` 就宣称升级完成。
+
+若 `--user 0` 仍被拒，退回到「推送后由设备端系统安装器点确认」的路径：把 APK
+拷到 `/sdcard/Download/`，在文件管理器里点开安装，同样要回读版本号核对。
+两条路径都不修改设备安全设置。
+
 ### 6. 启动 APK 并接入调试桥
 
 ```powershell
