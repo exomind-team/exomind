@@ -89,3 +89,35 @@
 - 下载位置 `C:\Users\56506\Downloads\ExoMind-Beta34-000fc49d\`
 
 **清理**：删除 `ExoMind-Beta31`、`ExoMind-Beta33`（各自之后被取代；β33 一度在运行，用户随后改用 β34 前保留即可），保留下载目录中的 β34。
+
+## β35 到点机制（2026-12-08）
+
+用户裁定：1295 保留默认 `soft`（到点不收）但要可感知 + 明确结束入口；1308 让手机也有应用内到点音、不能双响；1276 同步延迟先不改逻辑、待补现场信息。
+
+**修了什么**
+
+| 反馈 | 修复 |
+|---|---|
+| 1295 到点不收却没有提示 | 计时条与计时卡改为依据 Host 确认的 `deadline_reached` 显示「到点继续」。此前只按本地 `work_ms` 与 `duration_ms` 相减判断超时，服务端确认到点后界面仍显示「专注中」。见 `src/beta/timeblocks-controller.ts` 的 `isSoftCountdownOvertime`、`BetaNowStatusBar.tsx`、`BetaNowTimerDock.tsx`。 |
+| 1295 结束入口深藏 | 计时卡的「结束」直接就地打开反馈表单，不再经由记录抽屉；抽屉自己的反馈入口保持不变，修掉了同一请求让两处各开一个反馈框的重复。 |
+| 1308 手机按了没声 | Android 由同一个原生投递入口 `deliverDeadlineAlert` 选择声音来源：前台用 `MediaPlayer` 播放与 WebView 相同的内置素材（不走 WebView 自动播放限制，也不依赖通知权限），应用音启动成功时系统通知静音；后台或启动失败仍交给系统通知渠道。桌面路径未改。 |
+| 空闲计时条点击无反应 | 点击展开就地「快速启动」，填名称与时长即可开始，不打开记录抽屉。 |
+| 同步页阶段不清 | 区分「同步请求处理中」「正在同步记录」「上次数据同步确认」，并给单台设备可复制的脱敏诊断（只含状态、时间、计数，不含设备身份、地址或档案内容）。 |
+| 提醒偏移显示 | 不足一分钟的偏移按秒显示，`-10` 不再是「提前 0.16666666666666666 分钟」。 |
+
+**复审发现并修掉的构建阻断**：抽取 `deliverDeadlineAlert` 时 `postNotification` 丢失了 `NotificationManagerCompat` 局部变量，Kotlin 编译会直接失败。本地无法验证 Gradle（`src-tauri/gen/android` 未生成），由 β35 的 CI android 任务实际编过证明修复有效。
+
+**验证**：`tsc --noEmit` 0；Beta 单测 1030 通过、7 条既有失败与 β34 基线一致；Playwright 13/13（含新增 `timer-deadline.spec.ts`、`timer-quick-start.spec.ts`）；`beta-build-request` 29/29。
+
+**出包**：版本 `0.6.0-beta35` / versionCode `6035`；应用源码 `c74ad66f`，构建请求 `4a4b0a1c`
+
+- [Beta Build Validation #48038495536](https://github.com/exomind-team/exomind/actions/runs/48038495536)：`resolve-source`、`android`、`windows-x64`、`linux-x64` 成功；`macos-arm64` 在队列中被取消，故整 run 结论为 failure。本机只取 Windows 与 Android。
+- Windows x64 51,515,392B `aedcedd0…0a6a1c`；Android arm64 61,388,862B `18117fb2…c607bf79`；签名者 `c5bcdb84…9b2f10`（仓库密钥，与 β34 一致）
+- 实测 SHA-256 与 `build-info` 一致；PE `ProductVersion` 与 APK `versionCode` 已核对
+- 下载位置 `C:\Users\56506\Downloads\ExoMind-Beta35-4a4b0a1c\`
+
+**安装**：桌面版装到 `C:\Users\56506\AppData\Local\ExoMind\beta35\`，并修复了指向 `F:\` 已不存在路径的桌面快捷方式。手机端 APK 已推送至 `/data/local/tmp/beta35.apk`，但小米 `INSTALL_FAILED_USER_RESTRICTED` 拦截了 ADB 静默安装，待用户手动确认。
+
+**未验**：Android 实际发声、前后台切换去重、静音与勿扰行为仍需真机验收；`macos-arm64` 未出制品。
+
+**已知遗留（未改）**：Android 到点音固定播放 `dang` 素材，不读应用内的提示音预设与音量关闭开关；即使 `countdownEndSoundEnabled` 关闭，前台仍会响。声音开关对 Android 到点路径尚未生效。
