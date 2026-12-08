@@ -44,6 +44,7 @@
     "playwright:install": "bun x playwright install",
     "playwright:list": "bun x playwright test --list",
     "test:visual:beta-now": "node node_modules/@playwright/test/cli.js test --config tests/visual/playwright.config.ts",
+    "test:visual:sync-demo": "node node_modules/@playwright/test/cli.js test --config tests/visual/playwright.sync-demo.config.ts",
     "test:e2e": "bun scripts/test/playwright-runner.cjs test",
     "test:e2e:termux": "bun scripts/test/playwright-runner.cjs PLAYWRIGHT_TERMUX=1 -- test",
     "test:e2e:issue77": "bun scripts/test/playwright-runner.cjs test tests/e2e/settings-import-export.test.ts --config tests/e2e/playwright.issue77.config.ts",
