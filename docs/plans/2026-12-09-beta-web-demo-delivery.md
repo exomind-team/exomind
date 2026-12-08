@@ -96,3 +96,48 @@
 - 这是**交互与契约 demo**，不证明真实网络
 - 丢包、RTT、打洞、休眠唤醒仍需真机
 - mock 传输不得进入生产路径
+
+## 交付结果（2026-12-09 凌晨）
+
+**已完成并推送**，commit `5038442b` + `e4667b46`。
+
+| 项 | 结果 |
+|---|---|
+| 入口 | `/sync-demo.html`，Vite 多入口注册于 `vite.config.ts:149` |
+| 联邦模型 | `src/beta/sync-demo/federation.ts`（520 行），忠实复刻 Host 语义 |
+| 页面 | `src/beta/sync-demo/SyncDemo.tsx`（385 行） |
+| 单测 | `tests/unit/beta/sync-demo-federation.test.ts` **15/15** |
+| 浏览器测 | `tests/visual/sync-demo.spec.ts` **10/10**（D1–D7 + 失败注入 + 重置 + 窄屏） |
+| 类型检查 | `tsc --noEmit` 干净 |
+| 生产隔离 | `sync-demo` 不被任何生产文件引用；生产构建通过 |
+
+**复核中找到并修正的问题**：交付时 `mock-peers-client.ts` 有一处未使用参数，`tsc` 仍报警，已由 `e4667b46` 修掉。这提醒：开发线程自报「tsc 干净」不足为凭，要独立跑一次。
+
+### 访问地址（dev server 在 1420/1421，`0.0.0.0` 监听）
+
+| 来源 | 地址 |
+|---|---|
+| 本机 | `http://127.0.0.1:1420/sync-demo.html` |
+| 局域网 | `http://10.13.4.241:1420/sync-demo.html` |
+| EasyTier | `http://10.137.0.2:1420/sync-demo.html` |
+
+三者实测均返回 200。
+
+### 未完成（已存档）
+
+开发线程在 demo 完成后继续实现了**真实的删除链路**（`remove_peer_member` + `delete_member` + Tauri 命令 + 前端 `removeMember`/`cancelJoin`），但**在没有测试的情况下被中断**。
+
+- 代码能编译（`cargo check -p exomind-beta-host` exit 0，`tsc` 干净）
+- **零测试覆盖**
+- 已存入 `git stash@{0}`，消息：`WIP: real peer removal (remove_peer_member) - compiles but untested`
+- 恢复：`git stash pop stash@{0}`
+
+**建议**：恢复后先补 Rust 侧测试（删除后能重新配对、半途记录可清），再进主线。`cancelJoin` 用 `this.status()` 取 generation，需确认对象方法调用上下文是否安全。
+
+### 资源
+
+| 项 | 状态 |
+|---|---|
+| dev server（1420/1421，PID 27488） | 保留，供明早实测 |
+| 另一 1421 服务（PID 33108） | 开发线程起，可回收 |
+| 截图 `sync-demo-1-initial.png` / `-2-ready.png` | 在 `C:\Users\56506\temp\` |
