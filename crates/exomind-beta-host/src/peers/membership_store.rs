@@ -564,6 +564,21 @@ pub(super) fn save_invitation(
     connection.execute("INSERT INTO peer_invitations VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![row.signed.offer.invitation_id.to_string(),encode(row)?]).map_err(unavailable)?;
     Ok(())
 }
+/// Removes the current member row so the device may pair again. Immutable join
+/// history is left intact on purpose; see `remove_peer_member`.
+pub(super) fn delete_member(
+    connection: &Connection,
+    profile: exomind_core::ProfileId,
+    device: exomind_core::DeviceId,
+) -> Result<(), HostError> {
+    connection
+        .execute(
+            "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
+            params![profile.to_string(), device.to_string()],
+        )
+        .map_err(unavailable)?;
+    Ok(())
+}
 pub(super) fn save_claim(connection: &Connection, row: &StoredClaim) -> Result<(), HostError> {
     connection.execute("INSERT INTO peer_claims VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![row.binding.claim_id.to_string(),row.binding.invitation_id.to_string(),encode(row)?]).map_err(unavailable)?;
     Ok(())

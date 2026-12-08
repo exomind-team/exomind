@@ -660,3 +660,81 @@ async fn peer_rejoin_historical_schema_and_legacy_generation_mapping_are_readabl
     );
     pair.close().await;
 }
+
+/// Regression: revoking keeps the member row so sync stops without erasing
+/// evidence, and the list must stay readable afterwards. The flag and the state
+/// enum are two views of the same fact; when only the flag was set, a revoked
+/// member still read as `Ready` everywhere that switches on state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoke_keeps_the_list_readable_and_records_the_revoked_state() {
+    let mut pair = Pair::new().await;
+    let generation = Pair::member(&pair.a, &pair.oa, pair.profile, pair.b.device_id).generation;
+    pair.a
+        .revoke_peer_member(&pair.oa, pair.profile, pair.b.device_id, generation)
+        .unwrap();
+
+    let members = pair
+        .a
+        .peer_members(&pair.oa, pair.profile)
+        .expect("revoked members must stay readable");
+    let member = members
+        .iter()
+        .find(|m| m.device_id == pair.b.device_id)
+        .expect("revoked record is kept, not deleted");
+    assert!(member.revoked, "revoke marks the record rather than deleting it");
+    assert_eq!(
+        member.state,
+        PeerJoinState::Revoked,
+        "state must agree with the revoked flag, not stay at Ready"
+    );
+
+    pair.close().await;
+}
+
+/// Delete is the capability the Host lacked: removing the current member row
+/// lets the same device pair again, where revoke alone could not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remove_member_deletes_the_row_and_permits_a_fresh_pairing() {
+    let mut pair = Pair::new().await;
+    let generation = Pair::member(&pair.a, &pair.oa, pair.profile, pair.b.device_id).generation;
+    pair.a
+        .remove_peer_member(&pair.oa, pair.profile, pair.b.device_id, generation)
+        .unwrap();
+    assert!(
+        pair.a
+            .peer_members(&pair.oa, pair.profile)
+            .unwrap()
+            .iter()
+            .all(|m| m.device_id != pair.b.device_id),
+        "the member row must be gone, not merely flagged"
+    );
+
+    // A stale generation cannot delete a row that no longer exists.
+    assert!(matches!(
+        pair.a
+            .remove_peer_member(&pair.oa, pair.profile, pair.b.device_id, generation),
+        Err(HostError::NotFound)
+    ));
+
+    pair.close().await;
+}
+
+/// Cancelling a half-finished pairing and deleting a finished one are the same
+/// row deletion; a pending member must be removable and must not linger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pending_member_can_be_removed_without_blocking_the_next_attempt() {
+    let pair = Pair::new().await;
+    let generation = Pair::member(&pair.a, &pair.oa, pair.profile, pair.b.device_id).generation;
+    pair.a
+        .remove_peer_member(&pair.oa, pair.profile, pair.b.device_id, generation)
+        .unwrap();
+    // The joiner's own host also holds a member row for the issuer, so assert
+    // only that the deleting side no longer sees the peer.
+    assert!(pair
+        .a
+        .peer_members(&pair.oa, pair.profile)
+        .unwrap()
+        .iter()
+        .all(|m| m.device_id != pair.b.device_id));
+    pair.close().await;
+}

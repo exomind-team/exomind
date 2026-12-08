@@ -1078,6 +1078,11 @@ impl BetaHost {
         }
         if !member.record.revoked {
             member.record.revoked = true;
+            // `revoked` and `state` are two views of the same fact and must not
+            // disagree. Leaving state at `Ready` made a revoked member read as
+            // still-joined everywhere that switches on state instead of the
+            // flag, which is how a revoked record looked healthy in the list.
+            member.record.state = PeerJoinState::Revoked;
             member.record.generation = member
                 .record
                 .generation
@@ -1088,6 +1093,37 @@ impl BetaHost {
         }
         tx.commit().map_err(store::unavailable)?;
         Ok(member.record)
+    }
+    /// Remove a member record outright so the device can pair again.
+    ///
+    /// This is deliberately different from `revoke_peer_member`: revoke keeps
+    /// the row (and its history) so sync stops without erasing evidence, while
+    /// delete drops the current record so the Host's `local_member` guard no
+    /// longer sees a revoked row and refuses the next join. Immutable join
+    /// history (`peer_claims` / `peer_pending`) is untouched, which is why the
+    /// guard still maps a leftover-history case to recovery rather than a
+    /// silent fresh join.
+    pub fn remove_peer_member(
+        &self,
+        owner: &Session,
+        profile: ProfileId,
+        device: DeviceId,
+        expected_generation: u64,
+    ) -> Result<(), HostError> {
+        let mut state = self.active_state()?;
+        self.owner(owner)?;
+        if device == self.device_id {
+            return Err(HostError::InvalidRequest);
+        }
+        let r = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        let tx = store::transaction(&mut r.persistence.auth)?;
+        let member = store::member(&tx, profile, device)?.ok_or(HostError::NotFound)?;
+        if member.record.generation != expected_generation {
+            return Err(HostError::PeerMembershipConflict);
+        }
+        store::delete_member(&tx, profile, device)?;
+        tx.commit().map_err(store::unavailable)?;
+        Ok(())
     }
     pub fn revoke_peer_invitation(&self, owner: &Session, id: Uuid) -> Result<(), HostError> {
         let mut state = self.active_state()?;

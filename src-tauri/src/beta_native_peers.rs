@@ -492,6 +492,27 @@ pub(super) async fn beta_peer_revoke(
 }
 
 #[tauri::command]
+pub(super) async fn beta_peer_remove_member(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    peer_device_id: DeviceId,
+    expected_generation: u64,
+) -> Result<(), Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state.host.remove_peer_member(
+            &state.owner,
+            profile_id,
+            peer_device_id,
+            expected_generation,
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn beta_peer_original_status(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,

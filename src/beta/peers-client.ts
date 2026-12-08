@@ -408,6 +408,13 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     async sync(profileId, peerDeviceId) { await call('beta_peer_sync', { profileId, peerDeviceId }); },
     async revoke(profileId, peerDeviceId, expectedGeneration) { await call('beta_peer_revoke', { profileId, peerDeviceId, expectedGeneration }); },
     async removeMember(profileId, peerDeviceId, expectedGeneration) { await call('beta_peer_remove_member', { profileId, peerDeviceId, expectedGeneration }); },
-    async cancelJoin(profileId, peerDeviceId) { await call('beta_peer_cancel_join', { profileId, peerDeviceId }); },
+    // Cancelling a half-finished join is the same row deletion: the pending
+    // member record is what the local_member guard rejects on the next attempt.
+    async cancelJoin(profileId, peerDeviceId) {
+      const view = await this.status(profileId);
+      const peer = view.peers.find(item => item.device_id === peerDeviceId);
+      if (!peer) return;
+      await call('beta_peer_remove_member', { profileId, peerDeviceId, expectedGeneration: peer.member_generation });
+    },
   };
 }
