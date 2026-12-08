@@ -1,0 +1,209 @@
+import { expect, test, type Page } from '@playwright/test';
+
+/** Drives the shipping `BetaApp` twice, side by side, against the in-memory
+ * transport mock. Every assertion is on the real sync page's real DOM.
+ *
+ * Flow covered without overlap: initial → discover → join(preview) →
+ * confirm(claim) → pending → accept → ready → sync → revoke → re-join blocked
+ * → delete → re-join allowed; plus cancel-pending and the injected transport
+ * failures. */
+
+const PROFILE = '#beta-peer-invitation';
+
+async function openSync(page: Page, panel: 'panel-a' | 'panel-b') {
+  const root = page.getByTestId(panel);
+  await root.getByRole('button', { name: '同步', exact: true }).click();
+  await expect(root.getByRole('heading', { name: '设备同步' })).toBeVisible();
+}
+
+/** The panels scroll internally. Bring the control into view, but fall back to
+ * a direct click when the internal scroller reports it already visible. */
+async function use(locator: ReturnType<Page['locator']>) {
+  try { await locator.scrollIntoViewIfNeeded({ timeout: 3000 }); } catch { /* already visible to the click action */ }
+  await locator.click({ timeout: 10_000 });
+}
+
+/** Full join on A: inspect, first confirm (source check), second confirm (claim). */
+async function joinFromA(page: Page) {
+  const a = page.getByTestId('panel-a');
+  // Clear first so a leftover preview/join state cannot be reused: a fresh
+  // pairing must start from an untouched invitation box.
+  await a.locator(PROFILE).fill('');
+  await a.locator(PROFILE).fill('exomind-mock://peer');
+  await use(a.getByRole('button', { name: '检查邀请' }));
+  await expect(a.getByText('加入「演示档案」')).toBeVisible();
+  await use(a.getByRole('button', { name: /确认加入档案/ }));
+  await use(a.getByRole('button', { name: /继续查证加入/ }));
+  await expect(a.getByText('成员资格待确认', { exact: true })).toBeVisible();
+}
+
+async function accept(page: Page) {
+  await page.getByTestId('accept-b').click();
+}
+
+async function pair(page: Page) {
+  await openSync(page, 'panel-a');
+  await joinFromA(page);
+  await accept(page);
+  await expect(page.getByTestId('panel-a').getByText('成员资格已接受', { exact: true })).toBeVisible();
+}
+
+test.describe('sync demo · real product page, mock transport', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/sync-demo.html');
+    await expect(page.getByRole('heading', { name: '外心同步 · 真实界面双屏' })).toBeVisible();
+    await page.setViewportSize({ width: 1400, height: 900 });
+  });
+
+  test('both panels render the real ExoMind shell and open the sync page', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await openSync(page, 'panel-b');
+    await expect(page.getByTestId('panel-a').getByRole('button', { name: '当下', exact: true })).toBeVisible();
+  });
+
+  test('the product page shows an empty peer list before pairing', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await expect(page.getByTestId('panel-a').getByText('还没有其他设备加入。')).toBeVisible();
+  });
+
+  test('joining from A creates a pending peer on A and mirrors it to B', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await joinFromA(page);
+    await openSync(page, 'panel-b');
+    await expect(page.getByTestId('panel-b').getByText('成员资格待确认', { exact: true })).toBeVisible();
+  });
+
+  test('accepting the pair reaches ready on both product pages', async ({ page }) => {
+    await openSync(page, 'panel-b');
+    await pair(page);
+    await expect(page.getByTestId('panel-b').getByText('成员资格已接受', { exact: true })).toBeVisible();
+  });
+
+  test('a ready peer can sync, and the product page records the sync time', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await pair(page);
+    const a = page.getByTestId('panel-a');
+    await use(a.getByRole('button', { name: '立即同步' }));
+    await expect(a.getByText(/上次数据同步确认/)).toBeVisible();
+  });
+
+  test('the product page offers revoke and delete as distinct actions', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await pair(page);
+    const a = page.getByTestId('panel-a');
+    await use(a.getByText('连接详情').first());
+    const revoke = a.getByRole('button', { name: '撤销设备授权' });
+    const remove = a.getByRole('button', { name: '删除配对' });
+    await revoke.scrollIntoViewIfNeeded();
+    await remove.scrollIntoViewIfNeeded();
+    await expect(revoke).toHaveCount(1);
+    await expect(remove).toHaveCount(1);
+  });
+
+  test('revoke keeps the row and blocks a fresh join', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await pair(page);
+    const a = page.getByTestId('panel-a');
+    await use(a.getByText('连接详情').first());
+    await use(a.getByRole('button', { name: '撤销设备授权' }));
+    // The confirm dialog is a portal; scope by its title to avoid matching
+    // anything else named "撤销…".
+    const dialog = page.getByRole('dialog', { name: /撤销此设备授权/ });
+    await dialog.getByRole('button', { name: '撤销授权' }).click();
+    await expect(a.getByText('成员资格已撤销', { exact: true })).toBeVisible();
+
+    // Re-join is refused: the revoked record is still there. A fresh join
+    // attempt hits the same guard; the page reports it and keeps the preview.
+    // Clear first: an unchanged value does not fire onChange, so the stale
+    // preview/join state would otherwise survive and suppress re-inspection.
+    await a.locator(PROFILE).fill('');
+    await a.locator(PROFILE).fill('exomind-mock://peer');
+    await a.getByRole('button', { name: '检查邀请' }).click();
+    await expect(a.getByText('加入「演示档案」')).toBeVisible({ timeout: 10_000 });
+    await a.getByRole('button', { name: /确认加入档案/ }).click();
+    await expect(a.getByRole('alert').filter({ hasText: '已撤销的成员记录' })).toBeVisible({ timeout: 10_000 });
+  });
+
+  test('delete removes the peer so both product pages show an empty list', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await pair(page);
+    const a = page.getByTestId('panel-a');
+    await use(a.getByText('连接详情').first());
+    await use(a.getByRole('button', { name: '删除配对' }));
+    await page.getByTestId('peer-remove-confirm').click();
+    await expect(a.getByText('还没有其他设备加入。')).toBeVisible();
+  });
+
+  test('after delete the same device can pair again', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await pair(page);
+    const a = page.getByTestId('panel-a');
+    await use(a.getByText('连接详情').first());
+    await use(a.getByRole('button', { name: '删除配对' }));
+    await page.getByTestId('peer-remove-confirm').click();
+    await expect(a.getByText('还没有其他设备加入。')).toBeVisible();
+    await joinFromA(page);
+    await accept(page);
+    await expect(a.getByText('成员资格已接受', { exact: true })).toBeVisible();
+  });
+
+  test('a half-finished pairing can be cancelled without blocking', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await joinFromA(page);
+    const a = page.getByTestId('panel-a');
+    await use(a.getByText('连接详情').first());
+    await expect(a.getByTestId(/peer-cancel-/)).toHaveCount(1);
+    await use(a.getByTestId(/peer-cancel-/));
+    await expect(a.getByText('还没有其他设备加入。')).toBeVisible();
+    await joinFromA(page);
+    await accept(page);
+    await expect(a.getByText('成员资格已接受', { exact: true })).toBeVisible();
+  });
+
+  test('injected unreachable surfaces as a join failure, not a silent wait', async ({ page }) => {
+    await page.getByTestId('inject-target').selectOption('join');
+    await page.getByTestId('inject-failure').selectOption('unreachable');
+    await page.getByTestId('inject-a').click();
+    await openSync(page, 'panel-a');
+    const a = page.getByTestId('panel-a');
+    await a.locator(PROFILE).fill('exomind-mock://peer');
+    await use(a.getByRole('button', { name: '检查邀请' }));
+    // The join attempt itself is what hits the injected transport failure, so
+    // one confirm is enough — the page reports it and keeps the preview.
+    await use(a.getByRole('button', { name: /确认加入档案/ }));
+    await expect(a.getByRole('alert').filter({ hasText: '无法连接' })).toBeVisible();
+  });
+
+  test('injected identity_mismatch is reported distinctly from unreachable', async ({ page }) => {
+    await page.getByTestId('inject-target').selectOption('join');
+    await page.getByTestId('inject-failure').selectOption('identity_mismatch');
+    await page.getByTestId('inject-a').click();
+    await openSync(page, 'panel-a');
+    const a = page.getByTestId('panel-a');
+    await a.locator(PROFILE).fill('exomind-mock://peer');
+    await use(a.getByRole('button', { name: '检查邀请' }));
+    await use(a.getByRole('button', { name: /确认加入档案/ }));
+    await expect(a.getByRole('alert').filter({ hasText: '身份' })).toBeVisible();
+  });
+
+  test('an injected mid-sync disconnect surfaces and a retry can succeed', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await pair(page);
+    const a = page.getByTestId('panel-a');
+    await page.getByTestId('inject-target').selectOption('sync');
+    await page.getByTestId('inject-failure').selectOption('disconnected');
+    await page.getByTestId('inject-a').click();
+    await use(a.getByRole('button', { name: '立即同步' }));
+    await expect(a.getByText(/同步请求未确认|连接需要处理/).first()).toBeVisible();
+    await use(a.getByRole('button', { name: '立即同步' }));
+    await expect(a.getByText(/上次数据同步确认/)).toBeVisible();
+  });
+
+  test('reset returns both product panels to an empty state', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    await joinFromA(page);
+    await page.getByTestId('demo-reset').click();
+    await openSync(page, 'panel-a');
+    await expect(page.getByTestId('panel-a').getByText('还没有其他设备加入。')).toBeVisible();
+  });
+});

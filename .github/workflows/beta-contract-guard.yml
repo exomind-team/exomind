@@ -186,6 +186,13 @@ jobs:
           assert.ok(allBetaTests.length > 0, 'The tracked Beta regression suite must not be empty');
           runVitest('beta-complete-ui-regressions', allBetaTests);
           NODE
+      - name: Install Chromium for the sync product-page checks
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Check the real sync page over the mock transport
+        # Runs the shipping BetaApp twice and drives the product sync page in a
+        # real browser. Only BetaPeersClient is a mock; the contract test above
+        # keeps the mock and native clients identical.
+        run: node node_modules/@playwright/test/cli.js test --config tests/visual/playwright.sync-demo.config.ts
       - name: Check read-only patch intake
         run: node --test --test-concurrency=1 tests/unit/scripts/beta-patch-preflight.test.mjs tests/unit/scripts/beta-apk-identity.test.mjs
       - name: Check staged import audit contract

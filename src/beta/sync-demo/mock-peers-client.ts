@@ -54,6 +54,9 @@ export interface MockFederationOptions {
   self: MockDevice;
   peer: MockDevice;
   now?: () => number;
+  /** The ids the mock profile generated; `status()` must echo them or the page
+   * rejects the read as "本机服务已切换". Bound after profile creation. */
+  identity?: { deviceId: string; runtimeId: string; profileId: string };
 }
 
 const FP = (id: string): string => {
@@ -71,6 +74,9 @@ export class MockPeerDevice {
   private enabled = true;
   private alias: BetaEnvironmentAlias;
   private injection: { target: InjectionTarget; kind: InjectionKind } | null = null;
+  /** The other device's view, so a join can be mirrored onto it. */
+  private mirror: MockPeerDevice | null = null;
+  private identity: { deviceId: string; runtimeId: string; profileId: string } | null = null;
 
   constructor(options: MockFederationOptions) {
     this.self = options.self;
@@ -82,6 +88,36 @@ export class MockPeerDevice {
       source: 'stable_id',
       custom_alias: null,
       max_chars: 64,
+    };
+  }
+
+  /** Bind the ids the page compares against. */
+  bindIdentity(identity: { deviceId: string; runtimeId: string; profileId: string }): void {
+    this.identity = identity;
+  }
+
+  /** Wire this device to its counterpart; a join mirrors onto the other side. */
+  link(mirror: MockPeerDevice): void {
+    this.mirror = mirror;
+  }
+
+  /** Called by the joining side to record the pending claim here. */
+  receiveClaim(from: MockPeerDevice): void {
+    const existing = this.member;
+    if (existing && existing.peer === from.self.id) {
+      existing.state = 'pending';
+      existing.generation += 1;
+      return;
+    }
+    this.member = {
+      peer: from.self.id,
+      alias: from.self.alias,
+      fingerprint: FP(from.self.id),
+      state: 'pending',
+      generation: 1,
+      lastSyncAt: null,
+      events: 0,
+      lastError: null,
     };
   }
 
@@ -129,9 +165,9 @@ export class MockPeerDevice {
   private view(): BetaPeerStatus {
     const peers: BetaPeer[] = this.member ? [toPeer(this.member, this.enabled)] : [];
     return {
-      runtime_id: '00000000-0000-4000-8000-00000000a001',
-      device_id: this.self.id,
-      profile_id: '00000000-0000-4000-8000-00000000c001',
+      runtime_id: this.identity?.runtimeId ?? '00000000-0000-4000-8000-00000000a001',
+      device_id: this.identity?.deviceId ?? this.self.id,
+      profile_id: this.identity?.profileId ?? '00000000-0000-4000-8000-00000000c001',
       network_enabled: this.enabled,
       local_addresses: this.self.addresses,
       peers,
@@ -182,7 +218,12 @@ export class MockPeerDevice {
             endpoints: endpointsReport(this.peerDevice.addresses, failure === 'identity_mismatch' ? 'identity_mismatch' : 'unreachable'),
           });
         }
-        // The defect: an existing revoked or pending record blocks a join.
+        // Real protocol: a repeated join for the same pending invitation is a
+        // continuation, not a new request. Only a different pairing is blocked.
+        if (this.member?.state === 'pending') {
+          return { profile_id: this.view().profile_id, peer_device_id: this.peerDevice.id, state: 'pending' };
+        }
+        // The defect: an existing revoked or ready record blocks a new join.
         const blocked = this.blockingReason();
         if (blocked) throw Object.assign(new Error(blocked), { code: 'membership_denied', endpoints: [] });
         this.member = this.member ?? {
@@ -191,6 +232,11 @@ export class MockPeerDevice {
         };
         this.member.state = 'pending';
         this.member.generation += 1;
+        // A pairing is two-sided: the Host writes a member row on the issuer
+        // too. The demo pairs the two device views, so mirror the claim onto
+        // the other side instead of leaving it one-sided (which made B's page
+        // show no peer after A joined).
+        this.mirror?.receiveClaim(this);
         return { profile_id: this.view().profile_id, peer_device_id: this.peerDevice.id, state: 'pending' };
       },
       sync: async () => {
@@ -252,9 +298,13 @@ function toPeer(member: MockMember, enabled: boolean): BetaPeer {
     alias_confirmed_at_ms: null,
     member_generation: member.generation,
     member_state: member.state,
+    // `syncing` is a transient state the page disables actions on. The mock has
+    // no in-flight window, so a synced member is reported `idle` (steady) and a
+    // never-synced one `connecting`; otherwise the sync button would stay
+    // disabled forever after the first sync.
     connection_state: !enabled ? 'idle'
       : member.lastError ? 'error'
-        : member.state === 'ready' ? (member.lastSyncAt ? 'syncing' : 'connecting')
+        : member.state === 'ready' ? (member.lastSyncAt ? 'idle' : 'connecting')
           : member.state === 'pending' ? 'waiting' : 'idle',
     endpoints: [],
     last_sync_at_ms: member.lastSyncAt,
@@ -347,6 +397,8 @@ export class MockPeersPair {
     const deviceB: MockDevice = { id: '00000000-0000-4000-8000-00000000000b', alias: '平板', fingerprint: '', addresses: ['10.0.0.11:43344'] };
     this.a = new MockPeerDevice({ self: deviceA, peer: deviceB, now });
     this.b = new MockPeerDevice({ self: deviceB, peer: deviceA, now });
+    this.a.link(this.b);
+    this.b.link(this.a);
   }
 
   clientA(): BetaPeersClient { return this.a.client(); }

@@ -1,15 +1,18 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { SyncDemo } from './beta/sync-demo/SyncDemo';
+import { SyncProductDemo } from './beta/sync-demo/SyncProductDemo';
+import './index.css';
+import './beta/beta-ui.css';
+import './beta/beta-now.css';
 import './beta/sync-demo/sync-demo.css';
 
-/** Standalone entry for the sync interaction demo.
+/** Standalone entry for the two-panel sync demo.
  *
- * Deliberately separate from beta-main.tsx: the demo must never pull the real
- * Host, real profiles, or the native IPC path into its bundle. Everything it
- * touches lives in sync-demo/federation.ts, which is in-memory only. */
+ * The panels render the shipping `BetaApp`; only `BetaPeersClient` is a mock
+ * (see `sync-demo/mock-peers-client.ts`). Nothing here reaches IPC, a real
+ * profile, or a socket. */
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <SyncDemo />
+    <SyncProductDemo />
   </React.StrictMode>,
 );
