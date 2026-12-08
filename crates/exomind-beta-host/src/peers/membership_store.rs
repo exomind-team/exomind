@@ -375,10 +375,18 @@ pub(super) fn member(
     Ok(member)
 }
 pub(super) fn validate_member(member: &PeerMember) -> Result<(), HostError> {
+    // `Revoked` must be accepted here: `revoke_peer_member` writes
+    // `revoked = true` and stores the row, so rejecting it on read turned a
+    // revoke into an unreadable member table (`PeerMembershipRecoveryRequired`)
+    // for every subsequent status/join call. The revoked flag, not the enum,
+    // is what gates re-joining today; deleting the row is `remove_peer_member`.
     if super::transport::PeerPin::from_sha256(&member.pin).is_err()
         || member.generation == 0
         || member.generation > i64::MAX as u64
-        || !matches!(member.state, PeerJoinState::Pending | PeerJoinState::Ready)
+        || !matches!(
+            member.state,
+            PeerJoinState::Pending | PeerJoinState::Ready | PeerJoinState::Revoked
+        )
     {
         return Err(HostError::PeerMembershipRecoveryRequired);
     }

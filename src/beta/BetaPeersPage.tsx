@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Link2, Plus, RefreshCw, ShieldOff, Waypoints } from 'lucide-react';
+import { Check, Copy, Link2, Plus, RefreshCw, ShieldOff, Trash2, Waypoints } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
 import { SettingsSection } from '@/ui/app/components/settings/settings-section';
 import { Divider, SettingRow } from '@/ui/app/components/settings-shared';
@@ -190,6 +190,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const [joinFailure, setJoinFailure] = useState<JoinFailureView | null>(null);
   const [pendingJoin, setPendingJoin] = useState<string | null>(null);
   const [revoke, setRevoke] = useState<BetaPeer | null>(null);
+  const [remove, setRemove] = useState<BetaPeer | null>(null);
   const [copyingInvitationId, setCopyingInvitationId] = useState<string | null>(null);
   const inputRevision = useRef(0);
   const operationFlight = useRef<Life | null>(null);
@@ -459,7 +460,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   }
   useEffect(() => {
     const life: Life = { active: true }; lifecycle.current = life;
-    setStatus(null); setNearby([]); setNearbyError(''); setNearbySelection(null); setError(''); setStatusError(''); setNotice(''); setOperation(null); setCreated(null); setPreview(null); setJoinFailure(null); setInvitationText(''); setShowClipboardConfirm(false); setClipboardReadError(''); setDialAddress(''); setShowDialAddress(false); setPendingJoin(null); setRevoke(null); setCopyingInvitationId(null); observedSync.current = null; inputRevision.current++; copySequence.current++;
+    setStatus(null); setNearby([]); setNearbyError(''); setNearbySelection(null); setError(''); setStatusError(''); setNotice(''); setOperation(null); setCreated(null); setPreview(null); setJoinFailure(null); setInvitationText(''); setShowClipboardConfirm(false); setClipboardReadError(''); setDialAddress(''); setShowDialAddress(false); setPendingJoin(null); setRevoke(null); setRemove(null); setCopyingInvitationId(null); observedSync.current = null; inputRevision.current++; copySequence.current++;
     scanSequence.current++; scanScopesLoaded.current = false; scanFailuresRef.current = 0; setScanScopes([]); setScanScopesError(''); setSelectedScopeIds([]); setManualCidr(''); setNetworkEnabled(null); setNetworkEnabledError(''); setScan(null); setScanError(''); setScanBusy(false); setScanPollPaused(false);
     if (scanTimer.current) { clearTimeout(scanTimer.current); scanTimer.current = undefined; }
     return () => { life.active = false; copySequence.current++; scanSequence.current++; if (scanTimer.current) { clearTimeout(scanTimer.current); scanTimer.current = undefined; } if (operationFlight.current === life) operationFlight.current = null; };
@@ -864,6 +865,10 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
             <details className="text-xs text-muted"><summary className="cursor-pointer py-1">连接详情</summary><dl className="space-y-2 py-2"><div><dt>实例名状态</dt><dd>{peerAliasState(peer)}</dd></div><div><dt>设备身份</dt><dd className="break-all font-mono">{peer.device_id}</dd></div><div><dt>身份指纹</dt><dd className="break-all font-mono">{peer.fingerprint_sha256}</dd></div>{peer.last_error_code && <div><dt>最近错误</dt><dd className="break-all">{peer.last_error_code}</dd></div>}{!!peer.endpoints.length && <div><dt>连接地址</dt><dd className="break-all">{peer.endpoints.join('、')}</dd></div>}</dl>
               <Button variant="outline" size="sm" disabled={!!operation || !!statusError || !!copyingInvitationId} onClick={() => void perform('replace', async life => { const result = await peers.createInvitation(profileId, peer.device_id); if (isCurrent(life)) publishInvitation(life,result); })}>重新授权此设备</Button>
               {peer.member_state !== 'revoked' && <Button variant="ghost" size="sm" disabled={!!operation} onClick={() => setRevoke(peer)}><ShieldOff size={14}/>撤销设备授权</Button>}
+              {peer.member_state === 'pending' && peers.cancelJoin && <Button variant="ghost" size="sm" data-testid={`peer-cancel-${peer.device_id}`} disabled={!!operation} onClick={() => void perform('cancel', async life => {
+                await peers.cancelJoin?.(profileId, peer.device_id); if (!isCurrent(life)) return; await refresh(life); if (isCurrent(life)) setNotice('已取消这次半途配对，可以重新配对');
+              })}>取消配对</Button>}
+              {peers.removeMember && <Button variant="ghost" size="sm" data-testid={`peer-remove-${peer.device_id}`} disabled={!!operation} onClick={() => setRemove(peer)}><Trash2 size={14}/>删除配对</Button>}
             </details>
           </div>
         </div>)}
@@ -894,6 +899,17 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         <DialogFooter><Button variant="outline" disabled={!!operation} onClick={() => setRevoke(null)}>取消</Button><Button variant="destructive" disabled={!!operation} onClick={() => void perform('revoke', async life => {
           if (!revoke) return; await peers.revoke(profileId, revoke.device_id, revoke.member_generation); if (!isCurrent(life)) return; await refresh(life); if (isCurrent(life)) setRevoke(null);
         })}>撤销授权</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog open={!!remove} onOpenChange={open => { if (!open && !operation) setRemove(null); }}>
+      <DialogContent><DialogHeader><DialogTitle>删除这台设备的配对记录？</DialogTitle><DialogDescription>与「撤销」不同：这会移除本机保存的成员记录，之后可以重新配对。已保存的历史记录不会回滚。对方设备仍可能保留旧记录，需要在对方也删除或重新配对。</DialogDescription></DialogHeader>
+        <p className="text-sm text-secondary">{remove && peerLabel(remove)} · {profileName}</p>
+        {remove && remove.member_state === 'revoked' && <p className="text-sm text-destructive">这条记录当前处于「已撤销」状态，正是它会阻止重新配对。</p>}
+        <DialogFooter><Button variant="outline" disabled={!!operation} onClick={() => setRemove(null)}>取消</Button><Button variant="destructive" data-testid="peer-remove-confirm" disabled={!!operation} onClick={() => void perform('remove', async life => {
+          if (!remove || !peers.removeMember) return;
+          await peers.removeMember(profileId, remove.device_id, remove.member_generation);
+          if (!isCurrent(life)) return; await refresh(life); if (isCurrent(life)) { setRemove(null); setNotice('已删除配对记录，可以重新配对'); }
+        })}>删除配对记录</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   </PageShell>;

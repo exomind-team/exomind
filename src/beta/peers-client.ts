@@ -108,7 +108,14 @@ export interface BetaPeersClient {
   inspectInvitation(invitationText: string): Promise<BetaInvitationPreview>;
   joinInvitation(invitationText: string, dialAddress?: string): Promise<BetaJoinResult>;
   sync(profileId: string, peerDeviceId: string): Promise<void>;
+  /** Stop syncing but keep the member record. */
   revoke(profileId: string, peerDeviceId: string, expectedGeneration: number): Promise<void>;
+  /** Remove the member record outright so the device can pair again.
+   * Optional: older hosts only implement `revoke`. */
+  removeMember?(profileId: string, peerDeviceId: string, expectedGeneration: number): Promise<void>;
+  /** Abandon a pending join so it stops blocking later attempts.
+   * Optional: older hosts have no such operation. */
+  cancelJoin?(profileId: string, peerDeviceId: string): Promise<void>;
 }
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 const invalid = (): never => { throw new BetaApiError('invalid_peer_response', '设备同步响应无效，请查证后重试'); };
@@ -400,5 +407,7 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     },
     async sync(profileId, peerDeviceId) { await call('beta_peer_sync', { profileId, peerDeviceId }); },
     async revoke(profileId, peerDeviceId, expectedGeneration) { await call('beta_peer_revoke', { profileId, peerDeviceId, expectedGeneration }); },
+    async removeMember(profileId, peerDeviceId, expectedGeneration) { await call('beta_peer_remove_member', { profileId, peerDeviceId, expectedGeneration }); },
+    async cancelJoin(profileId, peerDeviceId) { await call('beta_peer_cancel_join', { profileId, peerDeviceId }); },
   };
 }

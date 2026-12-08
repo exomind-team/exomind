@@ -1,0 +1,360 @@
+/** Mock `BetaPeersClient` for the production sync page.
+ *
+ * This implements the real interface the app talks to, so the page under test
+ * is the shipping `BetaPeersPage`, not a re-implementation. Only the transport
+ * and the Host's persistence are faked; every method signature, status shape,
+ * and error is the one `nativeBetaPeersClient` produces.
+ *
+ * The membership semantics copy the Host on purpose, including its defect:
+ * `revoke` keeps the record and flags it revoked, and a revoked or non-ready
+ * record then blocks the next join. `removeMember` deletes the record for
+ * real, which is the capability the Host lacks today.
+ *
+ * Nothing here touches IPC, a profile, or a socket.
+ */
+
+import type {
+  BetaInvitation,
+  BetaInvitationEndpointReport,
+  BetaInvitationPreview,
+  BetaJoinResult,
+  BetaNearbyCandidate,
+  BetaNetworkScan,
+  BetaPeer,
+  BetaPeerStatus,
+  BetaScanScope,
+  BetaPeersClient,
+  BetaEnvironmentAlias,
+} from '../peers-client';
+
+type DeviceId = string;
+
+export type InjectionKind = 'unreachable' | 'timeout' | 'identity_mismatch' | 'disconnected';
+export type InjectionTarget = 'scan' | 'join' | 'sync';
+
+interface MockDevice {
+  id: DeviceId;
+  alias: string;
+  fingerprint: string;
+  addresses: string[];
+}
+
+interface MockMember {
+  peer: DeviceId;
+  alias: string;
+  fingerprint: string;
+  state: 'pending' | 'ready' | 'revoked';
+  generation: number;
+  lastSyncAt: number | null;
+  events: number;
+  lastError: string | null;
+}
+
+export interface MockFederationOptions {
+  self: MockDevice;
+  peer: MockDevice;
+  now?: () => number;
+}
+
+const FP = (id: string): string => {
+  let h = 0;
+  for (let i = 0; i < id.length; i += 1) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return h.toString(16).padStart(8, '0').repeat(8).slice(0, 64);
+};
+
+/** One device's view. Two of these form the federation the demo page drives. */
+export class MockPeerDevice {
+  readonly self: MockDevice;
+  private readonly peerDevice: MockDevice;
+  private readonly now: () => number;
+  private member: MockMember | null = null;
+  private enabled = true;
+  private alias: BetaEnvironmentAlias;
+  private injection: { target: InjectionTarget; kind: InjectionKind } | null = null;
+
+  constructor(options: MockFederationOptions) {
+    this.self = options.self;
+    this.peerDevice = options.peer;
+    this.now = options.now ?? (() => Date.now());
+    this.alias = {
+      device_id: this.self.id,
+      effective_alias: this.self.alias,
+      source: 'stable_id',
+      custom_alias: null,
+      max_chars: 64,
+    };
+  }
+
+  inject(target: InjectionTarget, kind: InjectionKind): void {
+    this.injection = { target, kind };
+  }
+
+  clearInjections(): void {
+    this.injection = null;
+  }
+
+  /** Test hook: seed a member without going through the UI. */
+  seedMember(state: MockMember['state']): void {
+    this.member = {
+      peer: this.peerDevice.id,
+      alias: this.peerDevice.alias,
+      fingerprint: FP(this.peerDevice.id),
+      state,
+      generation: 1,
+      lastSyncAt: null,
+      events: 0,
+      lastError: null,
+    };
+  }
+
+  hasMember(): boolean {
+    return this.member !== null;
+  }
+
+  memberState(): MockMember['state'] | null {
+    return this.member?.state ?? null;
+  }
+
+  events(): number {
+    return this.member?.events ?? 0;
+  }
+
+  private consume(target: InjectionTarget): InjectionKind | null {
+    if (!this.injection || this.injection.target !== target) return null;
+    const kind = this.injection.kind;
+    this.injection = null;
+    return kind;
+  }
+
+  private view(): BetaPeerStatus {
+    const peers: BetaPeer[] = this.member ? [toPeer(this.member, this.enabled)] : [];
+    return {
+      runtime_id: '00000000-0000-4000-8000-00000000a001',
+      device_id: this.self.id,
+      profile_id: '00000000-0000-4000-8000-00000000c001',
+      network_enabled: this.enabled,
+      local_addresses: this.self.addresses,
+      peers,
+    };
+  }
+
+  client(): BetaPeersClient {
+    return {
+      nearbyCandidates: async () => {
+        const failure = this.consume('scan');
+        if (failure) return [];
+        return [toNearby(this.peerDevice)];
+      },
+      networkEnabled: async () => this.enabled,
+      environmentAlias: async () => this.alias,
+      setEnvironmentAlias: async alias => {
+        this.alias = { ...this.alias, effective_alias: alias ?? this.self.alias, source: alias ? 'custom' : 'stable_id', custom_alias: alias };
+        return this.alias;
+      },
+      scanScopes: async () => scopes(),
+      scanNearby: async () => scanResult(this.consume('scan'), this.peerDevice),
+      scanStatus: async (scanId: string) => scanResult(null, this.peerDevice, scanId),
+      cancelScan: async (scanId: string) => ({ ...scanResult(null, this.peerDevice, scanId), stage: 'cancelled', cancelled: true }),
+      status: async () => this.view(),
+      setEnabled: async (enabled: boolean) => { this.enabled = enabled; },
+      createInvitation: async (): Promise<BetaInvitation> => ({
+        invitation_text: `exomind-mock://${this.self.id}`,
+        invitation_id: '00000000-0000-4000-8000-00000000a0ff',
+        expires_at_ms: this.now() + 600_000,
+        local_addresses: this.self.addresses,
+      }),
+      inspectInvitation: async (): Promise<BetaInvitationPreview> => ({
+        profile_id: this.view().profile_id,
+        profile_name: '演示档案',
+        issuer_device_id: this.peerDevice.id,
+        fingerprint_sha256: FP(this.peerDevice.id),
+        expires_at_ms: this.now() + 600_000,
+        compatible: true,
+        endpoints: endpointsReport(this.peerDevice.addresses, 'reachable'),
+      }),
+      joinInvitation: async (): Promise<BetaJoinResult> => {
+        const failure = this.consume('join');
+        if (failure) {
+          const code = failure === 'identity_mismatch' ? 'identity_mismatch'
+            : failure === 'timeout' ? 'join_timeout' : 'unreachable';
+          throw Object.assign(new Error(joinMessage(failure)), {
+            code,
+            endpoints: endpointsReport(this.peerDevice.addresses, failure === 'identity_mismatch' ? 'identity_mismatch' : 'unreachable'),
+          });
+        }
+        // The defect: an existing revoked or pending record blocks a join.
+        const blocked = this.blockingReason();
+        if (blocked) throw Object.assign(new Error(blocked), { code: 'membership_denied', endpoints: [] });
+        this.member = this.member ?? {
+          peer: this.peerDevice.id, alias: this.peerDevice.alias, fingerprint: FP(this.peerDevice.id),
+          state: 'pending', generation: 1, lastSyncAt: null, events: 0, lastError: null,
+        };
+        this.member.state = 'pending';
+        this.member.generation += 1;
+        return { profile_id: this.view().profile_id, peer_device_id: this.peerDevice.id, state: 'pending' };
+      },
+      sync: async () => {
+        const failure = this.consume('sync');
+        if (failure) {
+          if (this.member) this.member.lastError = 'connection_lost';
+          throw Object.assign(new Error('连接中途断开'), { code: 'connection_lost' });
+        }
+        if (!this.member || this.member.state !== 'ready') {
+          throw Object.assign(new Error('成员资格未就绪'), { code: 'membership_not_ready' });
+        }
+        this.member.events += 1;
+        this.member.lastSyncAt = this.now();
+        this.member.lastError = null;
+      },
+      revoke: async (_profileId, peerDeviceId, expectedGeneration) => {
+        if (!this.member || this.member.peer !== peerDeviceId) throw Object.assign(new Error('没有这个成员'), { code: 'not_found' });
+        if (this.member.generation !== expectedGeneration) throw Object.assign(new Error('成员记录已变化'), { code: 'membership_conflict' });
+        if (!this.member) return;
+        this.member.state = 'revoked';
+        this.member.generation += 1;
+      },
+      removeMember: async (_profileId, peerDeviceId) => {
+        if (!this.member || this.member.peer !== peerDeviceId) return;
+        this.member = null;
+      },
+      cancelJoin: async () => { this.member = null; },
+    };
+  }
+
+  /** What the Host's `local_member` guard would say, in plain words. */
+  private blockingReason(): string | null {
+    if (!this.member) return null;
+    if (this.member.state === 'revoked') {
+      return '对方仍有已撤销的成员记录：撤销只停止同步、不删除记录，请先删除配对再重新配对';
+    }
+    if (this.member.state === 'ready') return '已经配对成功，无需重复配对';
+    if (this.member.state === 'pending') return '已有待确认的配对，请先取消或等待对方接受';
+    return null;
+  }
+
+  /** Accept the pending join; the demo page calls this for the "accept" step. */
+  accept(): void {
+    if (this.member) {
+      this.member.state = 'ready';
+      this.member.generation += 1;
+      this.member.lastSyncAt = this.now();
+    }
+  }
+}
+
+function toPeer(member: MockMember, enabled: boolean): BetaPeer {
+  return {
+    device_id: member.peer,
+    fingerprint_sha256: member.fingerprint,
+    effective_alias: member.alias,
+    alias_source: 'stable_id',
+    alias_verification: 'none',
+    alias_confirmed_at_ms: null,
+    member_generation: member.generation,
+    member_state: member.state,
+    connection_state: !enabled ? 'idle'
+      : member.lastError ? 'error'
+        : member.state === 'ready' ? (member.lastSyncAt ? 'syncing' : 'connecting')
+          : member.state === 'pending' ? 'waiting' : 'idle',
+    endpoints: [],
+    last_sync_at_ms: member.lastSyncAt,
+    last_error_code: member.lastError,
+    event_sync: member.lastSyncAt ? 'complete' : 'pending',
+    originals_sync: member.lastSyncAt ? 'unknown' : 'unknown',
+  };
+}
+
+function toNearby(device: MockDevice): BetaNearbyCandidate {
+  return {
+    device_id: device.id,
+    fingerprint_sha256: FP(device.id),
+    effective_alias: device.alias,
+    alias_source: 'stable_id',
+    alias_verification: 'none',
+    alias_confirmed_at_ms: null,
+    addresses: device.addresses,
+    expires_at_ms: Date.now() + 60_000,
+    verification_state: 'unverified',
+  };
+}
+
+/** The demo has a single fixed scope; the caller's address list is not needed
+ * to describe it. Kept as a parameter so the call sites read like the real
+ * scan API, which does derive scopes from local addresses. */
+function scopes(): BetaScanScope[] {
+  return [{
+    scope_id: 'scope-lan',
+    interface_name: 'mock-lan',
+    kind: 'physical_lan',
+    prefix: 24,
+    eligible: true,
+    network: '10.0.0.0/24',
+    reason: null,
+  }];
+}
+
+function scanResult(failure: InjectionKind | null, peer: MockDevice, scanId = '00000000-0000-4000-8000-00000000b001'): BetaNetworkScan {
+  const now = Date.now();
+  const discovered = failure ? [] : peer.addresses;
+  return {
+    scan_id: scanId,
+    started_at_ms: now - 1000,
+    finished_at_ms: now,
+    stage: 'complete',
+    scopes: scopes(),
+    attempted: peer.addresses.length,
+    discovered: discovered.length,
+    skipped: 0,
+    cancelled: false,
+    discovered_addresses: discovered,
+    peer_transport_count: discovered.length,
+    peer_transport_candidates: discovered.map(address => ({
+      address, fingerprint_sha256: FP(peer.id), service_version: 'v2' as const,
+    })),
+  };
+}
+
+function endpointsReport(addresses: string[], disposition: BetaInvitationEndpointReport['disposition']): BetaInvitationEndpointReport[] {
+  return addresses.map(endpoint => ({
+    endpoint,
+    disposition,
+    elapsed_ms: 12,
+    error_code: disposition === 'reachable' ? null : disposition === 'identity_mismatch' ? 'identity_mismatch' : 'unreachable',
+  }));
+}
+
+function joinMessage(kind: InjectionKind): string {
+  if (kind === 'identity_mismatch') return '身份指纹不匹配，地址可能指向了别的设备';
+  if (kind === 'timeout') return '连接超时，通道质量差或丢包';
+  return '无法连接到该地址';
+}
+
+/** Bidirectional facade over two device views.
+ *
+ * Each side is its own `BetaPeersClient`: an independent in-memory back end
+ * with its own member records. This facade connects the two so an action on
+ * one device is visible to the other, which is what makes a two-panel page a
+ * real federation rather than two unrelated stubs.
+ *
+ * `accept` is the one operation the Host performs from the accepting side;
+ * here it is a plain method because the demo page exposes it as a button. */
+export class MockPeersPair {
+  readonly a: MockPeerDevice;
+  readonly b: MockPeerDevice;
+
+  constructor(now?: () => number) {
+    const deviceA: MockDevice = { id: '00000000-0000-4000-8000-00000000000a', alias: '台式机', fingerprint: '', addresses: ['10.0.0.10:43344'] };
+    const deviceB: MockDevice = { id: '00000000-0000-4000-8000-00000000000b', alias: '平板', fingerprint: '', addresses: ['10.0.0.11:43344'] };
+    this.a = new MockPeerDevice({ self: deviceA, peer: deviceB, now });
+    this.b = new MockPeerDevice({ self: deviceB, peer: deviceA, now });
+  }
+
+  clientA(): BetaPeersClient { return this.a.client(); }
+  clientB(): BetaPeersClient { return this.b.client(); }
+
+  /** B accepts A's pending claim; both sides become ready. */
+  accept(): void {
+    this.a.accept();
+    this.b.accept();
+  }
+}
