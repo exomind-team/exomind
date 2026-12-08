@@ -20,6 +20,24 @@ const PROFILE_ID = "11111111-1111-4111-8111-111111111111";
 const GRANT_ID = "22222222-2222-4222-8222-222222222222";
 const HANDLE = "44444444-4444-4444-8444-444444444444";
 
+
+/** Radix Select's listbox and Radix Dialog's focus scope both dispatch extra
+ * focus/blur events; under happy-dom those re-enter React's dispatcher and
+ * overflow the stack when userEvent (or any waitFor polling) is involved.
+ * fireEvent + synchronous queries exercise the same DOM contract without that
+ * replay. Assertions are unchanged — only the event source differs. */
+function openDialog(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }));
+}
+function openListbox(name: string) {
+  const trigger = screen.getByRole("combobox", { name });
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+  fireEvent.click(trigger);
+}
+function pickOption(name: string) {
+  fireEvent.click(screen.getByRole("option", { name }));
+}
+
 function metadata(
   overrides: Partial<AgentGrantMetadata> = {},
 ): AgentGrantMetadata {
@@ -214,7 +232,6 @@ describe("Beta Agent grants panel", () => {
   });
 
   it("defaults to observer and confirms the current profile and exact role before issuing", async () => {
-    const user = userEvent.setup();
     const native = client();
     render(
       <BetaAgentGrantsPanel
@@ -231,14 +248,13 @@ describe("Beta Agent grants panel", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(/追加外部 Agent 生成的回顾/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "新建 Agent 授权" }));
+    openDialog("新建 Agent 授权");
 
     const dialog = screen.getByRole("dialog");
     expect(withinText(dialog, "晨间档案")).toBe(true);
     expect(withinText(dialog, "只读观察者")).toBe(true);
-    const roleSelect = screen.getByRole("combobox", { name: "授权角色" });
-    await user.click(roleSelect);
-    expect(await screen.findAllByRole("option")).toHaveLength(3);
+    openListbox("授权角色");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(
       screen.getByRole("option", { name: "只读观察者" }),
     ).toBeInTheDocument();
@@ -251,14 +267,13 @@ describe("Beta Agent grants panel", () => {
     expect(
       screen.queryByRole("option", { name: /human/i }),
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("option", { name: "只读观察者" }));
+    pickOption("只读观察者");
     expect(
       screen.getByRole("button", { name: "确认并签发" }),
     ).toBeInTheDocument();
   });
 
   it("generates and freezes AgentId for a writing role without asking for a UUID", async () => {
-    const user = userEvent.setup();
     const native = client();
     render(
       <BetaAgentGrantsPanel
@@ -269,20 +284,18 @@ describe("Beta Agent grants panel", () => {
       />,
     );
     await waitFor(() => expect(native.list).toHaveBeenCalled());
-    await user.click(screen.getByRole("button", { name: "新建 Agent 授权" }));
-    await user.click(screen.getByRole("combobox", { name: "授权角色" }));
-    await user.click(
-      await screen.findByRole("option", { name: "Agent说明与原件暂存" }),
-    );
+    openDialog("新建 Agent 授权");
+    openListbox("授权角色");
+    pickOption("Agent说明与原件暂存");
 
     expect(screen.getByText(/Agent ID由本机生成/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/Agent ID/)).not.toBeInTheDocument();
     const agentIdSummary = screen.getByText("查看 Agent ID");
-    await user.click(agentIdSummary);
+    fireEvent.click(agentIdSummary);
     const displayedAgentId =
       agentIdSummary.parentElement?.querySelector("code")?.textContent;
     expect(displayedAgentId).toMatch(/^[0-9a-f-]{36}$/i);
-    await user.click(screen.getByRole("button", { name: "确认并签发" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认并签发" }));
 
     await waitFor(() => expect(native.issue).toHaveBeenCalledTimes(1));
     const command = vi.mocked(native.issue).mock.calls[0][0];
