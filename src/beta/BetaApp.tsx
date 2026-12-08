@@ -32,6 +32,7 @@ import { BetaNowHeader } from './BetaNowHeader';
 import { BetaNowStatusBar } from './BetaNowStatusBar';
 import { useIsDesktop } from '@/ui/app/hooks/useIsDesktop';
 import { BetaNowTimerDock } from './BetaNowTimerDock';
+import { BetaNowTimerFeedback } from './BetaNowTimerFeedback';
 import { useBetaWorkspacePresentation, type BetaWorkspaceLayout, type BetaWorkspacePresentation } from './workspace-layout';
 import { useBetaViewActive } from './view-activity';
 import { MainOverlayBridge } from './overlay/MainOverlayBridge';
@@ -1138,9 +1139,14 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     {timerExpanded && focus && <BetaNowTimerDock controller={focus} onCollapse={()=>setTimerExpanded(false)}
       onRequestFeedback={()=>{
         const blockId=focus.snapshot().remote?.active?.block_id;
-        if(blockId){setFocusFeedbackRequest(current=>({blockId,attempt:(current?.attempt??0)+1}));setNowDrawer('timer');}
+        // The feedback form opens on the card itself. Routing through the
+        // record drawer used to hide the form behind the drawer and move the
+        // user away from the log they were reading.
+        if(blockId){setFocusFeedbackRequest(current=>({blockId,attempt:(current?.attempt??0)+1}));}
         setTimerExpanded(false);
       }}/>}
+    {focus && <BetaNowTimerFeedback controller={focus} client={client} profileId={profileId}
+      request={focusFeedbackRequest??undefined} onCommitted={()=>setRevision(value=>value+1)}/>}
     {timerStripPosition === 'top' && !timerExpanded && timerStrip}
     <div ref={scroll} className="beta-now-scroll" aria-label="记录历史" aria-busy={loading}
       onScroll={event=>{if(!recordsActive)return;const element=event.currentTarget;readingTop.current=element.scrollTop;followTail.current=element.scrollHeight-element.clientHeight-element.scrollTop<64;}}>
