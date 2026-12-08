@@ -24,6 +24,8 @@
 
 源码版本看 [Beta 配置](../src-tauri/tauri.beta.conf.json)，请求打包的应用提交看[构建锁](../.github/beta-build-candidate.json)，已构建的包以对应 run 的产物及 build-info 为准。日用验收看具体设备、操作和回读。公开分发单独查 [GitHub Releases](https://github.com/exomind-team/exomind/releases)：在上述核对日，Latest 标记为 `v0.4.23`，`v0.5.1` 标记为 prerelease，β27/β28/β29/β30/β31/β32 通过 Actions 分发验证制品。跨批次更新时应同时核对这四类证据。
 
+**跨端同步走 SOCKS5 的待办**：平板因 Android 单 TUN 限制用 SOCKS5 接 EasyTier，而 peer 传输层是直连 TCP（`crates/exomind-beta-host/src/peers/transport.rs`），邀请里拿不到可路由地址。用户 2026-12-09 裁定按 B（手动对端地址，基础设施已存在）→ A（传输层 SOCKS5）推进，C（反向中继）不做。见[三端同步调查与方案](plans/2026-12-09-beta-three-device-sync-diagnosis.md)。
+
 ## 选择运行入口
 
 | 要做的事 | 入口与数据范围 |
