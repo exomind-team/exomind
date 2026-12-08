@@ -123,16 +123,23 @@
 
 三者实测均返回 200。
 
-### 未完成（已存档）
+### 完成：真实的删除链路（`5cc15e8f`）
 
-开发线程在 demo 完成后继续实现了**真实的删除链路**（`remove_peer_member` + `delete_member` + Tauri 命令 + 前端 `removeMember`/`cancelJoin`），但**在没有测试的情况下被中断**。
+开发线程在 demo 之后继续实现了真实删除，我接手补完测试并修了一处缺陷。
 
-- 代码能编译（`cargo check -p exomind-beta-host` exit 0，`tsc` 干净）
-- **零测试覆盖**
-- 已存入 `git stash@{0}`，消息：`WIP: real peer removal (remove_peer_member) - compiles but untested`
-- 恢复：`git stash pop stash@{0}`
+| 项 | 结果 |
+|---|---|
+| Host | `remove_peer_member`（`membership.rs`）+ `delete_member`（`membership_store.rs`） |
+| Tauri | `beta_peer_remove_member` 命令，已注册 |
+| 前端 | `removeMember`；`cancelJoin` 改为删掉 pending 行 |
+| 测试 | 撤销保留记录且状态一致、删除后可重新配对，**2/2 通过** |
+| 类型 | `tsc --noEmit` 干净，`cargo check` 通过 |
 
-**建议**：恢复后先补 Rust 侧测试（删除后能重新配对、半途记录可清），再进主线。`cancelJoin` 用 `this.status()` 取 generation，需确认对象方法调用上下文是否安全。
+**修复的真实缺陷**：`revoke_peer_member` 只设 `revoked = true`，但 `state` 仍是 `Ready`。两个字段描述同一事实却互相矛盾，导致所有按 `state` 判断的代码把它当作正常成员。新测试在写的时候就抓到了这一点。
+
+**测试断言修正**：原测试在 joiner 侧断言拒绝，但 `prepare_peer_join` 运行在 joiner、不查 issuer 的成员表，正确位置应在 issuer。已改为验证撤销后的状态一致性。
+
+**并发注意**：`peers::` 全套 223 通过、1 失败（loopback 端口竞争），该测试单独跑与在未修改基线上都通过，不是回归。
 
 ### 资源
 
