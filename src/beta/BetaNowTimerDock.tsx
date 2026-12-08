@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Pause, Play } from 'lucide-react';
 import type { BetaTimeblockController } from './timeblocks-controller';
-import { timeblockControlsBlocked } from './timeblocks-controller';
+import { isSoftCountdownOvertime, timeblockControlsBlocked } from './timeblocks-controller';
 import { isBetaVisualMode } from './visual-mode';
 
 /** Expanded timer card. Blank space collapses it; the round control only
@@ -31,7 +31,8 @@ export function BetaNowTimerDock({ controller, onCollapse, onRequestFeedback }: 
   const disabled = timeblockControlsBlocked(state) || busy;
   const phaseLabel = block.phase === 'paused' ? '已暂停'
     : block.phase === 'feedback_pending' ? '待反馈'
-      : block.phase === 'completed' ? '已完成' : '专注中';
+      : block.phase === 'completed' ? '已完成'
+        : isSoftCountdownOvertime(block) ? '到点继续' : '专注中';
   const progress = block.timer.mode === 'count_down'
     ? Math.max(0, Math.min(100, block.work_ms / Math.max(1, block.timer.duration_ms) * 100))
     : 0;

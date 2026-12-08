@@ -1,0 +1,58 @@
+import { useState, useSyncExternalStore, type FormEvent } from 'react';
+import { Play, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { errorMessage } from './drafts';
+import { timeblockControlsBlocked, type BetaTimeblockController } from './timeblocks-controller';
+
+export function BetaNowQuickStart({ controller, onClose, onDetails }: {
+  controller: BetaTimeblockController;
+  onClose: () => void;
+  onDetails: () => void;
+}) {
+  const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const blocked = timeblockControlsBlocked(state) || !!state.remote?.active;
+  const { draft } = state;
+
+  async function start(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const current = controller.snapshot();
+    if (busy || timeblockControlsBlocked(current) || current.remote?.active) return;
+    const fields = new FormData(event.currentTarget);
+    const name = String(fields.get('name') ?? '').trim();
+    if (!name) { setError('请填写时间块名称'); return; }
+    setBusy(true);
+    setError('');
+    try {
+      controller.setStartDraft({ name, minutes: Number(fields.get('minutes')) || draft.minutes });
+      const receipt = await controller.start();
+      if (receipt) onClose();
+      else setError('启动结果尚未确认，请在时间块详情中查证。');
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form role="group" aria-label="快速启动时间块" onSubmit={start}
+    className="mx-3 mb-2 grid shrink-0 gap-2 rounded-xl border border-border-page bg-card p-3">
+    <div className="flex items-center justify-between gap-2">
+      <strong className="text-sm">快速启动时间块</strong>
+      <Button type="button" variant="ghost" size="icon" aria-label="关闭快速启动" onClick={onClose}><X size={16}/></Button>
+    </div>
+    <Input name="name" aria-label="时间块名称" placeholder="时间块名称" defaultValue={draft.name} required maxLength={200} />
+    <div className="flex flex-wrap items-center gap-2">
+      {draft.mode === 'countdown' ? <label className="flex items-center gap-1 text-xs text-secondary">
+        <Input name="minutes" type="number" aria-label="倒计时分钟" min={1} max={720} step={1} required defaultValue={draft.minutes} className="w-20" /> 分钟
+        <span>· {draft.endMode === 'soft' ? '到点继续' : '到点结束'}</span>
+      </label> : <span className="text-xs text-secondary">正计时</span>}
+      <Button type="button" size="sm" variant="ghost" onClick={onDetails}>时间块详情</Button>
+      <Button size="sm" className="ml-auto min-h-10" disabled={blocked || busy}><Play size={14} aria-hidden="true"/>{busy ? '正在确认…' : '开始计时'}</Button>
+    </div>
+    {(error || state.error || state.cacheError) && <p role="alert" className="text-xs text-destructive">{error || state.error || state.cacheError}</p>}
+    {blocked && !error && !state.error && !state.cacheError && <p role="status" className="text-xs text-secondary">暂不能启动，请在时间块详情中核对当前状态。</p>}
+  </form>;
+}

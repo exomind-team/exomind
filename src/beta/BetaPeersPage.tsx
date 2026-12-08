@@ -28,7 +28,7 @@ function peerState(peer: BetaPeer): string {
   if (peer.member_state === 'revoked') return '同步已停止';
   if (peer.member_state === 'pending') return '尚未建立数据同步';
   if (peer.connection_state === 'connecting') return '正在连接';
-  if (peer.connection_state === 'syncing') return '正在补齐记录';
+  if (peer.connection_state === 'syncing') return '正在同步记录';
   if (peer.connection_state === 'error') return '连接需要处理';
   if (peer.connection_state === 'waiting') return '等待设备恢复连接';
   if (peer.last_sync_at_ms === null) return '等待首次数据确认';
@@ -171,6 +171,8 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const currentScope = useRef(scope); currentScope.current = scope;
   const lifecycle = useRef<Life | null>(null);
   const [status, setStatus] = useState<BetaPeerStatus | null>(null);
+  const [statusReadAt, setStatusReadAt] = useState<number | null>(null);
+  const [syncRequest, setSyncRequest] = useState<{ life: Life; deviceId: string; startedAt: number; elapsedMs?: number; outcome?: 'returned' | 'unknown' } | null>(null);
   const [nearby, setNearby] = useState<BetaNearbyCandidate[]>([]);
   const [nearbyError, setNearbyError] = useState('');
   const [error, setError] = useState('');
@@ -214,6 +216,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const observing = useBetaViewActive(visible);
   const now = useBetaNow(observing); const dateMode = useBetaDateDisplayMode();
   const isCurrent = (life: Life) => life.active && lifecycle.current === life && currentScope.current === scope;
+  const currentSync = syncRequest && isCurrent(syncRequest.life) ? syncRequest : null;
   async function refresh(life: Life) {
     if (!peers || !profileId) return;
     const sequence = ++readSequence.current;
@@ -223,6 +226,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
     if (!isCurrent(life) || sequence !== readSequence.current) return;
     if (result.device_id !== deviceId || result.runtime_id !== runtimeId) throw new Error('本机服务已切换，请重新连接后查看同步状态');
     setStatus(result);
+    setStatusReadAt(Date.now());
     setStatusError('');
     const confirmed = result.peers.filter(peer => peer.event_sync === 'complete' && peer.last_sync_at_ms !== null)
       .map(peer => `${peer.device_id}:${peer.last_sync_at_ms}`).sort().join('|');
@@ -481,6 +485,32 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
     // restart the lifecycle or move an old P response into Q.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, observing]);
+  function requestSync(peer: BetaPeer) {
+    if (!peers) return;
+    void perform('sync', async life => {
+      const request = { life, deviceId: peer.device_id, startedAt: Date.now() };
+      const startTick = performance.now();
+      setSyncRequest(request);
+      let outcome: 'returned' | 'unknown' = 'unknown';
+      try { await peers.sync(profileId, peer.device_id); outcome = 'returned'; }
+      finally {
+        if (isCurrent(life)) setSyncRequest({ ...request, elapsedMs: Math.round(performance.now() - startTick), outcome });
+      }
+      try { if (isCurrent(life)) await refresh(life); }
+      catch (failure) { if (isCurrent(life)) setStatusError(errorMessage(failure)); }
+    });
+  }
+
+  function copySyncDiagnostic(peer: BetaPeer) {
+    const request = currentSync?.deviceId === peer.device_id ? currentSync : null;
+    const diagnostic = JSON.stringify({ observed_at_ms: statusReadAt, status_stale: !!statusError,
+      membership: peer.member_state, phase: peer.connection_state, records: peer.event_sync,
+      originals: peer.originals_sync, history_gap_count: peer.history_gaps?.length ?? 0,
+      last_confirmed_at_ms: peer.last_sync_at_ms,
+      manual_request: request && { started_at_ms: request.startedAt, elapsed_ms: request.elapsedMs ?? null, result: request.outcome ?? 'pending' },
+    }, null, 2);
+    void perform('diagnostic', async life => { await copyText(diagnostic); if (isCurrent(life)) setNotice('同步诊断已复制'); });
+  }
   async function perform(label: string, action: (life: Life) => Promise<void>) {
     const life = lifecycle.current;
     if (!peers || !life || operationFlight.current === life || !isCurrent(life)) return;
@@ -826,7 +856,9 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
           {index > 0 && <Divider/>}
           <div className="space-y-2 px-4 py-4">
             <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="break-words text-sm font-medium text-foreground">{peer.effective_alias}</p><p className="mt-1 text-xs text-secondary">实例名来源：{ALIAS_SOURCE_LABEL[peer.alias_source]} · {peerAliasState(peer)}</p><p className="mt-1 text-xs text-secondary">本机备注：<BetaDeviceName localDeviceId={deviceId} deviceId={peer.device_id}/></p><p className="mt-1 text-xs text-secondary">{membershipState(peer)}</p><p className="mt-1 text-xs text-secondary">{peerState(peer)}</p></div>
-              <Button variant="outline" size="sm" disabled={!!operation || !!statusError || !status.network_enabled || peer.member_state !== 'ready'} onClick={() => void perform('sync', async life => { await peers.sync(profileId, peer.device_id); if (isCurrent(life)) await refresh(life); })}>立即同步</Button></div>
+              <Button variant="outline" size="sm" disabled={!!operation || !!statusError || !status.network_enabled || peer.member_state !== 'ready' || peer.connection_state === 'syncing'} onClick={() => requestSync(peer)}>立即同步</Button></div>
+            {currentSync?.deviceId === peer.device_id && <p role="status" className="text-xs text-secondary">{currentSync.outcome === 'unknown' ? '同步请求未确认，可刷新状态后重试' : currentSync.outcome === 'returned' ? '同步请求已返回，以设备状态为准' : '同步请求处理中'}</p>}
+            <Button variant="ghost" size="sm" disabled={!!operation} onClick={() => copySyncDiagnostic(peer)}><Copy size={14} aria-hidden="true"/>复制同步诊断</Button>
             <p className="flex items-center gap-1 text-xs text-muted">数据同步：{peer.last_sync_at_ms === null ? (peer.member_state === 'ready' ? '尚未确认' : peer.member_state === 'pending' ? '等待成员资格确认' : '已停止') : <><span>上次数据同步确认 </span><EventTimestamp timestamp={peer.last_sync_at_ms} now={now} mode={dateMode}/></>}</p>
             {!!peer.history_gaps?.length&&<details className="space-y-2 text-xs text-secondary"><summary className="cursor-pointer">部分历史还不能完整中转（{peer.history_gaps.length} 项）</summary><p>上次同步发现：部分已保存历史的可验证转发前缀尚未补齐。请让仍持有原身份的来源设备用新版上线，或核对来源授权；现有资料保留。已知附件可独立获取。</p>{peer.history_gaps.map(gap=><div key={`${gap.direction}:${gap.origin_device_id}`} className="rounded-lg border border-border-card p-2"><BetaDeviceName localDeviceId={deviceId} deviceId={gap.origin_device_id}/><p>{gap.direction==='to_peer'?'本机 → 对方':'对方 → 本机'} · 保存位置 {gap.materialized_seq} · 可验证转发位置 {gap.available_seq??'尚未建立'}</p></div>)}</details>}
             <details className="text-xs text-muted"><summary className="cursor-pointer py-1">连接详情</summary><dl className="space-y-2 py-2"><div><dt>实例名状态</dt><dd>{peerAliasState(peer)}</dd></div><div><dt>设备身份</dt><dd className="break-all font-mono">{peer.device_id}</dd></div><div><dt>身份指纹</dt><dd className="break-all font-mono">{peer.fingerprint_sha256}</dd></div>{peer.last_error_code && <div><dt>最近错误</dt><dd className="break-all">{peer.last_error_code}</dd></div>}{!!peer.endpoints.length && <div><dt>连接地址</dt><dd className="break-all">{peer.endpoints.join('、')}</dd></div>}</dl>

@@ -67,6 +67,21 @@ class TimeblockEndAlertPlugin(private val activity: Activity) : Plugin(activity)
     handleIntent(activity.intent)
   }
 
+  override fun onResume() {
+    super.onResume()
+    BetaDeadlineAlerts.setForeground(betaSession, true)
+  }
+
+  override fun onPause() {
+    BetaDeadlineAlerts.setForeground(betaSession, false)
+    super.onPause()
+  }
+
+  override fun onDestroy() {
+    BetaDeadlineAlerts.setForeground(betaSession, false)
+    super.onDestroy()
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     BetaDeadlineAlerts.traceHandoff("plugin_new_intent")

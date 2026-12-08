@@ -207,6 +207,11 @@ export class BetaTimeblockController {
   }
 }
 
+export function isSoftCountdownOvertime(active: NonNullable<BetaTimeblockSnapshot['active']>): boolean {
+  return active.phase === 'running' && active.timer.mode === 'count_down'
+    && active.timer.end_mode === 'soft' && active.deadline_reached;
+}
+
 export const MAX_CLOCK_EXTRAPOLATION_MS=2000;
 export function timeblockClock(snapshot:BetaTimeblockSnapshot,elapsedSinceSample:number):{text:string;warning:boolean;endTimeText?:string;stale:boolean}{
   const active=snapshot.active;const elapsed=Math.max(0,elapsedSinceSample);const stale=elapsed>MAX_CLOCK_EXTRAPOLATION_MS;

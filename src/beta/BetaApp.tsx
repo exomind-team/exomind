@@ -32,6 +32,7 @@ import { BetaNowHeader } from './BetaNowHeader';
 import { BetaNowStatusBar } from './BetaNowStatusBar';
 import { useIsDesktop } from '@/ui/app/hooks/useIsDesktop';
 import { BetaNowTimerDock } from './BetaNowTimerDock';
+import { BetaNowQuickStart } from './BetaNowQuickStart';
 import { BetaNowTimerFeedback } from './BetaNowTimerFeedback';
 import { useBetaWorkspacePresentation, type BetaWorkspaceLayout, type BetaWorkspacePresentation } from './workspace-layout';
 import { useBetaViewActive } from './view-activity';
@@ -515,11 +516,12 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const { layout, change: changeLayout } = workspace;
   const [homeMode, setHomeMode] = useBetaHomeMode();
   const [nowDrawer, setNowDrawer] = useState<null | 'records' | 'timer'>(null);
+  const [quickStart, setQuickStart] = useState(false);
   const [timerExpanded, setTimerExpanded] = useState(false);
   const [focusFeedbackRequest, setFocusFeedbackRequest] = useState<{blockId:string;attempt:number}|null>(null);
   const timerStripPosition = useBetaTimerStripPosition();
   const timerStripClick = useBetaTimerStripClick();
-  useEffect(() => { if (timerStripClick === 'ignore') setTimerExpanded(false); }, [timerStripClick]);
+  useEffect(() => { if (timerStripClick === 'ignore') { setTimerExpanded(false); setQuickStart(false); } }, [timerStripClick]);
   useEffect(() => { if (!focus) setTimerExpanded(false); }, [focus]);
   useEffect(() => {
     if (deadlineLocation?.profileId === profileId) setNowDrawer('timer');
@@ -1070,7 +1072,10 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const journalIdleHint = captureStatus === 'idle' && !latestConfirmation && !pending.length
     && !preparingPreSendCurrent && !clipboardBusy && drafts.persistenceState !== 'failed' && !hasDraftContent;
   const timerStrip = focus
-    ? <BetaNowStatusBar controller={focus} onActivate={timerStripClick === 'expand' ? () => setTimerExpanded(true) : undefined}/>
+    ? <BetaNowStatusBar controller={focus} onActivate={timerStripClick === 'expand' ? () => {
+      if (focus.snapshot().remote?.active) { setQuickStart(false); setTimerExpanded(true); }
+      else setQuickStart(open => !open);
+    } : undefined}/>
     : <button type="button" className="beta-now-status idle" data-testid="beta-now-status" onClick={openTimer}>
       <span className="dot" aria-hidden="true"/><b>暂无进行中的时间块</b><span className="spacer"/><span className="beta-now-status-text">打开</span>
     </button>;
@@ -1172,6 +1177,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       </div>
     </div>
     {timerStripPosition === 'bottom' && !timerExpanded && timerStrip}
+    {quickStart && focus && !nowDrawer && <BetaNowQuickStart controller={focus}
+      onClose={()=>setQuickStart(false)} onDetails={()=>{setQuickStart(false);openTimer();}}/>}
     <div className="beta-now-drawer-backdrop" hidden={!nowDrawer} aria-hidden={!nowDrawer}
       onClick={()=>setNowDrawer(null)} role="presentation">
       <aside className="beta-now-drawer" role="dialog" aria-modal="true" aria-label={nowDrawer==='timer'?'时间块':'记录选项'}
@@ -1244,7 +1251,6 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
             {focus
               ? <BetaFocusTimer controller={focus} client={client} profileId={profileId} visible={visible && nowDrawer==='timer'}
                 onCommitted={()=>setRevision(value=>value+1)} onOpenSync={onOpenSync}
-                feedbackRequest={focusFeedbackRequest??undefined}
                 handoffTarget={visible && nowDrawer==='timer' && deadlineLocation?.profileId===profileId?deadlineLocation:undefined}
                 onHandoffReady={(id,hint,attempt)=>{
                   const region=dropRoot.current?.querySelector<HTMLElement>('section[aria-label="时间块"]');

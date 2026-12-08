@@ -7,6 +7,9 @@ android {
     namespace = "app.tauri.exomindtimeblockendalert"
     compileSdk = 36
 
+    // The same source audio is used by the desktop WebView and Android MediaPlayer.
+    sourceSets.getByName("main").assets.srcDir("../../../src/assets/sounds/timer-end")
+
     defaultConfig {
         minSdk = 24
         consumerProguardFiles("consumer-rules.pro")

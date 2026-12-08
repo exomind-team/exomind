@@ -45,6 +45,8 @@ export interface BetaMockProfileOptions {
   seedTexts?: readonly string[];
   /** Deterministic journal fixture used only by the dev visual run. */
   visual?: boolean;
+  /** Short countdown fixture driven by the caller's controllable clock. */
+  visualDeadlineDurationMs?: number;
   clientOverrides?: Partial<BetaClient>;
   peers?: BetaPeersClient | null;
   handoffs?: BetaDeadlineHandoffsClient | null;
@@ -311,13 +313,15 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
       });
     }
     const state = timeblocksByProfile.get(profileId)!;
+    const remainingMs = options.visualDeadlineDurationMs ?? 12 * 60_000;
+    const workMs = options.visualDeadlineDurationMs === undefined ? 15 * 60_000 : 0;
     state.active = {
       block_id: id(), name: '资料整理', note: '',
-      timer: { mode: 'count_down', duration_ms: 27 * 60_000, end_mode: 'soft' },
-      phase: 'running', work_ms: 15 * 60_000, deadline_reached: false,
+      timer: { mode: 'count_down', duration_ms: workMs + remainingMs, end_mode: 'soft' },
+      phase: 'running', work_ms: workMs, deadline_reached: false,
       deadline: {
         deadline_id: id(), generation: 1, owner_device_id: deviceId, owner_generation: 1,
-        due_at_ms: base + 12 * 60_000, remaining_ms: 12 * 60_000, end_mode: 'soft', eligible: true,
+        due_at_ms: base + remainingMs, remaining_ms: remainingMs, end_mode: 'soft', eligible: true,
       },
     };
   } else {
@@ -340,12 +344,25 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
   const timeblocks: BetaTimeblockClient = {
     async snapshot(requestedProfileId): Promise<BetaTimeblockSnapshot> {
       const state = timeblockState(requestedProfileId);
+      const observedAt = now();
+      const block = state.active;
+      const deadline = block?.deadline;
+      let active = block;
+      if (options.visualDeadlineDurationMs !== undefined && block?.phase === 'running' && deadline && block.timer.mode === 'count_down') {
+        const remaining = deadline.due_at_ms - observedAt;
+        if (remaining <= 0 && !block.deadline_reached) {
+          state.active = { ...block, deadline_reached: true };
+          state.revision++;
+        }
+        active = { ...state.active!, work_ms: Math.max(0, block.timer.duration_ms - remaining),
+          deadline: { ...deadline, remaining_ms: Math.max(0, remaining) } };
+      }
       return {
         profile_id: requestedProfileId,
         revision: digestHex({ revision: state.revision, heads: state.heads, active: state.active, pendingFeedback: [...state.pendingFeedback].sort() }),
-        heads: [...state.heads], active: state.active ? clone(state.active) : null,
+        heads: [...state.heads], active: active ? clone(active) : null,
         pending_feedback: [...state.pendingFeedback],
-        clock: { server_now_ms: now(), epoch_changed: false, wall_clock_moved_back: false },
+        clock: { server_now_ms: observedAt, epoch_changed: false, wall_clock_moved_back: false },
       };
     },
     async command(command: BetaTimeblockCommand): Promise<BetaReceipt> {
@@ -364,7 +381,7 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
       } else if (action.kind === 'resume' && state.active?.block_id === action.block_id) {
         state.active = { ...state.active, phase: 'running', deadline: state.active.deadline ? { ...state.active.deadline, eligible: true } : null };
       } else if (action.kind === 'end_action' && state.active?.block_id === action.block_id) {
-        state.active = { ...state.active, phase: 'feedback_pending' };
+        state.active = { ...state.active, phase: 'feedback_pending', deadline: null };
         state.pendingFeedback.add(action.block_id);
       } else if (action.kind === 'submit_feedback') {
         state.pendingFeedback.delete(action.block_id);

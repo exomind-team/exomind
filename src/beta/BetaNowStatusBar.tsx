@@ -1,12 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { BetaTimeblockController } from './timeblocks-controller';
+import { isSoftCountdownOvertime, type BetaTimeblockController } from './timeblocks-controller';
 import type { BetaActiveBlock } from './timeblocks-types';
 import { isBetaVisualMode } from './visual-mode';
 
 function remainingLabel(active: BetaActiveBlock): string {
   if (active.timer.mode === 'count_up') return '已专注';
-  const left = Math.max(0, active.timer.duration_ms - active.work_ms);
-  return left <= 0 && active.timer.end_mode === 'soft' ? '已超时' : '剩余';
+  return isSoftCountdownOvertime(active) ? '到点继续' : '剩余';
 }
 
 /** Compact timeblock strip. It is a read-only projection; `onActivate` adds
@@ -46,7 +45,7 @@ export function BetaNowStatusBar({ controller, onActivate }: {
   const className = `beta-now-status${active ? '' : ' idle'}${onActivate ? '' : ' passive'}`;
   const ariaLabel = active
     ? `时间块 ${active.name}，${clockText}，${statusText}，${confirmedLabel}${onActivate ? '，点击展开计时卡' : ''}`
-    : '时间块空闲';
+    : onActivate ? '时间块空闲，快速启动' : '时间块空闲';
   const content = <>
     <span className="dot" aria-hidden="true" />
     {active ? <>
@@ -59,7 +58,7 @@ export function BetaNowStatusBar({ controller, onActivate }: {
     </> : <>
       <b>暂无进行中的时间块</b>
       <span className="spacer" />
-      {onActivate && <span className="beta-now-status-text">打开</span>}
+      {onActivate && <span className="beta-now-status-text">快速启动</span>}
     </>}
   </>;
   return onActivate

@@ -95,8 +95,9 @@ export function describeTrigger(rule: ReminderRule): string {
   if (rule.trigger.kind === 'idle_day') return `每天 ${rule.trigger.atLocalTime} 空闲检查`;
   const offset = rule.trigger.offsetSeconds;
   if (offset === 0) return '到点提醒';
-  if (offset < 0) return `提前 ${Math.abs(offset) / 60} 分钟`;
-  return `延后 ${offset / 60} 分钟`;
+  const seconds = Math.abs(offset);
+  const duration = seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+  return `${offset < 0 ? '提前' : '延后'} ${duration}`;
 }
 
 export function describeConditions(rule: ReminderRule): string {

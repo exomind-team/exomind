@@ -394,6 +394,25 @@ describe('Invitation preview connectivity and membership labels',()=>{
     expect(screen.getAllByText(/名称与设备身份已通过完整同步确认/).length).toBeGreaterThan(0);
     expect(screen.queryByText('连接成功')).not.toBeInTheDocument();
   });
+  it('shows the manual request until the peer status confirms an actual sync stage', async () => {
+    const client = peers();
+    const flight = deferred<void>();
+    client.sync.mockReturnValueOnce(flight.promise);
+    const peer = { device_id:B, fingerprint_sha256:'a'.repeat(64), effective_alias:'Tablet', alias_source:'custom', alias_verification:'signed', alias_confirmed_at_ms:null, member_generation:2, member_state:'ready', connection_state:'idle', endpoints:['10.0.0.2:43344'], last_sync_at_ms:null, last_error_code:null, event_sync:'pending', originals_sync:'unknown' } as const;
+    const base = { ...status(Q), network_enabled: true, peers: [{ ...peer, endpoints: [...peer.endpoints] }] };
+    client.status.mockResolvedValue(base);
+    const copyText = vi.fn(async () => {});
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    fireEvent.click(await screen.findByRole('button', { name: '立即同步' }));
+    expect(screen.getByText('同步请求处理中')).toBeInTheDocument();
+    client.status.mockResolvedValue({ ...base, peers: [{ ...base.peers[0], connection_state: 'syncing' }] });
+    await act(async () => flight.resolve());
+    expect(await screen.findByText('正在同步记录')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '复制同步诊断' }));
+    const diagnostic = await waitFor(() => { expect(copyText).toHaveBeenCalledOnce(); return copyText.mock.calls[0]; });
+    expect(diagnostic).toEqual([expect.stringContaining('syncing')]);
+    expect(diagnostic).not.toEqual([expect.stringContaining('10.0.0.2')]);
+  });
   it('shows accepted membership and data-sync confirmation independently of a still-connecting link',async()=>{
     const client=peers();
     client.status.mockResolvedValue({

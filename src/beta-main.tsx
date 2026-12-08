@@ -16,16 +16,29 @@ import './beta/beta-now.css';
 document.documentElement.classList.add('beta-ui');
 const visualMode = initBetaVisualMode(window.location.search, import.meta.env.DEV);
 const mockMode = isBetaMockProfileRequested(window.location.search, import.meta.env.DEV) || visualMode;
+const audibleDemo = visualMode && new URLSearchParams(location.search).get('mockDeadline') === 'audio';
+const AudibleDeadlineDemo = React.lazy(() => import('./beta/BetaMockDeadlineDemo').then(module => ({ default: module.BetaMockDeadlineDemo })));
 
 function BetaEntry() {
   const [mockError, setMockError] = React.useState('');
   const [mockProfile, setMockProfile] = React.useState<BetaMockProfile | null>(null);
+  const demoStartedAt = React.useRef<number>();
   const display = useMobileDisplayWarning(!mockMode);
   React.useEffect(() => {
     if (!mockMode) return;
     let active = true;
     void import('./beta/dev-mock-profile').then(({ createBetaMockProfile }) => {
-      if (active) setMockProfile(createBetaMockProfile(visualMode ? { visual: true, now: () => BETA_VISUAL_NOW_MS } : undefined));
+      if (!active) return;
+      const deadlineScenario = visualMode && new URLSearchParams(window.location.search).get('mockDeadline') === '1';
+      const startedAt = performance.now();
+      demoStartedAt.current = undefined;
+      setMockProfile(createBetaMockProfile(visualMode ? {
+        visual: true,
+        now: () => BETA_VISUAL_NOW_MS + Math.floor(audibleDemo
+          ? demoStartedAt.current === undefined ? 0 : performance.now() - demoStartedAt.current
+          : deadlineScenario ? performance.now() - startedAt : 0),
+        visualDeadlineDurationMs: audibleDemo ? 15_000 : deadlineScenario ? 10_000 : undefined,
+      } : undefined));
     }).catch(error => { if (active) setMockError(errorMessage(error)); });
     return () => { active = false; };
   }, []);
@@ -46,6 +59,9 @@ function BetaEntry() {
         重置测试档案
       </button>
     </div>}
+    {audibleDemo && mockProfile && <React.Suspense fallback={null}>
+      <AudibleDeadlineDemo profile={mockProfile} startClock={() => { demoStartedAt.current = performance.now(); }}/>
+    </React.Suspense>}
     <div className="min-h-0 flex-1"><BetaApp key={mockProfile?.instanceId ?? 'live'} client={mockProfile?.client}
       sourceStore={mockProfile?.sourceStore} intentJournal={mockProfile?.intentJournal}
       peers={mockProfile?.peers} handoffs={mockProfile?.handoffs} shareHandoffs={mockProfile?.shareHandoffs}/></div>

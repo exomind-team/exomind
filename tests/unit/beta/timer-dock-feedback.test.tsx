@@ -16,6 +16,20 @@ async function activeController() {
 }
 
 describe('timer dock feedback stays in place', () => {
+  it('distinguishes a confirmed soft deadline from a countdown awaiting confirmation', async () => {
+    const { owner, client } = await activeController();
+    const snapshot = activeSnapshot();
+    const active = { ...snapshot.active!, work_ms: 1000, timer: { mode: 'count_down', duration_ms: 1000, end_mode: 'soft' } as const, deadline: null };
+    client.timeblocks.snapshot.mockResolvedValue({ ...snapshot, active });
+    await owner.refresh();
+    const ui = render(<BetaNowTimerDock controller={owner} onCollapse={vi.fn()} onRequestFeedback={vi.fn()} />);
+    try {
+      expect(screen.queryByText(/到点继续/)).not.toBeInTheDocument();
+      client.timeblocks.snapshot.mockResolvedValue({ ...snapshot, active: { ...active, deadline_reached: true } });
+      await waitFor(async () => { await owner.refresh(); expect(screen.getByText(/到点继续/)).toBeVisible(); });
+      expect(screen.getByRole('button', { name: '结束时间块并填写反馈' })).toBeEnabled();
+    } finally { ui.unmount(); await owner.close(); }
+  });
   // This pins the reported bug: the dock reports the request upward and must
   // never be the thing that opens a drawer.
   it('hands the feedback request upward without opening the drawer', async () => {

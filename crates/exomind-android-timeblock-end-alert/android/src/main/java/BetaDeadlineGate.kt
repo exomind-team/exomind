@@ -4,6 +4,7 @@ package app.tauri.exomindtimeblockendalert
 internal class BetaDeadlineGate {
   private var session = ""
   fun activate(token: String) { require(token.isNotEmpty()); session=token }
+  fun isCurrent(token: String): Boolean = token == session
   fun check(token: String, expiresElapsed: Long, nowElapsed: Long) {
     require(token==session && expiresElapsed>0 && nowElapsed<=expiresElapsed) { "stale deadline alert request" }
   }

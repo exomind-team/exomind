@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -45,6 +46,46 @@ object BetaDeadlineAlerts {
   private const val MAX_RECEIPTS = 4096
   private val gate=BetaDeadlineGate()
   private var handoffFailure=false
+  private var foreground = false
+  private val foregroundPlayers = mutableSetOf<MediaPlayer>()
+
+  @Synchronized
+  private fun releaseForegroundPlayer(player: MediaPlayer) {
+    if (foregroundPlayers.remove(player)) player.release()
+  }
+
+  @Synchronized
+  internal fun setForeground(token: String, visible: Boolean) {
+    if (gate.isCurrent(token)) foreground = visible
+  }
+
+  private fun playForegroundSound(context: Context): Boolean {
+    if (!foreground) return false
+    val audio = context.getSystemService(AudioManager::class.java) ?: return false
+    if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL || audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) == 0) return false
+    val notifications = context.getSystemService(NotificationManager::class.java) ?: return false
+    if (notifications.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) return false
+    val player = MediaPlayer()
+    foregroundPlayers.add(player)
+    return try {
+      player.setAudioAttributes(AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build())
+      context.assets.openFd("timer-end-dang.ogg").use { asset ->
+        player.setDataSource(asset.fileDescriptor, asset.startOffset, asset.length)
+      }
+      player.setOnCompletionListener(::releaseForegroundPlayer)
+      player.setOnErrorListener { failed, _, _ -> releaseForegroundPlayer(failed); true }
+      player.prepare()
+      player.start()
+      true
+    } catch (error: Exception) {
+      releaseForegroundPlayer(player)
+      Log.w("ExoMindBetaDeadline", "foreground cue could not start", error)
+      false
+    }
+  }
   @Synchronized fun noteHandoffFailure() { handoffFailure=true }
   internal fun traceHandoff(stage:String,handoffId:String?=null,profileId:String?=null,blockId:String?=null,deadlineId:String?=null) {
     if(!stage.matches(Regex("[a-z_]{1,48}")))return
@@ -174,6 +215,7 @@ object BetaDeadlineAlerts {
     require(known.length()<=MAX_RECEIPTS) { "deadline source capacity" }
     check(prefs(context).edit().putString("delivered_scopes",known.toString()).commit()) { "deadline source persistence failed" }
     gate.activate(token)
+    foreground = false
     save(context,JSONObject())
     old.keys().asSequence().toList().forEach { manager(context)?.cancel(alarm(context,it)) }
   }
@@ -265,9 +307,28 @@ object BetaDeadlineAlerts {
     if(delivered.contains(id) || delivered.size>=MAX_RECEIPTS)return
     val now=SystemClock.elapsedRealtime()
     if(!entry.optBoolean("completed") && entry.getLong("trigger")>now) { schedule(context,id,entry.getLong("trigger"));return }
-    if (!ensureNotificationChannel(context)) return
+    if (!deliverDeadlineAlert(
+        playForegroundSound = { playForegroundSound(context) },
+        postNotification = { silent -> postNotification(context, id, entry, silent) },
+      )) return
+
+    delivered.add(id)
+    val known=scopes(context)
+    known.put(id,JSONObject().put("profile",entry.getString("profile")).put("block",entry.getString("block")))
+    require(known.length()<=MAX_RECEIPTS) { "deadline source capacity" }
+    entry.remove("blockName")
+    entry.remove("blockNote")
+    check(prefs(context).edit()
+      .putString("alerts",alerts.toString())
+      .putStringSet("delivered",delivered)
+      .putString("delivered_scopes",known.toString())
+      .commit()) { "deadline receipt persistence failed" }
+    manager(context)?.cancel(alarm(context,id))
+  }
+
+  private fun postNotification(context: Context, id: String, entry: JSONObject, silent: Boolean): Boolean {
+    if (!ensureNotificationChannel(context) || !notificationAllowed(context)) return false
     val notifications=NotificationManagerCompat.from(context)
-    if(!notificationAllowed(context))return
     val launch=Intent(context,BetaDeadlineHandoffActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     // Scope extras are hints for presentation, never Core commands or authority.
     launch.putExtra("betaProfileId",entry.getString("profile")).putExtra("betaBlockId",entry.getString("block"))
@@ -288,31 +349,15 @@ object BetaDeadlineAlerts {
       .setContentTitle(notificationText.title).setContentText(notificationText.body)
       .setCategory(NotificationCompat.CATEGORY_REMINDER).setPriority(NotificationCompat.PRIORITY_HIGH)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setContentIntent(open).setAutoCancel(true)
-    if (soundPolicy.applyDefaultSystemSoundToLegacyNotification) {
+    if (silent) {
+      builder.setSilent(true)
+    } else if (soundPolicy.applyDefaultSystemSoundToLegacyNotification) {
       defaultSound?.let { builder.setSound(it, AudioManager.STREAM_NOTIFICATION) }
     }
-    val notification=builder.build()
-    try {
-      notifications.notify("beta-deadline-$id",0,notification)
-      delivered.add(id)
-      val known=scopes(context)
-      known.put(id,JSONObject().put("profile",entry.getString("profile")).put("block",entry.getString("block")))
-      require(known.length()<=MAX_RECEIPTS) { "deadline source capacity" }
-      if (betaDeadlineStoredNotificationText(
-        entry.optString("blockName", ""),
-        entry.optString("blockNote", ""),
-        delivered = true,
-      ) == null) {
-        entry.remove("blockName")
-        entry.remove("blockNote")
-      }
-      check(prefs(context).edit()
-        .putString("alerts",alerts.toString())
-        .putStringSet("delivered",delivered)
-        .putString("delivered_scopes",known.toString())
-        .commit()) { "deadline receipt persistence failed" }
-    } catch (_: SecurityException) { return }
-    manager(context)?.cancel(alarm(context,id))
+    return try {
+      notifications.notify("beta-deadline-$id", 0, builder.build())
+      true
+    } catch (_: SecurityException) { false }
   }
   @Synchronized
   fun rescheduleAfterBoot(context: Context) {

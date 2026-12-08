@@ -55,7 +55,7 @@ test.describe('timer card feedback stays in place', () => {
     expect(layers.dialogZ).toBeGreaterThan(81);
   });
 
-  test('accepts typed feedback and never submits while controls are blocked', async ({ page }) => {
+  test('accepts typed feedback and enables submission after ending the action', async ({ page }) => {
     await openMockPage(page);
     const dock = await openTimerCard(page);
     test.skip(!(await dock.count()), 'mock profile has no active block');
@@ -65,9 +65,7 @@ test.describe('timer card feedback stays in place', () => {
     await expect(form).toBeVisible();
     await form.fill('端到端验证：计时卡就地反馈');
     await expect(form).toHaveValue('端到端验证：计时卡就地反馈');
-    // In the visual fixture the timeblock history is intentionally incomplete,
-    // so controls stay blocked. Submitting must remain disabled rather than
-    // silently sending a command whose result the user cannot see.
-    await expect(page.getByTestId('new-focus-feedback-confirm').filter({ visible: true }).first()).toBeDisabled();
+    await expect(page.getByRole('dialog', { name: '结束反馈' })).toHaveCount(1);
+    await expect(page.getByTestId('new-focus-feedback-confirm').filter({ visible: true }).first()).toBeEnabled();
   });
 });
