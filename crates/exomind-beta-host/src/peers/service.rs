@@ -24,6 +24,9 @@ pub enum PeerServiceKind {
     Sync,
     Probe,
     Originals,
+    /// Hand one signed invitation to the exact device it names. Delivery only:
+    /// no membership, route, grant or profile fact is written on either side.
+    Invite,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,7 +166,9 @@ fn decode_header(bytes: &[u8], negotiated: PeerServiceVersion) -> Result<Decoded
         Some(PROTOCOL_V2) if negotiated == PeerServiceVersion::V2 => {
             let header: HeaderV2 =
                 serde_json::from_slice(bytes).map_err(|_| HostError::InvalidRequest)?;
-            if !matches!(header.service, PeerServiceKind::Join) {
+            // V2 exists to carry candidate addresses for a pre-membership
+            // service. Only Join and Invite run before membership exists.
+            if !matches!(header.service, PeerServiceKind::Join | PeerServiceKind::Invite) {
                 return Err(HostError::PeerProtocolMismatch);
             }
             let candidates = super::transport::validate_service_candidates(&header.candidates)?;
@@ -254,6 +259,8 @@ pub enum PeerServiceOutcome {
         device_id: DeviceId,
         result: OriginalTransferResult,
     },
+    /// One signed invitation arrived for this device. Nothing was authorized.
+    InvitationReceived,
 }
 fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
@@ -459,6 +466,13 @@ impl BetaHost {
                     return Err(HostError::InvalidRequest);
                 }
             }
+            // A delivery is addressed to a device, not authorized by a profile:
+            // the recipient has no membership yet, which is the whole point.
+            PeerServiceKind::Invite => {
+                if profile.is_some() || target.is_none() {
+                    return Err(HostError::InvalidRequest);
+                }
+            }
             _ => {
                 self.peer_profile_scope(
                     channel,
@@ -586,6 +600,17 @@ impl BetaHost {
                     )?;
                 }
                 Ok(PeerServiceOutcome::Joined(status))
+            }
+            PeerServiceKind::Invite => {
+                // `target_device` is a delivery address, not a profile scope:
+                // the recipient has no membership yet, so there is nothing to
+                // qualify beyond the pinned channel itself.
+                if header.target_device != Some(self.device_id) || header.profile_id.is_some() {
+                    return Err(HostError::PeerMembershipDenied);
+                }
+                self.accept_invitation_delivery_over_transport(owner, &channel, authenticated_pin)
+                    .await?;
+                Ok(PeerServiceOutcome::InvitationReceived)
             }
             PeerServiceKind::Sync | PeerServiceKind::Probe | PeerServiceKind::Originals => {
                 if header.target_device != Some(self.device_id) {

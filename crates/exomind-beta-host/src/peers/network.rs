@@ -2006,6 +2006,88 @@ impl PeerNetwork {
             },
         )
     }
+    /// Hand one invitation to one already-discovered device.
+    ///
+    /// This is the "直接邀请" path: the user picked a candidate in the UI, so
+    /// that click authorizes the send. The dial is pinned to the candidate's
+    /// fingerprint *before* the invitation is written, so a wrong address can
+    /// never learn the secret. Delivery is not authorization: the recipient
+    /// still decides, and nothing here writes membership or routes.
+    pub async fn deliver_invitation(
+        self: &Arc<Self>,
+        invitation: &PeerInvitation,
+        recipient: DeviceId,
+        recipient_fingerprint_sha256: &str,
+        address: SocketAddr,
+    ) -> Result<(), HostError> {
+        let pin = super::PeerPin::from_sha256(recipient_fingerprint_sha256)?;
+        self.set_enabled(true).await?;
+        let (cancel, generation) = {
+            let running = self.lifecycle.lock().await;
+            let cancel = running
+                .as_ref()
+                .ok_or(HostError::PeerTransportUnavailable)?
+                .cancel
+                .clone();
+            let generation = self
+                .shared
+                .lock()
+                .map_err(|_| HostError::StatePoisoned)?
+                .generation;
+            (cancel, generation)
+        };
+        let channel = self
+            .host
+            .connect_peer_transport(
+                &self.owner,
+                address,
+                pin,
+                PeerTransportOptions {
+                    handshake_timeout: Duration::from_secs(3),
+                    channel_lifetime: Duration::from_secs(30),
+                },
+                cancel,
+            )
+            .await?;
+        // A migrated network generation must not deliver into a stale world.
+        if self
+            .shared
+            .lock()
+            .map_err(|_| HostError::StatePoisoned)?
+            .generation
+            != generation
+        {
+            let _ = channel.close().await;
+            return Err(HostError::PeerCancelled);
+        }
+        self.host
+            .select_peer_service(
+                &self.owner,
+                &channel,
+                PeerServiceKind::Invite,
+                None,
+                Some(recipient),
+                0,
+            )
+            .await?;
+        // The delivery body follows the service header on the same frame
+        // stream; both halves stay bounded by the channel's own deadline.
+        self.host
+            .deliver_invitation_over_transport(channel, recipient, invitation)
+            .await
+    }
+
+    /// Invitations other devices handed to this one and nobody decided yet.
+    pub fn received_invitations(&self) -> Vec<super::ReceivedInvitation> {
+        self.host.peers.inbox.list()
+    }
+    pub fn take_received_invitation(&self, id: Uuid) -> Option<String> {
+        self.host.peers.inbox.take(id).map(|entry| entry.invitation_text)
+    }
+    pub fn decline_received_invitation(&self, id: Uuid) -> bool {
+        self.host.peers.inbox.remove(id)
+    }
+
     pub async fn join(
         self: &Arc<Self>,
         invitation: &PeerInvitation,
@@ -2799,6 +2881,7 @@ impl Worker {
             } => {
                 self.touch((profile_id, device_id), generation);
             }
+            PeerServiceOutcome::InvitationReceived => {}
             PeerServiceOutcome::Joined(status) => {
                 let peer = if status.issuer_device_id == self.host.device_id {
                     status.joiner_device_id

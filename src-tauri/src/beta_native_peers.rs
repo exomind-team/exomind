@@ -512,6 +512,134 @@ pub(super) async fn beta_peer_remove_member(
     .await
 }
 
+/// Hand one signed invitation to one already-discovered device.
+///
+/// The user's click is the authorization for the send. The address is dialed
+/// with the candidate's own fingerprint as the pin, so the secret only reaches
+/// the device the user picked. Delivery is not acceptance: the recipient still
+/// decides on its own side.
+#[tauri::command]
+pub(super) async fn beta_peer_send_invitation(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    peer_device_id: DeviceId,
+    fingerprint_sha256: String,
+    address: String,
+) -> Result<InvitationView, JoinCommandFailure> {
+    trusted_window(&window, state.inner()).map_err(JoinCommandFailure::from_failure)?;
+    let address = address
+        .trim()
+        .parse::<std::net::SocketAddr>()
+        .map_err(|_| {
+            JoinCommandFailure::from_failure(Failure::from(HostError::InvalidRequest))
+        })?;
+    if let Some(rejection) = dial_address_rejection(address) {
+        return Err(rejection);
+    }
+    if fingerprint_sha256.len() != 64
+        || !fingerprint_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(JoinCommandFailure::from_failure(Failure::from(
+            HostError::InvalidRequest,
+        )));
+    }
+    let issued = state
+        .peers
+        .create_invitation(profile_id)
+        .await
+        .map_err(|error| JoinCommandFailure::from_host(error, Vec::new()))?;
+    let invite = issued
+        .invitation
+        .ok_or_else(|| JoinCommandFailure::from_failure(Failure::from(HostError::PeerMembershipConflict)))?;
+    state
+        .peers
+        .deliver_invitation(
+            &invite,
+            peer_device_id,
+            &fingerprint_sha256,
+            address,
+        )
+        .await
+        .map_err(|error| JoinCommandFailure::from_host(error, Vec::new()))?;
+    Ok(InvitationView {
+        invitation_text: serde_json::to_string(&invite)
+            .map_err(|_| JoinCommandFailure::from_failure(Failure::from(HostError::InvalidRequest)))?,
+        invitation_id: invite.offer.invitation_id,
+        expires_at_ms: invite.offer.expires_at_unix_ms,
+        local_addresses: state
+            .peers
+            .shareable_addresses()
+            .map_err(|error| JoinCommandFailure::from_host(error, Vec::new()))?
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    })
+}
+
+/// Invitations other devices handed to this one and nobody decided yet.
+/// The text never crosses the boundary here: accepting fetches it by id.
+#[tauri::command]
+pub(super) async fn beta_peer_received_invitations(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+) -> Result<Vec<exomind_beta_host::ReceivedInvitation>, Failure> {
+    trusted_window(&window, state.inner())?;
+    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(HostError::Stopped.into());
+    }
+    Ok(state.peers.received_invitations())
+}
+
+/// Take one delivered invitation out of the inbox and hand back its text, so
+/// the ordinary inspect/join path is still the only way to actually join.
+#[tauri::command]
+pub(super) async fn beta_peer_accept_received_invitation(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    invitation_id: Uuid,
+) -> Result<InvitationView, Failure> {
+    trusted_window(&window, state.inner())?;
+    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(HostError::Stopped.into());
+    }
+    let text = state
+        .peers
+        .take_received_invitation(invitation_id)
+        .ok_or(HostError::NotFound)?;
+    let invite = invitation(&text)?;
+    Ok(InvitationView {
+        invitation_text: text,
+        invitation_id: invite.offer.invitation_id,
+        expires_at_ms: invite.offer.expires_at_unix_ms,
+        local_addresses: state
+            .peers
+            .shareable_addresses()
+            .map_err(Failure::from)?
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    })
+}
+
+#[tauri::command]
+pub(super) async fn beta_peer_decline_received_invitation(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    invitation_id: Uuid,
+) -> Result<(), Failure> {
+    trusted_window(&window, state.inner())?;
+    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(HostError::Stopped.into());
+    }
+    if !state.peers.decline_received_invitation(invitation_id) {
+        return Err(HostError::NotFound.into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(super) async fn beta_peer_original_status(
     window: WebviewWindow,

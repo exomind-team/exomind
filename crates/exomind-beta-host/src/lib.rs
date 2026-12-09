@@ -64,7 +64,7 @@ pub use peers::{
     PeerOriginalStatus, PeerPin, PeerProbe,
     PeerReadyAcknowledgement, PeerReadyReceipt, PeerRejoinExpectation, PeerServiceKind,
     PeerServiceOutcome, PeerSyncOptions, PeerSyncResult, PeerTransportListener,
-    PeerTransportOptions, ScanScope,
+    PeerTransportOptions, ReceivedInvitation, ScanScope,
 };
 pub mod diagnostics;
 #[cfg(test)]
@@ -752,6 +752,9 @@ impl BetaHost {
             .wait_empty(deadline.saturating_duration_since(std::time::Instant::now()))?;
         self.peers
             .wait_empty(deadline.saturating_duration_since(std::time::Instant::now()))?;
+        // Delivered invitations carry a one-time secret; undecided ones must
+        // not survive a stop that is already tearing the Host down.
+        self.peers.clear_inbox();
         // A timeout deliberately retains resources/the root lock: an old read
         // connection must not coexist with a newly opened host for this root.
         self.state()?.resources.take();

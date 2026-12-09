@@ -33,6 +33,8 @@ pub use network::{
 mod service;
 pub use network_store::{MAX_ENVIRONMENT_ALIAS_CHARS, PeerNetworkSettings};
 pub use service::{PeerProbe, PeerServiceKind, PeerServiceOutcome};
+mod invitation_delivery;
+pub use invitation_delivery::ReceivedInvitation;
 mod synchronization;
 pub use synchronization::{PeerSnapshot, PeerSyncOptions, PeerSyncResult};
 mod membership;
@@ -126,6 +128,10 @@ pub(crate) struct Runtime {
     counts: Mutex<Counts>,
     idle: Condvar,
     connections: Arc<tokio::sync::Semaphore>,
+    /// Invitations other devices handed to this one and nobody has decided on
+    /// yet. Memory-only on purpose: an undecided delivery carries a one-time
+    /// secret and must not outlive the Host.
+    pub(super) inbox: invitation_delivery::InvitationInbox,
 }
 struct Lease {
     runtime: Arc<Runtime>,
@@ -138,6 +144,7 @@ impl Default for Runtime {
             counts: Mutex::new(Counts::default()),
             idle: Condvar::new(),
             connections: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
+            inbox: invitation_delivery::InvitationInbox::default(),
         }
     }
 }
@@ -162,6 +169,10 @@ impl Runtime {
     }
     pub(crate) fn request_stop(&self) {
         self.cancel.cancel();
+    }
+    /// Undecided deliveries hold a one-time secret; drop them at shutdown.
+    pub(crate) fn clear_inbox(&self) {
+        self.inbox.clear();
     }
     pub(crate) fn set_listener_address(&self, address: SocketAddr) -> Result<(), HostError> {
         let mut counts = self.counts.lock().map_err(|_| HostError::StatePoisoned)?;
