@@ -135,12 +135,18 @@ export function BetaEnvironmentAliasSetting({
   }
 
   const saveDisabled = busy !== null || draft.trim().length === 0;
+  // A failed read leaves the user with no name and no way in. Offer the manual
+  // entry anyway: the save path re-checks the device, so a genuinely switched
+  // host still refuses instead of writing a name onto the wrong device.
+  const manualEntry = !alias && editing;
   return <SettingsSection title="本机外心实例名">
     <SettingRow
       icon={<Waypoints className="size-4 text-muted" />}
       label="其他设备看到的名称"
       right={!editing && alias ? <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => { setEditing(true); setNotice(''); }}>
         <Pencil size={14} />编辑名称
+      </Button> : !editing && !alias && error ? <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => { setEditing(true); setDraft(''); setError(''); setFailedAction(null); setNotice(''); }}>
+        <Pencil size={14} />手动命名
       </Button> : undefined}
     />
     <div className="space-y-3 px-4 pb-4">
@@ -185,7 +191,38 @@ export function BetaEnvironmentAliasSetting({
           </Button>}
         </div>
       </div>}
-      {error && <div className="space-y-2 rounded-lg border border-border-card p-3">
+      {manualEntry && <div className="space-y-2">
+        <label htmlFor="beta-environment-alias-manual" className="text-xs font-medium text-foreground">手动命名本机外心</label>
+        <Input
+          id="beta-environment-alias-manual"
+          aria-label="手动命名本机外心"
+          value={draft}
+          maxLength={64}
+          placeholder="例如：书桌上的台式机"
+          autoFocus
+          onChange={event => setDraft(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !saveDisabled) {
+              event.preventDefault();
+              void save(draft);
+            } else if (event.key === 'Escape' && busy === null) {
+              setEditing(false);
+              setDraft('');
+            }
+          }}
+        />
+        <p className="text-xs leading-relaxed text-secondary">
+          名称读不出来时可以先手动填一个；保存会重新核对本机设备身份，对不上就不会写入。
+          这只是展示门面，不替代设备身份或档案授权。
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={saveDisabled} onClick={() => void save(draft)}>
+            <Check size={14} />{busy === 'save' ? '正在保存…' : '保存名称'}
+          </Button>
+          <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => { setEditing(false); setDraft(''); }}>取消</Button>
+        </div>
+      </div>}
+      {error && !manualEntry && <div className="space-y-2 rounded-lg border border-border-card p-3">
         <p role="alert" className="text-sm text-destructive">实例名操作失败：{error}</p>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" disabled={busy !== null} onClick={retry}>
@@ -196,6 +233,7 @@ export function BetaEnvironmentAliasSetting({
           </Button>
         </div>
       </div>}
+      {error && manualEntry && <p role="alert" className="text-sm text-destructive">实例名保存失败：{error}</p>}
       {notice && <p role="status" className="text-sm text-secondary">{notice}</p>}
     </div>
   </SettingsSection>;

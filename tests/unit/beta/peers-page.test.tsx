@@ -29,31 +29,31 @@ function peers(){return{
 const props={profileId:Q,profileName:'原档案Q',runtimeId:R,deviceId:D};
 
 describe('Beta device joining UI',()=>{
-  it('requires confirmation before reading clipboard text and checks without joining',async()=>{
+  it('reads the clipboard in one click, with the explanation on hover instead of a dialog',async()=>{
     const client=peers();
     const readClipboardText=vi.fn(async()=>'clipboard-invitation');
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} readClipboardText={readClipboardText}/>);
-    fireEvent.click(screen.getByRole('button',{name:'从剪贴板粘贴并检查'}));
-    expect(readClipboardText).not.toHaveBeenCalled();
-    expect(await screen.findByText(/只读取剪贴板纯文本/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button',{name:'读取并检查邀请'}));
+    // The consent text is available, but only as a tooltip: no extra click.
+    expect(screen.getByRole('img',{name:'剪贴板读取说明'})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'从剪贴板粘贴'}));
     expect(await screen.findByText('加入「目标档案」')).toBeInTheDocument();
     expect(readClipboardText).toHaveBeenCalledOnce();
     expect(client.inspectInvitation).toHaveBeenCalledWith('clipboard-invitation');
     expect(screen.getByLabelText('另一设备的完整邀请')).toHaveValue('clipboard-invitation');
     expect(client.joinInvitation).not.toHaveBeenCalled();
+    // No confirmation layer was inserted between the click and the read.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
   it('keeps clipboard read failures explicit and leaves manual paste available',async()=>{
     const client=peers();
     const readClipboardText=vi.fn(async()=>{throw new Error('platform detail must not leak');});
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} readClipboardText={readClipboardText}/>);
-    fireEvent.click(screen.getByRole('button',{name:'从剪贴板粘贴并检查'}));
-    fireEvent.click(await screen.findByRole('button',{name:'读取并检查邀请'}));
+    fireEvent.click(screen.getByRole('button',{name:'从剪贴板粘贴'}));
     expect(await screen.findByRole('alert')).toHaveTextContent('无法读取剪贴板文字');
     expect(screen.getByRole('alert')).not.toHaveTextContent('platform detail');
     expect(client.inspectInvitation).not.toHaveBeenCalled();
     expect(screen.getByLabelText('另一设备的完整邀请')).toHaveValue('');
-    expect(screen.getByRole('button',{name:'取消'})).toBeEnabled();
+    expect(screen.getByRole('button',{name:'检查邀请'})).toBeDisabled();
   });
   it('keeps pin mismatch and timeout distinct while omitting addresses and invitation text from copied diagnostics',async()=>{
     const client=peers();

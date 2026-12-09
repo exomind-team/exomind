@@ -87,6 +87,19 @@ export interface BetaInvitationPreview {
   requires_replacement?: boolean;
 }
 export interface BetaJoinResult { profile_id: string; peer_device_id: string; state: 'pending' | 'ready' }
+/** One invitation another device handed to this one over a pinned channel and
+ * nobody has decided on yet. The invitation text stays in the Host: accepting
+ * fetches it by id and then reuses the ordinary inspect/join path. */
+export interface BetaReceivedInvitation {
+  invitation_id: string;
+  profile_id: string;
+  profile_name: string;
+  sender_device_id: string;
+  sender_fingerprint_sha256: string;
+  sender_alias: string | null;
+  expires_at_unix_ms: number;
+  received_at_ms: number;
+}
 export class BetaPeerJoinError extends BetaApiError {
   constructor(code: string, message: string, public readonly endpoints: BetaInvitationEndpointReport[]) {
     super(code, message);
@@ -105,6 +118,16 @@ export interface BetaPeersClient {
   status(profileId: string): Promise<BetaPeerStatus>;
   setEnabled(enabled: boolean): Promise<void>;
   createInvitation(profileId: string, peerDeviceId?: string): Promise<BetaInvitation>;
+  /** Hand one signed invitation straight to a discovered device.
+   * The user's click is the send authorization; the recipient still decides.
+   * Optional: older hosts only support the copy-paste path. */
+  sendInvitation?(profileId: string, peerDeviceId: string, fingerprintSha256: string, address: string): Promise<BetaInvitation>;
+  /** Invitations other devices delivered to this one, undecided. */
+  receivedInvitations?(): Promise<BetaReceivedInvitation[]>;
+  /** Take one delivered invitation and return its text for the usual
+   * inspect-then-join flow. Optional for the same reason as above. */
+  acceptReceivedInvitation?(invitationId: string): Promise<BetaInvitation>;
+  declineReceivedInvitation?(invitationId: string): Promise<void>;
   inspectInvitation(invitationText: string): Promise<BetaInvitationPreview>;
   joinInvitation(invitationText: string, dialAddress?: string): Promise<BetaJoinResult>;
   sync(profileId: string, peerDeviceId: string): Promise<void>;
@@ -324,6 +347,19 @@ export function joinFailureEndpointReports(value: unknown): BetaInvitationEndpoi
   try { return endpointReports((value as { endpoints: unknown }).endpoints); }
   catch { return null; }
 }
+function receivedInvitation(value: unknown): BetaReceivedInvitation {
+  const item = object(value, ['invitation_id','profile_id','profile_name','sender_device_id','sender_fingerprint_sha256','sender_alias','expires_at_unix_ms','received_at_ms']);
+  return {
+    invitation_id: uuid(item.invitation_id),
+    profile_id: uuid(item.profile_id),
+    profile_name: text(item.profile_name, 256),
+    sender_device_id: uuid(item.sender_device_id),
+    sender_fingerprint_sha256: hash(item.sender_fingerprint_sha256),
+    sender_alias: item.sender_alias === null ? null : aliasText(item.sender_alias),
+    expires_at_unix_ms: integer(item.expires_at_unix_ms, 1),
+    received_at_ms: integer(item.received_at_ms, 0),
+  };
+}
 function peer(value: unknown): BetaPeer {
   const extra=!!value&&typeof value==='object'&&'history_gaps'in value;
   const item = object(value, ['device_id','fingerprint_sha256','effective_alias','alias_source','alias_verification','alias_confirmed_at_ms','member_generation','member_state','connection_state','endpoints','last_sync_at_ms','last_error_code','event_sync','originals_sync',...(extra?['history_gaps']:[])]);
@@ -391,6 +427,25 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     async createInvitation(profileId, peerDeviceId) {
       const raw = object(await call('beta_peer_create_invitation', { profileId, ...(peerDeviceId ? { peerDeviceId } : {}) }), ['invitation_text','invitation_id','expires_at_ms','local_addresses']);
       return { invitation_text:text(raw.invitation_text,32768),invitation_id:uuid(raw.invitation_id),expires_at_ms:integer(raw.expires_at_ms),local_addresses:strings(raw.local_addresses) };
+    },
+    async sendInvitation(profileId, peerDeviceId, fingerprintSha256, address) {
+      if (!profileId || !peerDeviceId) return invalid();
+      const raw = object(await call('beta_peer_send_invitation', { profileId, peerDeviceId, fingerprintSha256, address }), ['invitation_text', 'invitation_id', 'expires_at_ms', 'local_addresses']);
+      return { invitation_text: text(raw.invitation_text, 32768), invitation_id: uuid(raw.invitation_id), expires_at_ms: integer(raw.expires_at_ms), local_addresses: strings(raw.local_addresses) };
+    },
+    async receivedInvitations() {
+      const value = await call('beta_peer_received_invitations');
+      if (!Array.isArray(value) || value.length > 8) return invalid();
+      return value.map(receivedInvitation);
+    },
+    async acceptReceivedInvitation(invitationId) {
+      uuid(invitationId);
+      const raw = object(await call('beta_peer_accept_received_invitation', { invitationId }), ['invitation_text', 'invitation_id', 'expires_at_ms', 'local_addresses']);
+      return { invitation_text: text(raw.invitation_text, 32768), invitation_id: uuid(raw.invitation_id), expires_at_ms: integer(raw.expires_at_ms), local_addresses: strings(raw.local_addresses) };
+    },
+    async declineReceivedInvitation(invitationId) {
+      uuid(invitationId);
+      await call('beta_peer_decline_received_invitation', { invitationId });
     },
     async inspectInvitation(invitationText) {
       const value = await call('beta_peer_inspect_invitation', { invitationText });

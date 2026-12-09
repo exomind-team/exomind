@@ -17,6 +17,10 @@ const required: Array<keyof BetaPeersClient> = [
   'createInvitation', 'inspectInvitation', 'joinInvitation', 'sync', 'revoke',
 ];
 
+const invitationDelivery: Array<keyof BetaPeersClient> = [
+  'sendInvitation', 'receivedInvitations', 'acceptReceivedInvitation', 'declineReceivedInvitation',
+];
+
 function methods(client: BetaPeersClient): string[] {
   return Object.keys(client).sort();
 }
@@ -47,6 +51,68 @@ describe('mock implements the shipping BetaPeersClient contract', () => {
     const real = nativeBetaPeersClient(vi.fn());
     expect(typeof real.removeMember).toBe('function');
     expect(typeof real.cancelJoin).toBe('function');
+  });
+
+  it('declare the invitation-delivery set on both clients', () => {
+    const real = nativeBetaPeersClient(vi.fn());
+    const client = mock().clientA();
+    for (const name of invitationDelivery) {
+      expect(typeof real[name], `real client missing ${name}`).toBe('function');
+      expect(typeof client[name], `mock missing ${name}`).toBe('function');
+    }
+  });
+
+  it('a direct delivery lands in the recipient inbox and authorizes nothing', async () => {
+    const pair = mock();
+    const sender = pair.clientA();
+    const recipient = pair.clientB();
+    const [candidate] = await sender.nearbyCandidates();
+    await sender.sendInvitation?.('p', candidate.device_id, candidate.fingerprint_sha256, candidate.addresses[0]);
+    const inbox = await recipient.receivedInvitations?.();
+    expect(inbox).toHaveLength(1);
+    expect(inbox?.[0].sender_device_id).toBe(pair.a.self.id);
+    // Delivery is not membership: neither side has a member row yet.
+    expect((await sender.status('p')).peers).toHaveLength(0);
+    expect((await recipient.status('p')).peers).toHaveLength(0);
+  });
+
+  it('a delivery to a mismatched fingerprint is refused before anything is queued', async () => {
+    const pair = mock();
+    const sender = pair.clientA();
+    const [candidate] = await sender.nearbyCandidates();
+    await expect(sender.sendInvitation?.('p', candidate.device_id, 'f'.repeat(64), candidate.addresses[0]))
+      .rejects.toMatchObject({ code: 'identity_mismatch' });
+    expect(await pair.clientB().receivedInvitations?.()).toHaveLength(0);
+  });
+
+  it('accepting hands back the invitation text and clears the inbox row', async () => {
+    const pair = mock();
+    const sender = pair.clientA();
+    const recipient = pair.clientB();
+    const [candidate] = await sender.nearbyCandidates();
+    await sender.sendInvitation?.('p', candidate.device_id, candidate.fingerprint_sha256, candidate.addresses[0]);
+    const [received] = (await recipient.receivedInvitations?.()) ?? [];
+    const invitation = await recipient.acceptReceivedInvitation?.(received.invitation_id);
+    expect(invitation?.invitation_id).toBe(received.invitation_id);
+    expect(await recipient.receivedInvitations?.()).toHaveLength(0);
+    // The text is what the ordinary join then consumes.
+    const result = await recipient.joinInvitation?.(invitation?.invitation_text);
+    expect(result?.state).toBe('pending');
+  });
+
+  it('declining drops only that row', async () => {
+    const pair = mock();
+    const sender = pair.clientA();
+    const recipient = pair.clientB();
+    const [candidate] = await sender.nearbyCandidates();
+    await sender.sendInvitation?.('p', candidate.device_id, candidate.fingerprint_sha256, candidate.addresses[0]);
+    await sender.sendInvitation?.('p', candidate.device_id, candidate.fingerprint_sha256, candidate.addresses[0]);
+    const inbox = (await recipient.receivedInvitations?.()) ?? [];
+    expect(inbox).toHaveLength(2);
+    await recipient.declineReceivedInvitation?.(inbox[0].invitation_id);
+    const left = await recipient.receivedInvitations?.();
+    expect(left).toHaveLength(1);
+    expect(left?.[0].invitation_id).toBe(inbox[1].invitation_id);
   });
 
   it('status() returns the exact BetaPeerStatus shape the page reads', async () => {

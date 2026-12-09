@@ -206,4 +206,73 @@ test.describe('sync demo · real product page, mock transport', () => {
     await openSync(page, 'panel-a');
     await expect(page.getByTestId('panel-a').getByText('还没有其他设备加入。')).toBeVisible();
   });
+
+  test('the instance name is readable on both panels without a manual reload dance', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    const a = page.getByTestId('panel-a');
+    // The alias block must show a real name, not a "本机服务已切换" error.
+    await expect(a.getByText('其他设备看到的名称')).toBeVisible();
+    await expect(a.getByTestId('beta-environment-alias')).toHaveText(/台式机|平板|外心 /);
+    await expect(a.getByText(/本机服务已切换/)).toHaveCount(0);
+  });
+
+  test('selecting a discovered device offers a direct 发出邀请 action', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    const a = page.getByTestId('panel-a');
+    await use(a.getByRole('button', { name: /选择设备/ }).first());
+    // The CTA exists right where the choice was made: no second window.
+    const send = a.getByTestId('beta-send-invitation');
+    await expect(send).toBeVisible();
+    await expect(send).toBeEnabled();
+    await send.click();
+    // Delivered: A sees a receipt notice, and B's inbox now holds the invitation.
+    await expect(a.getByText(/邀请已直接送达/)).toBeVisible();
+  });
+
+  test('a directly delivered invitation appears on the other panel and can be joined', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    const a = page.getByTestId('panel-a');
+    const b = page.getByTestId('panel-b');
+    await use(a.getByRole('button', { name: /选择设备/ }).first());
+    await a.getByTestId('beta-send-invitation').click();
+    await expect(a.getByText(/邀请已直接送达/)).toBeVisible();
+
+    await openSync(page, 'panel-b');
+    const inbox = b.getByTestId('beta-received-invitations');
+    await expect(inbox).toBeVisible();
+    await use(b.getByRole('button', { name: '检查并加入' }).first());
+    // Accepting only fills the ordinary invitation box; joining still needs
+    // the separate confirm, exactly like a pasted invitation.
+    await expect(b.getByText('加入「演示档案」')).toBeVisible();
+    await use(b.getByRole('button', { name: /确认加入档案/ }));
+    await use(b.getByRole('button', { name: /继续查证加入/ }));
+    await expect(b.getByText('成员资格待确认', { exact: true })).toBeVisible();
+  });
+
+  test('a delivered invitation can be ignored without joining', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    const a = page.getByTestId('panel-a');
+    await use(a.getByRole('button', { name: /选择设备/ }).first());
+    await a.getByTestId('beta-send-invitation').click();
+    await expect(a.getByText(/邀请已直接送达/)).toBeVisible();
+
+    await openSync(page, 'panel-b');
+    const b = page.getByTestId('panel-b');
+    await expect(b.getByTestId('beta-received-invitations')).toBeVisible();
+    await use(b.getByRole('button', { name: '忽略' }).first());
+    await expect(b.getByTestId('beta-received-invitations')).toHaveCount(0);
+    await expect(b.getByText(/已忽略这份邀请/)).toBeVisible();
+  });
+
+  test('clipboard reading has no confirmation layer, only an ℹ️ hint', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    const a = page.getByTestId('panel-a');
+    // The one-click button, and an info affordance beside it.
+    await expect(a.getByTestId('beta-paste-invitation')).toBeVisible();
+    await expect(a.getByRole('img', { name: '剪贴板读取说明' })).toBeVisible();
+    // Hovering reveals the explanation in a tooltip rather than a dialog.
+    await a.getByRole('img', { name: '剪贴板读取说明' }).hover();
+    await expect(page.getByRole('tooltip')).toContainText('只读取剪贴板纯文本');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
 });

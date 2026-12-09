@@ -25,6 +25,7 @@ import type {
   BetaScanScope,
   BetaPeersClient,
   BetaEnvironmentAlias,
+  BetaReceivedInvitation,
 } from '../peers-client';
 
 type DeviceId = string;
@@ -65,6 +66,15 @@ const FP = (id: string): string => {
   return h.toString(16).padStart(8, '0').repeat(8).slice(0, 64);
 };
 
+let sequence = 0;
+/** A stable v4-shaped id. The mock used to hard-code one invitation id, which
+ * made two issued invitations indistinguishable in the inbox. */
+function uuid(): string {
+  sequence += 1;
+  const tail = sequence.toString(16).padStart(12, '0');
+  return `00000000-0000-4000-8000-${tail}`;
+}
+
 /** One device's view. Two of these form the federation the demo page drives. */
 export class MockPeerDevice {
   readonly self: MockDevice;
@@ -74,6 +84,9 @@ export class MockPeerDevice {
   private enabled = true;
   private alias: BetaEnvironmentAlias;
   private injection: { target: InjectionTarget; kind: InjectionKind } | null = null;
+  /** Delivered invitations waiting for a decision, exactly like the Host's
+   * bounded in-memory inbox. Keys are invitation ids. */
+  private inbox = new Map<string, { view: BetaReceivedInvitation; text: string }>();
   /** The other device's view, so a join can be mirrored onto it. */
   private mirror: MockPeerDevice | null = null;
   private identity: { deviceId: string; runtimeId: string; profileId: string } | null = null;
@@ -94,6 +107,9 @@ export class MockPeerDevice {
   /** Bind the ids the page compares against. */
   bindIdentity(identity: { deviceId: string; runtimeId: string; profileId: string }): void {
     this.identity = identity;
+    // `environmentAlias()` must answer for the same device the page bootstrapped,
+    // otherwise every read fails the "本机服务已切换" guard and the name never shows.
+    this.alias = { ...this.alias, device_id: identity.deviceId };
   }
 
   /** Wire this device to its counterpart; a join mirrors onto the other side. */
@@ -123,6 +139,17 @@ export class MockPeerDevice {
 
   inject(target: InjectionTarget, kind: InjectionKind): void {
     this.injection = { target, kind };
+  }
+
+  /** Stand-in for the Host's delivery service: the sender writes one entry
+   * into this device's inbox. Nothing else changes on either side. */
+  receiveDelivery(entry: { view: BetaReceivedInvitation; text: string }): void {
+    this.inbox.set(entry.view.invitation_id, entry);
+  }
+
+  /** Test hook: read the mock inbox without going through the client. */
+  delivered(): BetaReceivedInvitation[] {
+    return [...this.inbox.values()].map(entry => entry.view);
   }
 
   clearInjections(): void {
@@ -193,12 +220,56 @@ export class MockPeerDevice {
       cancelScan: async (scanId: string) => ({ ...scanResult(null, this.peerDevice, scanId), stage: 'cancelled', cancelled: true }),
       status: async () => this.view(),
       setEnabled: async (enabled: boolean) => { this.enabled = enabled; },
-      createInvitation: async (): Promise<BetaInvitation> => ({
-        invitation_text: `exomind-mock://${this.self.id}`,
-        invitation_id: '00000000-0000-4000-8000-00000000a0ff',
-        expires_at_ms: this.now() + 600_000,
-        local_addresses: this.self.addresses,
-      }),
+      createInvitation: async (): Promise<BetaInvitation> => this.issueInvitation(),
+      sendInvitation: async (_profileId, peerDeviceId, fingerprintSha256) => {
+        const failure = this.consume('join');
+        if (failure) {
+          throw Object.assign(new Error(joinMessage(failure)), {
+            code: failure === 'timeout' ? 'join_timeout'
+              : failure === 'identity_mismatch' ? 'identity_mismatch' : 'unreachable',
+          });
+        }
+        if (!this.mirror || peerDeviceId !== this.peerDevice.id) {
+          throw Object.assign(new Error('该地址不是这次发现的设备'), { code: 'identity_mismatch' });
+        }
+        if (fingerprintSha256 !== FP(this.peerDevice.id)) {
+          // The dial is pinned to the candidate's fingerprint; a mismatch means
+          // the address now answers with a different key.
+          throw Object.assign(new Error('身份指纹不匹配，地址可能指向了别的设备'), { code: 'identity_mismatch' });
+        }
+        const invitation = this.issueInvitation();
+        this.mirror.receiveDelivery({
+          view: {
+            invitation_id: invitation.invitation_id,
+            profile_id: this.view().profile_id,
+            profile_name: '演示档案',
+            sender_device_id: this.self.id,
+            sender_fingerprint_sha256: FP(this.self.id),
+            sender_alias: this.alias.effective_alias,
+            expires_at_unix_ms: invitation.expires_at_ms,
+            received_at_ms: this.now(),
+          },
+          text: invitation.invitation_text,
+        });
+        return invitation;
+      },
+      receivedInvitations: async () => [...this.inbox.values()].map(entry => entry.view),
+      acceptReceivedInvitation: async invitationId => {
+        const entry = this.inbox.get(invitationId);
+        if (!entry) throw Object.assign(new Error('没有这份邀请'), { code: 'not_found' });
+        this.inbox.delete(invitationId);
+        return {
+          invitation_text: entry.text,
+          invitation_id: entry.view.invitation_id,
+          expires_at_ms: entry.view.expires_at_unix_ms,
+          local_addresses: this.self.addresses,
+        };
+      },
+      declineReceivedInvitation: async invitationId => {
+        if (!this.inbox.delete(invitationId)) {
+          throw Object.assign(new Error('没有这份邀请'), { code: 'not_found' });
+        }
+      },
       inspectInvitation: async (): Promise<BetaInvitationPreview> => ({
         profile_id: this.view().profile_id,
         profile_name: '演示档案',
@@ -208,7 +279,7 @@ export class MockPeerDevice {
         compatible: true,
         endpoints: endpointsReport(this.peerDevice.addresses, 'reachable'),
       }),
-      joinInvitation: async (): Promise<BetaJoinResult> => {
+      joinInvitation: async (invitationText?: string): Promise<BetaJoinResult> => {
         const failure = this.consume('join');
         if (failure) {
           const code = failure === 'identity_mismatch' ? 'identity_mismatch'
@@ -217,6 +288,14 @@ export class MockPeerDevice {
             code,
             endpoints: endpointsReport(this.peerDevice.addresses, failure === 'identity_mismatch' ? 'identity_mismatch' : 'unreachable'),
           });
+        }
+        // A delivered invitation carries the issuer's device id; a join that
+        // names a different device is not this pairing. Real joins re-verify
+        // the signed offer; the mock keeps the one check a demo can observe.
+        // Placeholder texts (`exomind-mock://x`) carry no device id and skip it.
+        const named = /^exomind-mock:\/\/([0-9a-f-]{36})$/.exec(invitationText?.trim() ?? '');
+        if (named && named[1] !== this.peerDevice.id) {
+          throw Object.assign(new Error('邀请中的设备身份与所选设备不一致'), { code: 'identity_mismatch', endpoints: [] });
         }
         // Real protocol: a repeated join for the same pending invitation is a
         // continuation, not a new request. Only a different pairing is blocked.
@@ -264,6 +343,17 @@ export class MockPeerDevice {
         this.member = null;
       },
       cancelJoin: async () => { this.member = null; },
+    };
+  }
+
+  /** One issued invitation. Each call gets its own id, so a direct delivery and
+   * a manual copy are distinguishable rows, matching the Host. */
+  private issueInvitation(): BetaInvitation {
+    return {
+      invitation_text: `exomind-mock://${this.self.id}`,
+      invitation_id: uuid(),
+      expires_at_ms: this.now() + 600_000,
+      local_addresses: this.self.addresses,
     };
   }
 
