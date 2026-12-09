@@ -1,10 +1,15 @@
-import { useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Play, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { runActionOnPrimaryModifierEnter } from '@/ui/app/components/dialog-submit-shortcuts';
 import { errorMessage } from './drafts';
 import { timeblockControlsBlocked, type BetaTimeblockController } from './timeblocks-controller';
 
+/** In-place quick start. Opening it must leave the user able to act at once:
+ * the name field takes focus, and Ctrl/Cmd+Enter starts the block the same way
+ * the confirm button does. Both are one gesture from "opened" to "running",
+ * which is the whole point of a quick start. */
 export function BetaNowQuickStart({ controller, onClose, onDetails }: {
   controller: BetaTimeblockController;
   onClose: () => void;
@@ -15,6 +20,12 @@ export function BetaNowQuickStart({ controller, onClose, onDetails }: {
   const [error, setError] = useState('');
   const blocked = timeblockControlsBlocked(state) || !!state.remote?.active;
   const { draft } = state;
+  const nameInput = useRef<HTMLInputElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+
+  // Focus on mount so the panel opens ready to type. `preventScroll` keeps the
+  // page from jumping when the panel sits below a long timeline.
+  useEffect(() => { nameInput.current?.focus({ preventScroll: true }); }, []);
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -37,13 +48,21 @@ export function BetaNowQuickStart({ controller, onClose, onDetails }: {
     }
   }
 
-  return <form role="group" aria-label="快速启动时间块" onSubmit={start}
+  /** Ctrl/Cmd+Enter submits the form rather than duplicating the start path,
+   * so the shortcut can never drift from the button's behaviour. */
+  function onKeyDown(event: React.KeyboardEvent<HTMLFormElement>) {
+    runActionOnPrimaryModifierEnter(event, () => {
+      if (!blocked && !busy) form.current?.requestSubmit();
+    });
+  }
+
+  return <form ref={form} role="group" aria-label="快速启动时间块" onSubmit={start} onKeyDown={onKeyDown}
     className="mx-3 mb-2 grid shrink-0 gap-2 rounded-xl border border-border-page bg-card p-3">
     <div className="flex items-center justify-between gap-2">
       <strong className="text-sm">快速启动时间块</strong>
       <Button type="button" variant="ghost" size="icon" aria-label="关闭快速启动" onClick={onClose}><X size={16}/></Button>
     </div>
-    <Input name="name" aria-label="时间块名称" placeholder="时间块名称" defaultValue={draft.name} required maxLength={200} />
+    <Input ref={nameInput} name="name" aria-label="时间块名称" placeholder="时间块名称" defaultValue={draft.name} required maxLength={200} />
     <div className="flex flex-wrap items-center gap-2">
       {draft.mode === 'countdown' ? <label className="flex items-center gap-1 text-xs text-secondary">
         <Input name="minutes" type="number" aria-label="倒计时分钟" min={1} max={720} step={1} required defaultValue={draft.minutes} className="w-20" /> 分钟
@@ -54,5 +73,6 @@ export function BetaNowQuickStart({ controller, onClose, onDetails }: {
     </div>
     {(error || state.error || state.cacheError) && <p role="alert" className="text-xs text-destructive">{error || state.error || state.cacheError}</p>}
     {blocked && !error && !state.error && !state.cacheError && <p role="status" className="text-xs text-secondary">暂不能启动，请在时间块详情中核对当前状态。</p>}
+    <p className="hidden text-[11px] text-muted [@media(pointer:fine)]:block">Ctrl/Cmd+Enter 开始</p>
   </form>;
 }
