@@ -650,3 +650,27 @@
 - β27 的现场证据仍以 [2026-11-24-beta27-feedback-investigation.md](2026-11-24-beta27-feedback-investigation.md) 为准；本文件只固定需求与边界。
 - β28 的架构与简化提案见 [2026-11-25-beta28-architecture-decisions.md](2026-11-25-beta28-architecture-decisions.md) 与 [2026-11-25-beta28-maintainer-simplification.md](2026-11-25-beta28-maintainer-simplification.md)。
 - 远程交接的邮箱、包结构与技能清单见 [remote-agent-handoff.md](../development/remote-agent-handoff.md)。
+## 5.15 2026-12-09 布局三态：已记录，非关键，延后
+
+用户原话：
+
+> 我们这部分不是可配置的吗？配置项里边应该有「跟随系统|宽屏|窄屏」的布局选项吧
+> 对，不过先纳入路线图，因为这并非至关重要的问题
+
+现状核对：**不存在三态配置**。实际只有一个布尔开关
+`exomind:beta:desktop-adaptive`（设置页文案「在宽窗口使用桌面布局；关闭后使用紧凑布局」），
+判定为 `useIsDesktop(1024) && 该开关`，且 `visible: () => bindings.nativeDesktop`，
+Web demo 里不显示。
+
+已知缺陷（2026-12-09 实测）：该开关只回答「要不要跟随**窗口**宽度」，回答不了
+「**这块区域**有多宽」。双屏 demo 中 B 面板 491px 而窗口 1280px，判定为桌面布局，
+`showDestinations` 为 false，「同步」「设置」入口消失，窄屏视图进不去同步页。
+
+拟议方向：把偏好扩为三态——跟随容器 / 强制宽屏 / 强制窄屏；判定从
+`useIsDesktop(window)` 改为显式传入的布局宽度上下文。
+
+**为什么不用「组件自己量容器」：** 已实测失败。`dropRoot` 位于 shell 内部，而 shell
+变体又改变它的宽度，形成测量自指循环，整个应用白屏。回退后 24/24 恢复。任何后续实现
+必须把宽度作为显式输入，不能让布局去测量受自己影响的元素。
+
+优先级：**非关键**，排在真机三端同步验证之后。未获授权前不实施。
