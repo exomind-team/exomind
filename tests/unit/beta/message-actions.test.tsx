@@ -115,7 +115,9 @@ describe('Beta message actions', () => {
     expect(quote.tagName).toBe('BUTTON');
     expect(quote.classList.contains('h-7')).toBe(true);
     expect(quote.classList.contains('min-h-7')).toBe(true);
-    expect(quote.className).toContain('text-xs');
+    // Action text matches the tag/meta line, not the message body: the
+    // actions must not compete with the content they act on.
+    expect(quote.className).toContain('text-[10px]');
     expect(quote.className).toContain('[@media(pointer:coarse)]:min-h-11');
     expect(quote.className).toContain('touch-manipulation');
     expect(quote.classList.contains('shrink-0')).toBe(true);

@@ -93,11 +93,41 @@ body {
 
 .sync-demo-panels {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
-  gap: 14px;
+  /* The default split is set inline (2:1) so it is the real ratio rather than
+   * a breakpoint guess. Both sides stay operable at every allowed ratio. */
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 0;
   margin-top: 14px;
   align-items: start;
+  min-height: 0;
 }
+
+/* --- splitter ------------------------------------------------------------ */
+.sync-demo-split { position: relative; }
+.sync-demo-gutter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  /* Sits on the boundary the grid actually produced, minus the gap it spans. */
+  left: var(--split, 66.67%);
+  width: 14px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+  background: transparent;
+  border: 0;
+  touch-action: none;
+  z-index: 3;
+}
+.sync-demo-gutter::after {
+  content: '';
+  position: absolute;
+  inset: 0 6px;
+  border-radius: 1px;
+  background: var(--sd-line);
+}
+.sync-demo-gutter:hover::after,
+.sync-demo-gutter:focus-visible::after { background: var(--sd-accent); }
+.sync-demo-gutter:focus-visible { outline: none; }
 
 .sync-demo-panel {
   background: var(--sd-card);
@@ -120,12 +150,109 @@ body {
   height: min(80vh, 820px);
   overflow: auto;
   position: relative;
+  /* P18: hide the scrollbar's *appearance*, never its capability. Wheel,
+   * trackpad, keyboard (PageUp/PageDown/Home/End once focused) and touch
+   * scrolling all keep working; only the painted bar is gone. Scroll
+   * position and focus survive, so hiding this cannot strand a keyboard
+   * user at an unreachable edge. */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  overscroll-behavior: contain;
+  /* The panel is a container so the app inside can answer "am I narrow?"
+   * without knowing the window size — which is what makes a genuinely
+   * phone-shaped view possible next to a desktop-shaped one. */
+  container-type: inline-size;
+  container-name: beta-panel;
 }
+.sync-demo-panel-body::-webkit-scrollbar { width: 0; height: 0; display: none; }
+/* A focusable region is what makes the keyboard path real rather than
+ * theoretical: without it the scroll container is not focusable at all. */
+.sync-demo-panel-body:focus-visible { outline: 2px solid var(--sd-accent); outline-offset: -2px; }
 .sync-demo-panel-body > * { height: 100%; }
 
 .sync-demo-foot { margin-top: 18px; color: var(--sd-muted); font-size: 12.5px; }
 
+/* --- operation guide ----------------------------------------------------- */
+.sync-demo-guide {
+  margin-top: 14px;
+  padding: 10px 14px 12px;
+  background: var(--sd-card);
+  border: 1px solid var(--sd-line);
+  border-left: 3px solid var(--sd-accent);
+  border-radius: 10px;
+}
+.sync-demo-guide-head { display: flex; align-items: baseline; gap: 8px; }
+.sync-demo-guide-head h2 {
+  font-size: 13px; margin: 0; color: var(--sd-muted);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.sync-demo-guide-count { font-size: 12px; color: var(--sd-muted); font-variant-numeric: tabular-nums; }
+.sync-demo-guide-now { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 4px; font-size: 14px; }
+.sync-demo-guide-panel {
+  font-size: 11.5px; color: var(--sd-accent);
+  border: 1px solid currentColor; border-radius: 999px; padding: 1px 7px;
+}
+.sync-demo-guide-line { margin: 2px 0; font-size: 12.5px; color: var(--sd-ink); }
+.sync-demo-guide-key {
+  display: inline-block; min-width: 4.5em; margin-right: 6px;
+  color: var(--sd-muted); font-size: 11.5px;
+}
+.sync-demo-guide-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.sync-demo-guide-steps {
+  display: flex; flex-wrap: wrap; gap: 4px 10px;
+  list-style: none; margin: 10px 0 0; padding: 8px 0 0;
+  border-top: 1px dashed var(--sd-line);
+  font-size: 11.5px;
+}
+.sync-demo-guide-steps button {
+  font: inherit; padding: 0; border: 0; background: none;
+  color: var(--sd-muted); cursor: pointer; text-align: left;
+}
+.sync-demo-guide-steps button:hover, .sync-demo-guide-steps button:focus-visible { color: var(--sd-accent); }
+.sync-demo-guide-steps .is-current button { color: var(--sd-ink); font-weight: 600; }
+.sync-demo-guide-steps .is-done button { color: var(--sd-muted); text-decoration: line-through; }
+
+/* --- trace log ----------------------------------------------------------- */
+.sync-demo-trace {
+  margin-top: 14px;
+  padding: 10px 14px 12px;
+  background: var(--sd-card);
+  border: 1px solid var(--sd-line);
+  border-radius: 10px;
+}
+.sync-demo-trace-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.sync-demo-trace-head h2 {
+  font-size: 13px; margin: 0; color: var(--sd-muted);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.sync-demo-trace-actions { display: flex; gap: 8px; }
+.sync-demo-trace-note { margin: 6px 0; font-size: 11.5px; color: var(--sd-muted); }
+.sync-demo-trace-error { margin: 6px 0; font-size: 12.5px; color: #b91c1c; }
+.sync-demo-trace-list {
+  list-style: none; margin: 6px 0 0; padding: 0;
+  max-height: 180px; overflow: auto;
+  font-size: 11.5px; font-variant-numeric: tabular-nums;
+  scrollbar-width: none; -ms-overflow-style: none;
+}
+.sync-demo-trace-list::-webkit-scrollbar { width: 0; height: 0; display: none; }
+.sync-demo-trace-list li {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  padding: 2px 0; border-bottom: 1px solid var(--sd-line);
+}
+.sync-demo-trace-time { color: var(--sd-muted); }
+.sync-demo-trace-side { min-width: 2.4em; color: var(--sd-accent); }
+.sync-demo-trace-step { min-width: 5.5em; }
+.sync-demo-trace-outcome { min-width: 3.2em; }
+.sync-demo-trace-outcome.is-ok { color: #15803d; }
+.sync-demo-trace-outcome.is-failed { color: #b91c1c; }
+.sync-demo-trace-outcome.is-start { color: var(--sd-muted); }
+.sync-demo-trace-detail { min-width: 0; flex: 1; color: var(--sd-ink); }
+.sync-demo-trace-empty { color: var(--sd-muted); border: 0; }
+
 @media (max-width: 960px) {
-  .sync-demo-panels { grid-template-columns: 1fr; }
+  /* Below this width two columns stop being two usable views: stacking is the
+   * honest layout, and the gutter has nothing left to divide. */
+  .sync-demo-panels { grid-template-columns: 1fr !important; gap: 14px; }
+  .sync-demo-gutter { display: none; }
   .sync-demo-panel-body { height: 72vh; }
 }

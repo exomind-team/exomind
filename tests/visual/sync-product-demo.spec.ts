@@ -297,4 +297,76 @@ test.describe('sync demo · real product page, mock transport', () => {
     await expect(a.getByRole('button', { name: '回复' }).first()).toBeVisible();
     await expect(a.getByRole('button', { name: '批注' }).first()).toBeVisible();
   });
+
+  test('both panel widths are adjustable and the default split is wide:narrow', async ({ page }) => {
+    const splitter = page.getByTestId('panel-splitter');
+    await expect(splitter).toBeVisible();
+    // Default A:B is 2:1, so the handle sits two-thirds across.
+    const wide = await page.getByTestId('panel-a').boundingBox();
+    const narrow = await page.getByTestId('panel-b').boundingBox();
+    expect(wide!.width).toBeGreaterThan(narrow!.width * 1.7);
+    // Keyboard reaches the same range without a pointer.
+    await splitter.focus();
+    await page.keyboard.press('ArrowLeft');
+    const after = await page.getByTestId('panel-a').boundingBox();
+    expect(after!.width).toBeLessThan(wide!.width);
+    // Enter restores the default rather than leaving an arbitrary ratio.
+    await page.keyboard.press('Enter');
+    const restored = await page.getByTestId('panel-a').boundingBox();
+    expect(Math.abs(restored!.width - wide!.width)).toBeLessThan(4);
+  });
+
+  test('the scroll region keeps scrolling while showing no scrollbar', async ({ page }) => {
+    await openSync(page, 'panel-a');
+    const body = page.getByTestId('panel-a').locator('.sync-demo-panel-body');
+    // P18: the bar is hidden, the capability is not.
+    const style = await body.evaluate(element => getComputedStyle(element).scrollbarWidth);
+    expect(style).toBe('none');
+    // Find a descendant that actually overflows rather than assuming which
+    // one does; the product's own scroller sits inside the frame.
+    const scroller = await body.evaluateHandle(element => {
+      const walk = (node: Element): Element | null => {
+        if (node.scrollHeight > node.clientHeight + 8) return node;
+        for (const child of Array.from(node.children)) {
+          const found = walk(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(element);
+    });
+    const handle = scroller.asElement();
+    expect(handle, 'no scrolling region inside the panel').not.toBeNull();
+    const scrolled = await handle!.evaluate(element => {
+      element.scrollTop = 200;
+      return element.scrollTop;
+    });
+    expect(scrolled, 'the region refused to scroll').toBeGreaterThan(0);
+    // Keyboard focus is real: a hidden bar must not strand a keyboard user.
+    await expect(body).toHaveAttribute('tabindex', '0');
+  });
+
+  test('the guide walks the flow in order and records each acknowledged step', async ({ page }) => {
+    const guide = page.getByRole('region', { name: '操作引导' });
+    await expect(guide).toContainText('两端互相发现');
+    await page.getByTestId('guide-done').click();
+    await expect(guide).toContainText('在 A 选中对方');
+    await page.getByTestId('guide-prev').click();
+    await expect(guide).toContainText('两端互相发现');
+    // The trace is where "中间出岔子了" gets evidence.
+    const trace = page.getByRole('region', { name: '操作记录' });
+    await expect(trace).toContainText('人工标记第 1 步完成');
+  });
+
+  test('the trace log is copyable and says what it strips', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.getByTestId('guide-done').click();
+    const trace = page.getByRole('region', { name: '操作记录' });
+    await expect(trace).toContainText(/只保留端口/);
+    await page.getByTestId('trace-copy').click();
+    await expect(page.getByTestId('trace-copy')).toHaveText('已复制');
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain('外心同步 demo 操作记录');
+    expect(copied).toContain('当前步骤:');
+  });
 });

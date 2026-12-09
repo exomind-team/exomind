@@ -23,7 +23,7 @@ type ClipboardFeedback =
 
 const CLIPBOARD_FEEDBACK_MS = 2000;
 const ACTION_BUTTON_CLASS = 'min-h-9 shrink-0 [@media(pointer:coarse)]:min-h-11 touch-manipulation px-3';
-const MESSAGE_ACTION_BUTTON_CLASS = 'h-7 min-h-7 shrink-0 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-h-11 touch-manipulation px-2 py-1 text-xs [&_svg]:size-3.5';
+const MESSAGE_ACTION_BUTTON_CLASS = 'h-7 min-h-7 shrink-0 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-h-11 touch-manipulation px-2 py-1 text-[10px] [&_svg]:size-3';
 const QUIET_ACTION_TRIGGER_CLASS = 'h-0 min-h-0 w-0 overflow-hidden rounded-md border-0 p-0 text-[10px] text-muted opacity-0 pointer-events-none focus-visible:h-7 focus-visible:min-h-7 focus-visible:w-auto focus-visible:overflow-visible focus-visible:px-2 focus-visible:py-1 focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:ring-1';
 const OPEN_ACTION_TRIGGER_CLASS = 'min-h-7 rounded-md px-2 py-1 text-[10px] text-muted opacity-100 pointer-events-auto hover:bg-secondary focus-visible:ring-1 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11';
 
