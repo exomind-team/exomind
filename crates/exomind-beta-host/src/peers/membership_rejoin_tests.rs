@@ -738,3 +738,114 @@ async fn a_pending_member_can_be_removed_without_blocking_the_next_attempt() {
         .all(|m| m.device_id != pair.b.device_id));
     pair.close().await;
 }
+
+/// Deleting a pairing must actually clear the pairing, not just the row the
+/// page draws.
+///
+/// A user who deletes on both sides expects to pair again from scratch. The
+/// page shows no peer, so anything that still blocks a fresh pairing is
+/// invisible to them — and there is no control on screen that could clear it.
+/// Once the local row is the only member left, the inspection must not report
+/// "an existing connection needs confirming on both sides".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_both_sides_makes_a_fresh_pairing_possible_again() {
+    let pair = Pair::new().await;
+    let a_generation = Pair::member(&pair.a, &pair.oa, pair.profile, pair.b.device_id).generation;
+    let b_generation = Pair::member(&pair.b, &pair.ob, pair.profile, pair.a.device_id).generation;
+    pair.a
+        .remove_peer_member(&pair.oa, pair.profile, pair.b.device_id, a_generation)
+        .unwrap();
+    pair.b
+        .remove_peer_member(&pair.ob, pair.profile, pair.a.device_id, b_generation)
+        .unwrap();
+
+    // A brand-new invitation from A. Nothing on either page lists a peer now.
+    let invitation = pair.invite();
+    let expectation = pair
+        .a
+        .peer_rejoin_expectation(&pair.oa, invitation.offer.profile_id, pair.b.device_id)
+        .expect("a fresh invitation after deleting both sides must not be a conflict");
+    assert!(
+        expectation.is_none(),
+        "no pairing remains, so there is no prior connection to confirm"
+    );
+
+    // And the joiner may claim it without an approval step.
+    let claim = pair
+        .b
+        .prepare_peer_join(&pair.ob, &invitation, Uuid::new_v4())
+        .expect("a deleted pairing must not need a replacement approval");
+
+    pair.close().await;
+    drop(claim);
+}
+
+/// The inverse of the test above: a real pairing must still be protected.
+///
+/// Dropping the local row from the evidence must not turn a genuine existing
+/// connection into a silent overwrite. When the issuer's row is still present,
+/// joining has to keep asking for the explicit replacement approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_pairing_still_requires_replacement_approval() {
+    let pair = Pair::new().await;
+    let invitation = pair.invite();
+    let expectation = pair
+        .a
+        .peer_rejoin_expectation(&pair.oa, invitation.offer.profile_id, pair.b.device_id)
+        .expect("the pairing exists, so this is a real rejoin");
+    let expectation = expectation.expect("a live pairing must expose a replacement expectation");
+    assert_eq!(
+        expectation.previous_claim_id, pair.old_receipt.evidence.claim_id,
+        "the approval must name the connection it replaces"
+    );
+
+    // Without that approval the join is still refused.
+    assert!(matches!(
+        pair.b
+            .prepare_peer_join(&pair.ob, &invitation, Uuid::new_v4()),
+        Err(HostError::PeerMembershipConflict)
+    ));
+
+    pair.close().await;
+}
+
+/// Deleting a pairing must leave no history that a later attempt would trip on.
+///
+/// `member_has_history` scans claim and pending rows and answers with
+/// "recovery required" — a state the page has no control for. So the delete
+/// has to clear those rows too, not just the member the page draws.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_pairing_clears_the_history_that_would_block_recovery() {
+    let pair = Pair::new().await;
+    let a_generation = Pair::member(&pair.a, &pair.oa, pair.profile, pair.b.device_id).generation;
+    // Both sides delete, which is what a user does when starting over.
+    pair.a
+        .remove_peer_member(&pair.oa, pair.profile, pair.b.device_id, a_generation)
+        .unwrap();
+    let pair = {
+        let b_generation = Pair::member(&pair.b, &pair.ob, pair.profile, pair.a.device_id).generation;
+        pair.b
+            .remove_peer_member(&pair.ob, pair.profile, pair.a.device_id, b_generation)
+            .unwrap();
+        pair
+    };
+
+    // With history cleared, the same pairing can be recorded again from
+    // scratch instead of answering `PeerMembershipRecoveryRequired`.
+    assert!(
+        pair.a
+            .peer_members(&pair.oa, pair.profile)
+            .unwrap()
+            .iter()
+            .all(|m| m.device_id != pair.b.device_id),
+        "the peer row must be gone"
+    );
+    let invitation = pair.invite();
+    let claim = pair
+        .b
+        .prepare_peer_join(&pair.ob, &invitation, Uuid::new_v4())
+        .expect("cleared history must not force a recovery the page cannot perform");
+    drop(claim);
+
+    pair.close().await;
+}

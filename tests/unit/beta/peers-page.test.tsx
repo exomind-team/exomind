@@ -728,3 +728,35 @@ describe('Nearby network scan',()=>{
     expect(screen.queryByText(/扫描结束/)).not.toBeInTheDocument();
   });
 });
+
+describe('A blocked pairing must offer a way out',()=>{
+  it('shows recovery controls for a membership conflict instead of only a sentence',async()=>{
+    const client=peers();
+    const copyText=vi.fn(async()=>{});
+    // The Host answered "there is already a connection" — historically a dead
+    // end with no control on screen that could clear it.
+    client.joinInvitation.mockRejectedValue(new BetaPeerJoinError('membership_conflict','已有连接需要双方明确确认后重新授权',[]));
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
+    fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
+    await screen.findByText(/加入「目标档案」/);
+    fireEvent.click(screen.getByRole('button',{name:/确认加入档案|确认替换连接并加入/}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('已有连接');
+    // A concrete next step, not just an explanation (P12).
+    expect(screen.getByRole('button',{name:'刷新设备状态'})).toBeEnabled();
+    expect(screen.getByRole('button',{name:'重新生成邀请'})).toBeEnabled();
+    fireEvent.click(screen.getByRole('button',{name:'复制错误说明'}));
+    expect(copyText).toHaveBeenCalledWith('已有连接需要双方明确确认后重新授权');
+  });
+  it('does not offer pairing recovery for an unrelated failure',async()=>{
+    const client=peers();
+    client.joinInvitation.mockRejectedValueOnce(new BetaPeerJoinError('unreachable','加入尝试未建立连接',[]));
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
+    fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
+    await screen.findByText(/加入「目标档案」/);
+    fireEvent.click(screen.getByRole('button',{name:/确认加入档案|确认替换连接并加入/}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('未建立连接');
+    expect(screen.queryByRole('button',{name:'刷新设备状态'})).not.toBeInTheDocument();
+  });
+});

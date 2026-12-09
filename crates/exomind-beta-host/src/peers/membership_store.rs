@@ -571,10 +571,30 @@ pub(super) fn delete_member(
     profile: exomind_core::ProfileId,
     device: exomind_core::DeviceId,
 ) -> Result<(), HostError> {
+    // Deleting a pairing has to mean the pairing is gone. The member row is
+    // what the page draws, but claim and pending rows are what the Host reads
+    // when deciding whether history blocks a fresh pairing — leaving them
+    // behind would refuse the next attempt while the page shows nothing to
+    // remove, which is a dead end with no control that could clear it.
+    let profile_text = profile.to_string();
+    let device_text = device.to_string();
+    for table in ["peer_claims", "peer_pending"] {
+        connection
+            .execute(
+                &format!(
+                    "DELETE FROM {table}
+                      WHERE json_extract(body,'$.receipt.evidence.profile_id')=?1
+                        AND (json_extract(body,'$.receipt.evidence.joiner_device_id')=?2
+                          OR json_extract(body,'$.receipt.evidence.issuer.device_id')=?2)"
+                ),
+                params![profile_text, device_text],
+            )
+            .map_err(unavailable)?;
+    }
     connection
         .execute(
             "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
-            params![profile.to_string(), device.to_string()],
+            params![profile_text, device_text],
         )
         .map_err(unavailable)?;
     Ok(())

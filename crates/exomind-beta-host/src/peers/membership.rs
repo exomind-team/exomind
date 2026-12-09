@@ -661,9 +661,12 @@ impl BetaHost {
                 rejoin::joiner_reservations(&tx, &pending)?;
             }
         } else {
-            if store::member(&tx, signed.offer.profile_id, self.device_id)?.is_some()
-                || store::member(&tx, signed.offer.profile_id, signed.offer.issuer.device_id)?
-                    .is_some()
+            // Only the issuer's row means this pairing already exists. The
+            // local row is written when an invitation is issued and survives
+            // deleting the pairing, so treating it as evidence would refuse a
+            // fresh join after the user has deleted everything — with no
+            // control on screen that could clear it.
+            if store::member(&tx, signed.offer.profile_id, signed.offer.issuer.device_id)?.is_some()
             {
                 return Err(HostError::PeerMembershipConflict);
             }

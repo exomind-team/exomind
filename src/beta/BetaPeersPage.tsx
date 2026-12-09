@@ -180,6 +180,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const [nearby, setNearby] = useState<BetaNearbyCandidate[]>([]);
   const [nearbyError, setNearbyError] = useState('');
   const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
   const [statusError, setStatusError] = useState('');
   const [notice, setNotice] = useState('');
   const [operation, setOperation] = useState<string | null>(null);
@@ -592,9 +593,18 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
     const life = lifecycle.current;
     if (!peers || !life || operationFlight.current === life || !isCurrent(life)) return;
     operationFlight.current = life;
-    setOperation(label); setError(''); setNotice('');
+    setOperation(label); setError(''); setErrorCode(''); setNotice('');
     try { await action(life); }
-    catch (failure) { if (isCurrent(life)) setError(errorMessage(failure)); }
+    catch (failure) {
+      if (isCurrent(life)) {
+        setError(errorMessage(failure));
+        // Keep the code as well as the sentence: a message can say what went
+        // wrong, but only the code can decide which recovery to offer.
+        setErrorCode(failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string'
+          ? failure.code
+          : '');
+      }
+    }
     finally { if (isCurrent(life)) { operationFlight.current = null; setOperation(null); } }
   }
   async function copyInvitation(life: Life, invitation: BetaInvitation, automatic: boolean) {
@@ -886,7 +896,30 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         </div>}
         {nearbyError && <p role="alert" className="px-4 pb-4 text-sm text-destructive">附近设备状态暂未更新：{nearbyError}</p>}
       </SettingsSection>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {error && <div className="space-y-2">
+        <p role="alert" className="text-sm text-destructive">{error}</p>
+        {errorCode === 'membership_conflict' && <div className="space-y-2 rounded-lg border border-border-card p-3">
+          <p className="text-xs leading-relaxed text-secondary">
+            这台设备可能还留着上一轮的配对痕迹。若「已授权设备」里看不到它，就删不掉、也加不进来——
+            下面两条路都能解开：先让对方设备的同一档案也删掉它的配对，再重新发一次邀请；
+            或直接在这一端把重复的邀请作废后重发。
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" disabled={!!operation} onClick={() => void perform('retry-join', async life => {
+              await refresh(life);
+              if (isCurrent(life)) setNotice('已刷新设备状态；若对方也删除了配对，请重新生成邀请后再试。');
+            })}><RefreshCw size={14}/>刷新设备状态</Button>
+            {profileId && <Button variant="outline" size="sm" disabled={!!operation || !!copyingInvitationId} onClick={() => void perform('create', async life => {
+              const result = await peers.createInvitation(profileId);
+              if (isCurrent(life)) publishInvitation(life, result);
+            })}><Plus size={14}/>重新生成邀请</Button>}
+            <Button variant="ghost" size="sm" disabled={!!operation} onClick={() => void perform('copy-join-diag', async life => {
+              await copyText(error ?? '');
+              if (isCurrent(life)) setNotice('已复制这条错误说明。');
+            })}><Copy size={14}/>复制错误说明</Button>
+          </div>
+        </div>}
+      </div>}
       {statusError && <p role="alert" className="text-sm text-destructive">状态暂未更新：{statusError}{status ? '。以下保留上次确认结果。' : ''}</p>}
       {notice && <p role="status" className="text-sm text-secondary">{notice}</p>}
       {profileId && <SettingsSection title="邀请另一设备">

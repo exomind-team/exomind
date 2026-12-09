@@ -224,21 +224,30 @@ impl BetaHost {
         let local =
             super::membership_store::member(&resources.persistence.auth, profile, self.device_id)?;
         let remote = super::membership_store::member(&resources.persistence.auth, profile, issuer)?;
-        match (local, remote) {
-            (None, None) => Ok(None),
-            (Some(local), Some(remote)) => {
-                let previous = remote
-                    .claim_id
-                    .or(local.claim_id)
-                    .ok_or(HostError::PeerMembershipConflict)?;
-                Ok(Some(super::PeerRejoinExpectation {
-                    previous_claim_id: previous,
-                    expected_local_generation: local.record.generation,
-                    expected_issuer_generation: remote.record.generation,
-                }))
-            }
-            _ => Err(HostError::PeerMembershipConflict),
-        }
+        // The remote row is the only evidence that a pairing exists. The local
+        // row is a by-product of issuing an invitation and survives deleting
+        // the pairing, so "local row but no remote row" means the user has
+        // already deleted it — asking them to confirm a replacement would
+        // describe a connection that is not there, and the page offers no
+        // control to clear what it cannot see.
+        let remote = match remote {
+            None => return Ok(None),
+            Some(remote) => remote,
+        };
+        let previous = remote
+            .claim_id
+            .or_else(|| local.as_ref().and_then(|local| local.claim_id))
+            .ok_or(HostError::PeerMembershipConflict)?;
+        Ok(Some(super::PeerRejoinExpectation {
+            previous_claim_id: previous,
+            // A missing local row cannot contribute a generation; report the
+            // remote one so the caller still has a coherent expectation.
+            expected_local_generation: local
+                .as_ref()
+                .map(|local| local.record.generation)
+                .unwrap_or(remote.record.generation),
+            expected_issuer_generation: remote.record.generation,
+        }))
     }
     pub fn peer_replacement_request(
         &self,
