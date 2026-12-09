@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Link2, Plus, RefreshCw, ShieldOff, Trash2, Waypoints } from 'lucide-react';
+import { Check, Copy, Info, Link2, Plus, RefreshCw, Send, ShieldOff, Trash2, Waypoints, X } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
 import { SettingsSection } from '@/ui/app/components/settings/settings-section';
 import { Divider, SettingRow } from '@/ui/app/components/settings-shared';
@@ -14,12 +14,15 @@ import { useBetaViewActive } from './view-activity';
 import { errorMessage } from './drafts';
 import { useBetaDateDisplayMode } from './preferences';
 import { BetaPeerJoinError, joinFailureEndpointReports } from './peers-client';
-import type { BetaNearbyCandidate, BetaInvitation, BetaInvitationEndpointReport, BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPeer, BetaPeerStatus, BetaPeersClient, BetaScanScope } from './peers-client';
+import type { BetaNearbyCandidate, BetaInvitation, BetaInvitationEndpointReport, BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPeer, BetaPeerStatus, BetaPeersClient, BetaReceivedInvitation, BetaScanScope } from './peers-client';
 import { BetaNearbyDevices } from './NearbyDeviceCandidates';
 import { BetaDeviceName } from './BetaDeviceName';
 import { BetaEnvironmentAliasSetting } from './BetaEnvironmentAliasSetting';
 import { useBetaDeviceNames } from './device-names';
+import { PeerStageTimeline } from './PeerStageTimeline';
+import { PeerAddressList } from './PeerAddressList';
 import { readBetaMessageClipboard, writeBetaMessageClipboard } from './beta-message-clipboard';
+import { Tooltip } from '@/components/ui/tooltip';
 
 type Life = { active: boolean };
 type NearbySelection = { device_id: string; address: string };
@@ -181,10 +184,13 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const [operation, setOperation] = useState<string | null>(null);
   const [created, setCreated] = useState<BetaInvitation | null>(null);
   const [invitationText, setInvitationText] = useState('');
-  const [showClipboardConfirm, setShowClipboardConfirm] = useState(false);
   const [clipboardReadError, setClipboardReadError] = useState('');
   const [dialAddress, setDialAddress] = useState('');
   const [nearbySelection, setNearbySelection] = useState<NearbySelection | null>(null);
+  const [nearbyCandidate, setNearbyCandidate] = useState<BetaNearbyCandidate | null>(null);
+  const [received, setReceived] = useState<BetaReceivedInvitation[]>([]);
+  const [receivedError, setReceivedError] = useState('');
+  const [sendingTo, setSendingTo] = useState<string | null>(null);
   const [showDialAddress, setShowDialAddress] = useState(false);
   const [preview, setPreview] = useState<BetaInvitationPreview | null>(null);
   const [joinFailure, setJoinFailure] = useState<JoinFailureView | null>(null);
@@ -246,13 +252,81 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   }
   function selectNearbyCandidate(candidate: BetaNearbyCandidate, address: string) {
     setNearbySelection({ device_id: candidate.device_id, address });
+    setNearbyCandidate(candidate);
     setDialAddress(address);
-    setShowDialAddress(true);
+    setShowDialAddress(false);
     setPreview(null);
     setJoinFailure(null);
     setPendingJoin(null);
     inputRevision.current++;
-    setNotice('候选地址只用于尝试连接；仍需检查完整邀请并明确确认加入。');
+    setNotice('已选中设备；可以立即发出邀请，或先确认本机档案名。');
+  }
+  /** The direct path: one click on a discovered device hands it the invitation.
+   * The click is the authorization; the recipient still confirms on its side. */
+  async function sendDirectInvitation(life: Life, selection: NearbySelection) {
+    if (!peers?.sendInvitation || !profileId) return;
+    const candidate = nearbyCandidate;
+    if (!candidate) return;
+    setSendingTo(selection.device_id);
+    try {
+      const invitation = await peers.sendInvitation(
+        profileId,
+        selection.device_id,
+        candidate.fingerprint_sha256,
+        selection.address,
+      );
+      if (!isCurrent(life)) return;
+      // Reuse the one publishing path so the copy fallback and its failure
+      // text stay identical to the manual flow. Await it: the copy sets its own
+      // notice, and the delivery result must be the last word, not overwritten.
+      setCreated(invitation);
+      await copyInvitation(life, invitation, true);
+      if (!isCurrent(life)) return;
+      setNotice(`邀请已直接送达 ${candidate.effective_alias}；对方确认后才会建立同步。`);
+      await refreshNearby(life);
+    } finally {
+      if (isCurrent(life)) setSendingTo(null);
+    }
+  }
+  async function refreshReceived(life: Life) {
+    if (!peers?.receivedInvitations) { setReceived([]); return; }
+    let result: BetaReceivedInvitation[];
+    try { result = await peers.receivedInvitations(); }
+    catch (failure) {
+      // A host too old to answer simply has no inbox; that is not an error.
+      if (!isCurrent(life)) return;
+      setReceived([]);
+      setReceivedError(failure instanceof BetaPeerJoinError ? '' : errorMessage(failure));
+      return;
+    }
+    if (!isCurrent(life)) return;
+    setReceivedError('');
+    setReceived(result);
+  }
+  async function acceptReceived(life: Life, invitationId: string) {
+    if (!peers?.acceptReceivedInvitation) return;
+    const invitation = await peers.acceptReceivedInvitation(invitationId);
+    if (!isCurrent(life)) return;
+    // Hand the text to the ordinary inspect path; joining still needs the
+    // separate confirm step.
+    inputRevision.current++;
+    const revision = inputRevision.current;
+    setInvitationText(invitation.invitation_text);
+    setPreview(null);
+    setJoinFailure(null);
+    setPendingJoin(null);
+    setNearbySelection(null); setNearbyCandidate(null); setDialAddress(''); setShowDialAddress(false);
+    await refreshReceived(life);
+    await inspectInvitationText(life, invitation.invitation_text, revision);
+    if (isCurrent(life) && revision === inputRevision.current) {
+      setNotice('已接受这份邀请的文字；成员资格尚未接受，加入仍需单独确认。');
+    }
+  }
+  async function declineReceived(life: Life, invitationId: string) {
+    await peers?.declineReceivedInvitation?.(invitationId);
+    if (!isCurrent(life)) return;
+    await refreshReceived(life);
+    if (isCurrent(life)) setNotice('已忽略这份邀请；邀请方不会看到拒绝，可以重新邀请。');
   }
   async function loadScanScopes(life: Life) {
     if (!peers || scanScopesLoaded.current) return;
@@ -311,13 +385,13 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
       let text: string;
       try { text = await readClipboardText(); }
       catch {
-        if (isCurrent(life)) setClipboardReadError('无法读取剪贴板文字；请检查系统权限，或取消后直接在邀请框中使用系统粘贴。');
+        if (isCurrent(life)) setClipboardReadError('无法读取剪贴板文字；请检查系统权限，或在邀请框中直接使用系统粘贴。');
         return;
       }
       if (!isCurrent(life)) return;
       const invitation = text.trim();
       if (!invitation) {
-        setClipboardReadError('剪贴板中没有可检查的文本；请取消后手动粘贴完整邀请。');
+        setClipboardReadError('剪贴板中没有可检查的文本；请在邀请框中手动粘贴完整邀请。');
         return;
       }
       if (invitation.length > 32768) {
@@ -335,12 +409,11 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         await inspectInvitationText(life, invitation, revision);
       } catch {
         if (isCurrent(life) && revision === inputRevision.current) {
-          setClipboardReadError('邀请已粘贴到文本框，但检查未完成；文本已保留，可关闭此窗口后重试“检查邀请”。');
+          setClipboardReadError('邀请已粘贴到文本框，但检查未完成；文本已保留，可重试“检查邀请”。');
           return;
         }
       }
       if (isCurrent(life) && revision === inputRevision.current) {
-        setShowClipboardConfirm(false);
         setClipboardReadError('');
         setNotice('剪贴板邀请已检查；成员资格尚未接受，加入仍需单独确认。');
       }
@@ -460,7 +533,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   }
   useEffect(() => {
     const life: Life = { active: true }; lifecycle.current = life;
-    setStatus(null); setNearby([]); setNearbyError(''); setNearbySelection(null); setError(''); setStatusError(''); setNotice(''); setOperation(null); setCreated(null); setPreview(null); setJoinFailure(null); setInvitationText(''); setShowClipboardConfirm(false); setClipboardReadError(''); setDialAddress(''); setShowDialAddress(false); setPendingJoin(null); setRevoke(null); setRemove(null); setCopyingInvitationId(null); observedSync.current = null; inputRevision.current++; copySequence.current++;
+    setStatus(null); setNearby([]); setNearbyError(''); setNearbySelection(null); setNearbyCandidate(null); setError(''); setStatusError(''); setNotice(''); setOperation(null); setCreated(null); setPreview(null); setJoinFailure(null); setInvitationText(''); setClipboardReadError(''); setDialAddress(''); setShowDialAddress(false); setPendingJoin(null); setRevoke(null); setRemove(null); setCopyingInvitationId(null); setReceived([]); setReceivedError(''); setSendingTo(null); observedSync.current = null; inputRevision.current++; copySequence.current++;
     scanSequence.current++; scanScopesLoaded.current = false; scanFailuresRef.current = 0; setScanScopes([]); setScanScopesError(''); setSelectedScopeIds([]); setManualCidr(''); setNetworkEnabled(null); setNetworkEnabledError(''); setScan(null); setScanError(''); setScanBusy(false); setScanPollPaused(false);
     if (scanTimer.current) { clearTimeout(scanTimer.current); scanTimer.current = undefined; }
     return () => { life.active = false; copySequence.current++; scanSequence.current++; if (scanTimer.current) { clearTimeout(scanTimer.current); scanTimer.current = undefined; } if (operationFlight.current === life) operationFlight.current = null; };
@@ -478,6 +551,8 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
       }
       try { await refreshNearby(life); }
       catch (failure) { if (isCurrent(life)) setNearbyError(errorMessage(failure)); }
+      try { await refreshReceived(life); }
+      catch (failure) { if (isCurrent(life)) setReceivedError(errorMessage(failure)); }
       if (!stopped && isCurrent(life) && peers) timer = setTimeout(() => { void poll(); }, 2000);
     };
     void poll();
@@ -760,10 +835,31 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         <BetaNearbyDevices
           candidates={nearby}
           emptyMessage="暂未发现附近设备"
-          disabled={!!operation}
+          disabled={!!operation || !!sendingTo}
           onSelect={selectNearbyCandidate}
         />
-        {nearbyError && <p role="alert" className="px-4 pb-4 text-sm text-destructive">附近设备状态暂未更新：{nearbyError}</p>}
+        {nearbySelection && <div className="space-y-2 px-4 pb-4" data-testid="beta-nearby-selection">
+          <p role="status" className="text-xs leading-relaxed text-secondary">
+            {nearbyCandidate
+              ? `已选中「${nearbyCandidate.effective_alias}」· ${nearbySelection.address}。点击发出邀请就是你的授权；对方仍需在自己的界面上确认。`
+              : `已选中设备 ${nearbySelection.device_id} · ${nearbySelection.address}。`}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {profileId && peers.sendInvitation && <Button
+              data-testid="beta-send-invitation"
+              className="min-h-11"
+              disabled={!!operation || !!sendingTo}
+              onClick={() => void perform('send', life => sendDirectInvitation(life, nearbySelection))}
+            >
+              <Send size={14}/>{sendingTo ? '正在送达…' : '发出邀请'}
+            </Button>}
+            <Button variant="ghost" size="sm" onClick={() => { setNearbySelection(null); setNearbyCandidate(null); if (!preview) { setDialAddress(''); setShowDialAddress(false); } }}>
+              取消选择
+            </Button>
+          </div>
+          {!profileId && <p role="status" className="text-xs text-secondary">先创建或加入一个档案，才能邀请其他设备。</p>}
+          {profileId && !peers.sendInvitation && <p role="status" className="text-xs text-secondary">此版本的本机服务只支持生成邀请后手动发送；下面仍可复制完整邀请。</p>}
+        </div>}
         {!profileId && <div className="space-y-2 px-4 pb-4">
           {networkEnabled !== null && (
             <p role="status" className="text-xs text-secondary">{networkEnabled
@@ -787,6 +883,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
             })}>关闭设备同步与发现</Button>
           </div>
         </div>}
+        {nearbyError && <p role="alert" className="px-4 pb-4 text-sm text-destructive">附近设备状态暂未更新：{nearbyError}</p>}
       </SettingsSection>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {statusError && <p role="alert" className="text-sm text-destructive">状态暂未更新：{statusError}{status ? '。以下保留上次确认结果。' : ''}</p>}
@@ -804,17 +901,45 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
       </SettingsSection>}
       <SettingsSection title="加入已有档案">
         <div className="space-y-3 px-4 py-4">
+          {received.length > 0 && <div className="space-y-2 rounded-xl border border-border-card p-3" data-testid="beta-received-invitations">
+            <p className="text-sm font-medium text-foreground">收到的邀请（{received.length}）</p>
+            <p className="text-xs leading-relaxed text-secondary">其他设备直接送达本机；接受只是把邀请读进下面，加入仍需你确认。</p>
+            <ul role="list" aria-label="收到的邀请" className="space-y-2">
+              {received.map(item => <li key={item.invitation_id} data-testid={`beta-received-${item.invitation_id}`} className="space-y-2 rounded-lg bg-surface p-2">
+                <div className="min-w-0">
+                  <p className="break-words text-sm font-medium text-foreground">{item.sender_alias ?? item.profile_name}</p>
+                  <p className="mt-1 text-xs text-secondary">邀请加入「{item.profile_name}」 · 有效至 {new Date(item.expires_at_unix_ms).toLocaleString()}</p>
+                  <p className="mt-1 text-xs text-secondary">来自 {names.label(item.sender_device_id)} · 收到于 {new Date(item.received_at_ms).toLocaleString()}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" data-testid={`beta-received-accept-${item.invitation_id}`} disabled={!!operation} onClick={() => void perform('accept-received', life => acceptReceived(life, item.invitation_id))}>
+                    <Check size={14}/>{operation === 'accept-received' ? '正在读取…' : '检查并加入'}
+                  </Button>
+                  <Button variant="ghost" size="sm" data-testid={`beta-received-decline-${item.invitation_id}`} disabled={!!operation} onClick={() => void perform('decline-received', life => declineReceived(life, item.invitation_id))}>
+                    <X size={14}/>忽略
+                  </Button>
+                </div>
+              </li>)}
+            </ul>
+          </div>}
+          {receivedError && <p role="alert" className="text-sm text-destructive">收到的邀请暂未更新：{receivedError}</p>}
           <label htmlFor="beta-peer-invitation" className="text-sm font-medium text-foreground">另一设备的完整邀请</label>
           {nearbySelection && <p role="status" className="break-all text-xs text-secondary">{'已选择设备 ' + nearbySelection.device_id + ' · 候选地址 ' + nearbySelection.address + '。仍需检查完整邀请并明确确认加入。'}</p>}
           <Textarea id="beta-peer-invitation" value={invitationText} maxLength={32768} placeholder="粘贴完整邀请" className="min-h-24 text-xs" onChange={event => { setInvitationText(event.target.value); setPreview(null); setJoinFailure(null); setPendingJoin(null); setClipboardReadError(''); if (!nearbySelection) { setDialAddress(''); setShowDialAddress(false); } inputRevision.current++; }}/>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" className="min-h-11" disabled={!!operation || !invitationText.trim()} onClick={() => void perform('inspect', async life => {
               await inspectInvitationText(life, invitationText, inputRevision.current);
             })}><Link2 size={14}/>{operation === 'inspect' ? '正在检查…' : '检查邀请'}</Button>
-            <Button variant="outline" className="min-h-11" disabled={!!operation} onClick={() => { setClipboardReadError(''); setShowClipboardConfirm(true); }}>
-              从剪贴板粘贴并检查
+            <Button variant="outline" className="min-h-11" data-testid="beta-paste-invitation" disabled={!!operation} onClick={() => void pasteClipboardAndInspectInvitation()}>
+              <Copy size={14}/>{operation === 'inspect' ? '正在读取…' : '从剪贴板粘贴'}
             </Button>
+            <Tooltip content="只读取剪贴板纯文本，填入邀请框并检查格式、签名、过期时间与连接来源。来源检查只对邀请列出的地址做只读 TLS 身份探测；不会创建成员资格或切换档案。">
+              <span role="img" aria-label="剪贴板读取说明" tabIndex={0} className="inline-flex text-muted">
+                <Info size={14} aria-hidden="true"/>
+              </span>
+            </Tooltip>
           </div>
+          {clipboardReadError && <p role="alert" className="text-sm text-destructive">{clipboardReadError}</p>}
           {preview && <div className="space-y-3 rounded-xl bg-surface p-3 text-sm">
             <p className="font-medium text-foreground">加入「{preview.profile_name}」</p>
             <p className="text-xs leading-relaxed text-secondary">{profileId && profileId !== preview.profile_id ? `当前「${profileName}」会保留，加入确认后才切换档案。` : '加入成功后才会进入同步阶段；记录与原件是否完成以设备卡的最后确认为准。'}</p>
@@ -859,6 +984,8 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
             <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="break-words text-sm font-medium text-foreground">{peer.effective_alias}</p><p className="mt-1 text-xs text-secondary">实例名来源：{ALIAS_SOURCE_LABEL[peer.alias_source]} · {peerAliasState(peer)}</p><p className="mt-1 text-xs text-secondary">本机备注：<BetaDeviceName localDeviceId={deviceId} deviceId={peer.device_id}/></p><p className="mt-1 text-xs text-secondary">{membershipState(peer)}</p><p className="mt-1 text-xs text-secondary">{peerState(peer)}</p></div>
               <Button variant="outline" size="sm" disabled={!!operation || !!statusError || !status.network_enabled || peer.member_state !== 'ready' || peer.connection_state === 'syncing'} onClick={() => requestSync(peer)}>立即同步</Button></div>
             {currentSync?.deviceId === peer.device_id && <p role="status" className="text-xs text-secondary">{currentSync.outcome === 'unknown' ? '同步请求未确认，可刷新状态后重试' : currentSync.outcome === 'returned' ? '同步请求已返回，以设备状态为准' : '同步请求处理中'}</p>}
+            <PeerStageTimeline peer={peer} renderTime={timestamp => <EventTimestamp timestamp={timestamp} now={now} mode={dateMode}/>}/>
+            <PeerAddressList peerDeviceId={peer.device_id} addresses={peer.endpoints} peers={peers} disabled={!!operation}/>
             <Button variant="ghost" size="sm" disabled={!!operation} onClick={() => copySyncDiagnostic(peer)}><Copy size={14} aria-hidden="true"/>复制同步诊断</Button>
             <p className="flex items-center gap-1 text-xs text-muted">数据同步：{peer.last_sync_at_ms === null ? (peer.member_state === 'ready' ? '尚未确认' : peer.member_state === 'pending' ? '等待成员资格确认' : '已停止') : <><span>上次数据同步确认 </span><EventTimestamp timestamp={peer.last_sync_at_ms} now={now} mode={dateMode}/></>}</p>
             {!!peer.history_gaps?.length&&<details className="space-y-2 text-xs text-secondary"><summary className="cursor-pointer">部分历史还不能完整中转（{peer.history_gaps.length} 项）</summary><p>上次同步发现：部分已保存历史的可验证转发前缀尚未补齐。请让仍持有原身份的来源设备用新版上线，或核对来源授权；现有资料保留。已知附件可独立获取。</p>{peer.history_gaps.map(gap=><div key={`${gap.direction}:${gap.origin_device_id}`} className="rounded-lg border border-border-card p-2"><BetaDeviceName localDeviceId={deviceId} deviceId={gap.origin_device_id}/><p>{gap.direction==='to_peer'?'本机 → 对方':'对方 → 本机'} · 保存位置 {gap.materialized_seq} · 可验证转发位置 {gap.available_seq??'尚未建立'}</p></div>)}</details>}
@@ -874,25 +1001,6 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         </div>)}
       </SettingsSection>}
     </div>
-    <Dialog open={showClipboardConfirm} onOpenChange={open => {
-      if (!open && operation !== 'inspect') { setShowClipboardConfirm(false); setClipboardReadError(''); }
-    }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>读取剪贴板中的邀请？</DialogTitle>
-          <DialogDescription>
-            继续后只读取剪贴板纯文本，填入邀请框，并检查格式、签名、过期时间与连接来源。来源检查会对邀请列出的地址做只读 TLS 身份探测；不会创建成员资格或切换档案。若你不想读取剪贴板，可以取消后在邀请框中手动粘贴。
-          </DialogDescription>
-        </DialogHeader>
-        {clipboardReadError && <p role="alert" className="text-sm text-destructive">{clipboardReadError}</p>}
-        <DialogFooter>
-          <Button variant="outline" disabled={operation === 'inspect'} onClick={() => { setShowClipboardConfirm(false); setClipboardReadError(''); }}>取消</Button>
-          <Button className="min-h-11" disabled={operation === 'inspect'} onClick={() => void pasteClipboardAndInspectInvitation()}>
-            {operation === 'inspect' ? '正在读取并检查…' : '读取并检查邀请'}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
     <Dialog open={!!revoke} onOpenChange={open => { if (!open && !operation) setRevoke(null); }}>
       <DialogContent><DialogHeader><DialogTitle>撤销此设备授权？</DialogTitle><DialogDescription>停止此设备后续的读取、追加和补齐。已经保存到其他设备的副本不会被远程抹除。</DialogDescription></DialogHeader>
         <p className="text-sm text-secondary">{revoke && peerLabel(revoke)} · {profileName}</p>

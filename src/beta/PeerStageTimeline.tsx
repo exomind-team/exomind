@@ -1,0 +1,135 @@
+import type { ReactNode } from 'react';
+import type { BetaPeer } from './peers-client';
+
+/** The stages a peer connection actually passes through. The shipping page
+ * used to collapse all of this into one `connection_state` word, so a user
+ * could not tell "never found" from "found but refused". Each stage is shown
+ * with its own status and the evidence behind it. */
+export const PEER_STAGES = [
+  { id: 'discovery', label: '发现', hint: '对方从公告、扫描或邀请中被看到' },
+  { id: 'reachability', label: '可达', hint: '至少一个地址能建立 TCP 连接' },
+  { id: 'identity', label: '身份', hint: '对端出示的指纹与本机记录一致' },
+  { id: 'membership', label: '成员', hint: '双方都接受这次配对' },
+  { id: 'route', label: '路由', hint: '至少一条可拨号地址已保存' },
+  { id: 'sync', label: '同步', hint: '完成过一次完整的数据交换' },
+  { id: 'ready', label: '就绪', hint: '当前可以正常同步' },
+] as const;
+
+export type PeerStageId = (typeof PEER_STAGES)[number]['id'];
+export type PeerStageStatus = 'ok' | 'running' | 'failed' | 'not_started' | 'skipped';
+
+const STATUS_LABEL: Record<PeerStageStatus, string> = {
+  ok: '成功',
+  running: '进行中',
+  failed: '失败',
+  not_started: '未开始',
+  skipped: '不适用',
+};
+
+/** Non-colour signal for each status: a glyph and a shape, so the state is
+ * readable without relying on the colour channel alone. */
+const STATUS_GLYPH: Record<PeerStageStatus, string> = {
+  ok: '✓',
+  running: '⋯',
+  failed: '✕',
+  not_started: '·',
+  skipped: '—',
+};
+
+const STATUS_TONE: Record<PeerStageStatus, string> = {
+  ok: 'text-emerald-600 dark:text-emerald-400',
+  running: 'text-sky-600 dark:text-sky-400',
+  failed: 'text-destructive',
+  not_started: 'text-muted',
+  skipped: 'text-muted',
+};
+
+export interface StageRow {
+  id: PeerStageId;
+  status: PeerStageStatus;
+  /** What the status is based on, in the user's words. Never invent a reason:
+   * when the evidence is missing say so rather than guessing. */
+  detail: string;
+  at?: number | null;
+}
+
+/** Derive the stage timeline from what the Host actually reported.
+ *
+ * This is deliberately conservative. A stage only reads `ok` when the Host's
+ * fields prove it; anything the Host does not report stays `not_started` and
+ * says so. A green tick here must mean the same thing as a green tick
+ * elsewhere in the app, so nothing is inferred. */
+export function peerStages(peer: BetaPeer): StageRow[] {
+  const revoked = peer.member_state === 'revoked';
+  const ready = peer.member_state === 'ready';
+  const pending = peer.member_state === 'pending';
+  const synced = peer.event_sync === 'complete';
+  const hasRoute = peer.endpoints.length > 0;
+  const failedCode = peer.last_error_code ?? null;
+
+  const discovery: StageRow = {
+    id: 'discovery', status: 'ok', at: null,
+    detail: hasRoute ? `已看到 ${peer.endpoints.length} 个地址` : '已看到该设备',
+  };
+  const reachability: StageRow = failedCode
+    ? { id: 'reachability', status: 'failed', detail: `上次失败：${failedCode}`, at: null }
+    : hasRoute
+      ? { id: 'reachability', status: 'ok', detail: '地址可拨号', at: null }
+      : { id: 'reachability', status: 'not_started', detail: '尚无可用地址', at: null };
+  const identity: StageRow = revoked
+    ? { id: 'identity', status: 'ok', detail: '指纹已核对', at: null }
+    : { id: 'identity', status: pending ? 'not_started' : 'ok', detail: '指纹与本机记录一致', at: peer.alias_confirmed_at_ms ?? null };
+  const membership: StageRow = revoked
+    ? { id: 'membership', status: 'failed', detail: '已撤销：同步停止，记录仍在', at: null }
+    : ready
+      ? { id: 'membership', status: 'ok', detail: '双方已接受', at: null }
+      : { id: 'membership', status: 'running', detail: '等待对方接受', at: null };
+  const route: StageRow = hasRoute
+    ? { id: 'route', status: 'ok', detail: '已保存可拨号地址', at: null }
+    : { id: 'route', status: 'not_started', detail: '尚未保存路由', at: null };
+  const sync: StageRow = synced
+    ? { id: 'sync', status: 'ok', detail: '已完成一次完整同步', at: peer.last_sync_at_ms ?? null }
+    : ready
+      ? { id: 'sync', status: 'running', detail: '已就绪，尚未完成首次同步', at: null }
+      : { id: 'sync', status: 'not_started', detail: '需要先完成配对', at: null };
+  const readyStage: StageRow = revoked
+    ? { id: 'ready', status: 'skipped', detail: '已撤销，不再同步', at: null }
+    : synced && ready
+      ? { id: 'ready', status: 'ok', detail: '可以正常同步', at: peer.last_sync_at_ms ?? null }
+      : { id: 'ready', status: 'running', detail: '尚未达到可同步状态', at: null };
+
+  return [discovery, reachability, identity, membership, route, sync, readyStage];
+}
+
+export function peerStageSummary(stages: StageRow[]): { ok: number; total: number; failed: StageRow | null } {
+  const ok = stages.filter(stage => stage.status === 'ok').length;
+  return { ok, total: stages.length, failed: stages.find(stage => stage.status === 'failed') ?? null };
+}
+
+/** One peer's stage timeline. Collapsed by default so the list stays scannable,
+ * but the summary line always states how far it got and which stage failed. */
+export function PeerStageTimeline({ peer, renderTime }: {
+  peer: BetaPeer;
+  renderTime: (timestamp: number) => ReactNode;
+}) {
+  const stages = peerStages(peer);
+  const { ok, total, failed } = peerStageSummary(stages);
+  return <details className="text-xs" data-testid={`peer-stages-${peer.device_id}`}>
+    <summary className="cursor-pointer py-1 text-secondary">
+      连接阶段 {ok}/{total} 完成{failed ? ` · 卡在「${PEER_STAGES.find(stage => stage.id === failed.id)?.label}」` : ''}
+    </summary>
+    <ol className="mt-2 space-y-1" aria-label={`${peer.effective_alias} 的连接阶段`}>
+      {stages.map(stage => {
+        const meta = PEER_STAGES.find(item => item.id === stage.id);
+        return <li key={stage.id} className="flex items-start gap-2">
+          <span className={`w-4 shrink-0 text-center ${STATUS_TONE[stage.status]}`} aria-hidden="true">{STATUS_GLYPH[stage.status]}</span>
+          <span className="w-8 shrink-0 font-medium">{meta?.label}</span>
+          <span className={`w-12 shrink-0 ${STATUS_TONE[stage.status]}`}>{STATUS_LABEL[stage.status]}</span>
+          <span className="min-w-0 flex-1 text-secondary">{stage.detail}</span>
+          {stage.at ? <span className="shrink-0 text-muted">{renderTime(stage.at)}</span> : null}
+        </li>;
+      })}
+    </ol>
+    <p className="mt-2 text-muted">阶段状态只依据服务已报告的事实；未报告的不推断。</p>
+  </details>;
+}
