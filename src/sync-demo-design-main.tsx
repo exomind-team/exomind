@@ -5,6 +5,7 @@ import './index.css';
 import './beta/beta-ui.css';
 import './beta/beta-now.css';
 import './beta/sync-demo/sync-demo.css';
+import './beta/sync-demo/sync-demo-design.css';
 
 /** Design-reference entry for the sync interaction demo.
  *
