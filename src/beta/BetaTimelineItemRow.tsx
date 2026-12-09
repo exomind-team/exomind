@@ -1,5 +1,5 @@
 import { useMemo, useState, type CSSProperties } from 'react';
-import { Bot, PencilLine, Reply } from 'lucide-react';
+import { Bot } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { ChatMessageRowView } from '@/ui/app/components/ChatMessageRowView';
 import { EventTimestamp } from '@/ui/app/components/EventTimestamp';
@@ -213,13 +213,10 @@ export function BetaTimelineItemRow({
             </AvatarFallback>
           </Avatar>}
         metadata={journal ? <>
-          {event.author_kind === 'human' ? null : <span className="beta-now-name">{agent?.name}</span>}
+          {event.author_kind === 'human'
+            ? <span className="beta-now-name">我 · {deviceLabel(event.device_id)}</span>
+            : <span className="beta-now-name">{agent?.name}</span>}
           <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />
-          {onReply && actionContent.trim() ? <button type="button" className="beta-now-action"
-            onClick={() => onReply(citationSource)}><Reply aria-hidden="true" />回复</button> : null}
-          {onAnnotate && actionContent.trim() ? <button type="button" className="beta-now-action"
-            onMouseDown={event => event.preventDefault()} onClick={() => onAnnotate(citationSource, selected)}>
-            <PencilLine aria-hidden="true" />批注</button> : null}
         </> : <>
           <span className="text-muted">{deviceLabel(event.device_id)}</span>
           <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />

@@ -98,6 +98,15 @@ test.describe('sync demo · real product page, mock transport', () => {
     await remove.scrollIntoViewIfNeeded();
     await expect(revoke).toHaveCount(1);
     await expect(remove).toHaveCount(1);
+    // The two must not read as the same action: one stops sync and keeps the
+    // record, the other removes it and re-opens pairing. Dialogs portal to the
+    // document body, so they are queried page-wide rather than inside a panel.
+    await use(revoke);
+    await expect(page.getByRole('dialog')).toContainText('停止此设备后续的读取、追加和补齐');
+    await use(page.getByRole('dialog').getByRole('button', { name: '取消' }));
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await use(remove);
+    await expect(page.getByRole('dialog')).toContainText('移除本机保存的成员记录，之后可以重新配对');
   });
 
   test('revoke keeps the row and blocks a fresh join', async ({ page }) => {
@@ -274,5 +283,18 @@ test.describe('sync demo · real product page, mock transport', () => {
     await a.getByRole('img', { name: '剪贴板读取说明' }).hover();
     await expect(page.getByRole('tooltip')).toContainText('只读取剪贴板纯文本');
     await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+
+  test('a human message names the device it came from and keeps its actions below the bubble', async ({ page }) => {
+    // Back on the timeline, which is where the sender used to be anonymous.
+    const a = page.getByTestId('panel-a');
+    await expect(a.getByText('焦点专项', { exact: false })).toBeVisible();
+    // The meta line says which device wrote it: same account, many devices.
+    const meta = a.getByText(/^我 · /).first();
+    await expect(meta).toBeVisible();
+    await expect(meta).toContainText('本机');
+    // 回复/批注 moved out of that line; they must still be reachable.
+    await expect(a.getByRole('button', { name: '回复' }).first()).toBeVisible();
+    await expect(a.getByRole('button', { name: '批注' }).first()).toBeVisible();
   });
 });
