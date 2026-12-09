@@ -51,6 +51,25 @@ export interface StageRow {
    * when the evidence is missing say so rather than guessing. */
   detail: string;
   at?: number | null;
+  /** What the user can do about this stage right now. A failed stage without
+   * one would leave them with only "wait, refresh or close", which P12
+   * forbids; so a failure always carries at least one concrete next step. */
+  next?: string;
+}
+
+/** What a given failure code means for the user, in actionable words. */
+function failureNextStep(code: string): string {
+  switch (code) {
+    case 'unreachable': return '对方地址当前连不上。确认对方设备在线、地址仍有效，或换一个候选地址再试。';
+    case 'no_listener': return '地址能连上但没人应答。端口可能不对，或对方的外心没有启动同步。';
+    case 'identity_mismatch': return '这个地址指向了别的设备。核对设备指纹，或换回对方的真实地址。';
+    case 'pin_mismatch': return '证书与记录的身份不符。先确认对方是否重装过；是则删除配对后重新配对。';
+    case 'timeout': return '连接在预算内没完成。网络质量差或丢包；可换一个地址，或稍后重试。';
+    case 'tls_handshake_failed': return '安全连接没建立。确认双方版本兼容，再重试。';
+    case 'invalid_address': return '地址格式不被接受。改成“IP:端口”的形式再试。';
+    case 'connection_lost': return '同步中途断开。网络恢复后点“立即同步”重试。';
+    default: return '先点“立即同步”重试；仍失败就复制诊断，并换一个候选地址试试。';
+  }
 }
 
 /** Derive the stage timeline from what the Host actually reported.
@@ -72,18 +91,18 @@ export function peerStages(peer: BetaPeer): StageRow[] {
     detail: hasRoute ? `已看到 ${peer.endpoints.length} 个地址` : '已看到该设备',
   };
   const reachability: StageRow = failedCode
-    ? { id: 'reachability', status: 'failed', detail: `上次失败：${failedCode}`, at: null }
+    ? { id: 'reachability', status: 'failed', detail: `上次失败：${failedCode}`, at: null, next: failureNextStep(failedCode) }
     : hasRoute
       ? { id: 'reachability', status: 'ok', detail: '地址可拨号', at: null }
-      : { id: 'reachability', status: 'not_started', detail: '尚无可用地址', at: null };
+      : { id: 'reachability', status: 'not_started', detail: '尚无可用地址', next: '让对方重新广播，或手动填写一个地址。', at: null };
   const identity: StageRow = revoked
     ? { id: 'identity', status: 'ok', detail: '指纹已核对', at: null }
     : { id: 'identity', status: pending ? 'not_started' : 'ok', detail: '指纹与本机记录一致', at: peer.alias_confirmed_at_ms ?? null };
   const membership: StageRow = revoked
-    ? { id: 'membership', status: 'failed', detail: '已撤销：同步停止，记录仍在', at: null }
+    ? { id: 'membership', status: 'failed', detail: '已撤销：同步停止，记录仍在', next: '要重新配对，先删除这条记录，再用对方的邀请加入。', at: null }
     : ready
       ? { id: 'membership', status: 'ok', detail: '双方已接受', at: null }
-      : { id: 'membership', status: 'running', detail: '等待对方接受', at: null };
+      : { id: 'membership', status: 'running', detail: '等待对方接受', next: '在对方设备上确认这次配对；一直没确认可以取消后重发。', at: null };
   const route: StageRow = hasRoute
     ? { id: 'route', status: 'ok', detail: '已保存可拨号地址', at: null }
     : { id: 'route', status: 'not_started', detail: '尚未保存路由', at: null };
@@ -121,12 +140,15 @@ export function PeerStageTimeline({ peer, renderTime }: {
     <ol className="mt-2 space-y-1" aria-label={`${peer.effective_alias} 的连接阶段`}>
       {stages.map(stage => {
         const meta = PEER_STAGES.find(item => item.id === stage.id);
-        return <li key={stage.id} className="flex items-start gap-2">
+        return <li key={stage.id} className="flex flex-wrap items-start gap-2">
           <span className={`w-4 shrink-0 text-center ${STATUS_TONE[stage.status]}`} aria-hidden="true">{STATUS_GLYPH[stage.status]}</span>
           <span className="w-8 shrink-0 font-medium">{meta?.label}</span>
           <span className={`w-12 shrink-0 ${STATUS_TONE[stage.status]}`}>{STATUS_LABEL[stage.status]}</span>
           <span className="min-w-0 flex-1 text-secondary">{stage.detail}</span>
           {stage.at ? <span className="shrink-0 text-muted">{renderTime(stage.at)}</span> : null}
+          {stage.next ? <span className="basis-full pl-14 text-secondary" data-testid={`stage-next-${stage.id}`}>
+            <span className="text-muted">下一步：</span>{stage.next}
+          </span> : null}
         </li>;
       })}
     </ol>

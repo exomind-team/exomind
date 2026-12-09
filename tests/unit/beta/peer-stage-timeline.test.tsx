@@ -71,4 +71,27 @@ describe('peer stage timeline', () => {
     expect(screen.getByTestId(`peer-stages-${base.device_id}`)).toHaveTextContent('✕');
     expect(screen.getByText(/卡在「成员」/)).toBeInTheDocument();
   });
+
+  it('every failure carries a concrete next step, never just "wait"', () => {
+    // P12 forbids leaving the user with only wait/refresh/close, so each of
+    // these codes must produce an actionable line on the failed stage.
+    for (const code of ['unreachable', 'no_listener', 'identity_mismatch', 'pin_mismatch', 'timeout', 'tls_handshake_failed', 'invalid_address', 'connection_lost', 'something_new']) {
+      const stages = peerStages(peer({ last_error_code: code }));
+      const failed = stages.find(stage => stage.status === 'failed');
+      expect(failed, `${code} produced no failed stage`).toBeDefined();
+      expect(failed?.next, `${code} left the user with no next step`).toBeTruthy();
+      expect(failed?.next?.length).toBeGreaterThan(8);
+    }
+  });
+
+  it('a revoked peer explains how to pair again instead of dead-ending', () => {
+    const stages = peerStages(peer({ member_state: 'revoked' }));
+    const membership = stages.find(stage => stage.id === 'membership');
+    expect(membership?.next).toContain('删除');
+  });
+
+  it('a pending peer tells the user to confirm on the other device', () => {
+    const stages = peerStages(peer({ member_state: 'pending' }));
+    expect(stages.find(stage => stage.id === 'membership')?.next).toContain('对方设备');
+  });
 });

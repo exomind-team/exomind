@@ -985,7 +985,18 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
               <Button variant="outline" size="sm" disabled={!!operation || !!statusError || !status.network_enabled || peer.member_state !== 'ready' || peer.connection_state === 'syncing'} onClick={() => requestSync(peer)}>立即同步</Button></div>
             {currentSync?.deviceId === peer.device_id && <p role="status" className="text-xs text-secondary">{currentSync.outcome === 'unknown' ? '同步请求未确认，可刷新状态后重试' : currentSync.outcome === 'returned' ? '同步请求已返回，以设备状态为准' : '同步请求处理中'}</p>}
             <PeerStageTimeline peer={peer} renderTime={timestamp => <EventTimestamp timestamp={timestamp} now={now} mode={dateMode}/>}/>
-            <PeerAddressList peerDeviceId={peer.device_id} addresses={peer.endpoints} peers={peers} disabled={!!operation}/>
+            <PeerAddressList
+              peerDeviceId={peer.device_id}
+              addresses={peer.endpoints}
+              peers={peers}
+              disabled={!!operation}
+              copyText={copyText}
+              onDial={address => {
+                setDialAddress(address);
+                setShowDialAddress(true);
+                setNotice(`已把 ${address} 填入加入档案的拨号地址；仍会核对邀请里的设备身份。`);
+              }}
+            />
             <Button variant="ghost" size="sm" disabled={!!operation} onClick={() => copySyncDiagnostic(peer)}><Copy size={14} aria-hidden="true"/>复制同步诊断</Button>
             <p className="flex items-center gap-1 text-xs text-muted">数据同步：{peer.last_sync_at_ms === null ? (peer.member_state === 'ready' ? '尚未确认' : peer.member_state === 'pending' ? '等待成员资格确认' : '已停止') : <><span>上次数据同步确认 </span><EventTimestamp timestamp={peer.last_sync_at_ms} now={now} mode={dateMode}/></>}</p>
             {!!peer.history_gaps?.length&&<details className="space-y-2 text-xs text-secondary"><summary className="cursor-pointer">部分历史还不能完整中转（{peer.history_gaps.length} 项）</summary><p>上次同步发现：部分已保存历史的可验证转发前缀尚未补齐。请让仍持有原身份的来源设备用新版上线，或核对来源授权；现有资料保留。已知附件可独立获取。</p>{peer.history_gaps.map(gap=><div key={`${gap.direction}:${gap.origin_device_id}`} className="rounded-lg border border-border-card p-2"><BetaDeviceName localDeviceId={deviceId} deviceId={gap.origin_device_id}/><p>{gap.direction==='to_peer'?'本机 → 对方':'对方 → 本机'} · 保存位置 {gap.materialized_seq} · 可验证转发位置 {gap.available_seq??'尚未建立'}</p></div>)}</details>}
