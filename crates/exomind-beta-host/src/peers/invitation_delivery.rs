@@ -271,13 +271,20 @@ impl BetaHost {
         if offer.schema != super::PEER_CORE_SCHEMA || offer.protocol != super::PEER_PROTOCOL {
             reject!(Rejection::Incompatible);
         }
+        // Match on the (device, pin) pair, never the device id alone: the id is
+        // self-reported in the offer, and only the pin was authenticated by the
+        // channel. Keying on the id would let a device with a fresh key claim a
+        // known id and have this row show that device's old alias.
         let alias = self
             .peer_alias_claims(owner)
             .ok()
             .and_then(|claims| {
                 claims
                     .into_iter()
-                    .find(|((device, _pin), _)| *device == offer.issuer.device_id)
+                    .find(|((device, pin), _)| {
+                        *device == offer.issuer.device_id
+                            && pin == &offer.issuer.fingerprint_sha256
+                    })
                     .map(|(_, claim)| claim.effective_alias)
             });
         let entry = InboxEntry {

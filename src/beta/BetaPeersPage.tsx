@@ -911,6 +911,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
                   <p className="break-words text-sm font-medium text-foreground">{item.sender_alias ?? item.profile_name}</p>
                   <p className="mt-1 text-xs text-secondary">邀请加入「{item.profile_name}」 · 有效至 {new Date(item.expires_at_unix_ms).toLocaleString()}</p>
                   <p className="mt-1 text-xs text-secondary">来自 {names.label(item.sender_device_id)} · 收到于 {new Date(item.received_at_ms).toLocaleString()}</p>
+                  <details className="mt-1 text-xs text-muted"><summary className="cursor-pointer">身份与指纹</summary><dl className="mt-1 space-y-1"><div><dt>设备身份</dt><dd className="break-all font-mono">{item.sender_device_id}</dd></div><div><dt>身份指纹</dt><dd className="break-all font-mono">{item.sender_fingerprint_sha256}</dd></div></dl></details>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" data-testid={`beta-received-accept-${item.invitation_id}`} disabled={!!operation} onClick={() => void perform('accept-received', life => acceptReceived(life, item.invitation_id))}>
