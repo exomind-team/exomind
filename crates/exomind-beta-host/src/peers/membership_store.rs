@@ -394,22 +394,45 @@ pub(super) fn validate_member(member: &PeerMember) -> Result<(), HostError> {
 }
 /// A missing current row referenced by immutable join history is damage, not
 /// a fresh member whose counter may restart at one and revive an old scope.
+/// Evidence paths a stored claim or pending row may use. A completed join
+/// records its receipt under `$.ready.claim_receipt`; one still in flight uses
+/// `$.receipt`. Both readers here and in `delete_member` must agree, or a row
+/// becomes invisible to one of them — either blocking a fresh pairing forever
+/// or letting history slip past unnoticed.
+const EVIDENCE_PATHS: [&str; 2] = ["$.receipt.evidence", "$.ready.claim_receipt.evidence"];
+
 pub(super) fn member_has_history(
     connection: &Connection,
     profile: exomind_core::ProfileId,
     device: exomind_core::DeviceId,
 ) -> Result<bool, HostError> {
-    connection.query_row(
-        "SELECT EXISTS(
-          SELECT 1 FROM peer_claims
-           WHERE json_extract(body,'$.receipt.evidence.profile_id')=?1
-             AND (json_extract(body,'$.receipt.evidence.joiner_device_id')=?2 OR json_extract(body,'$.receipt.evidence.issuer.device_id')=?2)
-          UNION ALL
-          SELECT 1 FROM peer_pending
-           WHERE json_extract(body,'$.receipt.evidence.profile_id')=?1
-             AND (json_extract(body,'$.receipt.evidence.joiner_device_id')=?2 OR json_extract(body,'$.receipt.evidence.issuer.device_id')=?2)
-        )",params![profile.to_string(),device.to_string()],|r|r.get(0),
-    ).map_err(corrupt)
+    let profile_text = profile.to_string();
+    let device_text = device.to_string();
+    for path in EVIDENCE_PATHS {
+        let found: bool = connection
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(
+                      SELECT 1 FROM peer_claims
+                       WHERE json_extract(body,'{path}.profile_id')=?1
+                         AND (json_extract(body,'{path}.joiner_device_id')=?2
+                           OR json_extract(body,'{path}.issuer.device_id')=?2)
+                      UNION ALL
+                      SELECT 1 FROM peer_pending
+                       WHERE json_extract(body,'{path}.profile_id')=?1
+                         AND (json_extract(body,'{path}.joiner_device_id')=?2
+                           OR json_extract(body,'{path}.issuer.device_id')=?2)
+                    )"
+                ),
+                params![profile_text, device_text],
+                |r| r.get(0),
+            )
+            .map_err(corrupt)?;
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 pub(super) fn members(
     connection: &Connection,
@@ -578,18 +601,25 @@ pub(super) fn delete_member(
     // remove, which is a dead end with no control that could clear it.
     let profile_text = profile.to_string();
     let device_text = device.to_string();
+    // Evidence lives at two different paths depending on how far the join got:
+    // a claim that received its receipt stores it under `$.ready.claim_receipt`,
+    // an in-flight one under `$.receipt`. Matching only one path silently
+    // leaves rows behind — the same dead end in a different disguise — so both
+    // are checked, and `member_has_history` in this module must stay in step.
     for table in ["peer_claims", "peer_pending"] {
-        connection
-            .execute(
-                &format!(
-                    "DELETE FROM {table}
-                      WHERE json_extract(body,'$.receipt.evidence.profile_id')=?1
-                        AND (json_extract(body,'$.receipt.evidence.joiner_device_id')=?2
-                          OR json_extract(body,'$.receipt.evidence.issuer.device_id')=?2)"
-                ),
-                params![profile_text, device_text],
-            )
-            .map_err(unavailable)?;
+        for path in EVIDENCE_PATHS {
+            connection
+                .execute(
+                    &format!(
+                        "DELETE FROM {table}
+                          WHERE json_extract(body,'{path}.profile_id')=?1
+                            AND (json_extract(body,'{path}.joiner_device_id')=?2
+                              OR json_extract(body,'{path}.issuer.device_id')=?2)"
+                    ),
+                    params![profile_text, device_text],
+                )
+                .map_err(unavailable)?;
+        }
     }
     connection
         .execute(

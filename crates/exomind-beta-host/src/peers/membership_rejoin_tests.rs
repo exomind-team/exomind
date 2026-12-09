@@ -849,3 +849,35 @@ async fn deleting_a_pairing_clears_the_history_that_would_block_recovery() {
 
     pair.close().await;
 }
+
+
+/// A completed pairing stores its receipt under `$.ready.claim_receipt`, not
+/// `$.receipt`. Deleting must clear that shape too — otherwise the history
+/// scan still sees the pairing and the next attempt answers with a recovery
+/// state the page has no control for. This drives the real path end to end
+/// rather than asserting on an internal helper.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_completed_pairing_left_no_history_after_deletion() {
+    let pair = Pair::new().await;
+    let a_generation = Pair::member(&pair.a, &pair.oa, pair.profile, pair.b.device_id).generation;
+    let b_generation = Pair::member(&pair.b, &pair.ob, pair.profile, pair.a.device_id).generation;
+    pair.a
+        .remove_peer_member(&pair.oa, pair.profile, pair.b.device_id, a_generation)
+        .unwrap();
+    pair.b
+        .remove_peer_member(&pair.ob, pair.profile, pair.a.device_id, b_generation)
+        .unwrap();
+
+    // The completed join left `ready` receipts behind. A fresh claim must not
+    // be refused for "recovery required" — that state has no UI control.
+    let invitation = pair.invite();
+    let claim = pair
+        .b
+        .prepare_peer_join(&pair.ob, &invitation, Uuid::new_v4());
+    match claim {
+        Ok(_) => {}
+        Err(error) => panic!("a cleared pairing must allow a fresh claim, got {error:?}"),
+    }
+
+    pair.close().await;
+}
