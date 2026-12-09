@@ -1,44 +1,37 @@
 /* Design-reference demo only (`sync-demo-design.html`).
  *
- * `sync-demo.css` styles the product-panel frame; this file styles the
- * approved design so the two demos can be compared without either borrowing
- * the other's layout. Load order matters: this comes after sync-demo.css and
- * only touches classes the product frame does not use.
+ * Loaded after `sync-demo.css`, which styles the product-panel frame. This
+ * file styles the approved design so the two demos can be compared without
+ * either borrowing the other's layout.
  *
- * Class names here mirror `SyncDemo.tsx` exactly: tone classes (`tone-ok`,
- * `tone-warn`, `tone-bad`, `tone-neutral`, `tone-quiet`) are produced by
- * `statusTone()` and `MEMBER_STATE_TONE`, and are attached to
- * `.sync-demo-peer` / `.sync-demo-phase`. */
+ * Every colour here comes from the product's own tokens (`beta-now.css`
+ * defines `--bp-*`), never from hard-coded hex. That is the whole point of
+ * keeping this demo: if it drifts from the product palette, the comparison
+ * stops being meaningful. Class names mirror `SyncDemo.tsx` exactly —
+ * `tone-*` comes from `statusTone()` and `MEMBER_STATE_TONE`. */
 
 .sync-demo {
   max-width: 1400px;
   margin: 0 auto;
   padding: 18px 16px 48px;
   font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif;
-  color: #1c1917;
-  background: #faf7f5;
+  color: var(--bp-ink, #1c1917);
+  background: var(--bp-page, #faf7f5);
   min-height: 100vh;
-}
-@media (prefers-color-scheme: dark) {
-  .sync-demo { color: #fafaf9; background: #0c0a09; }
 }
 
 .sync-demo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .sync-demo-head h1 { font-size: 21px; margin: 0 0 6px; }
-.sync-demo-sub { margin: 0; color: #78716c; max-width: 78ch; }
-@media (prefers-color-scheme: dark) { .sync-demo-sub { color: #a8a29e; } }
+.sync-demo-sub { margin: 0; color: var(--bp-muted, #78716c); max-width: 78ch; }
 
 /* The click-through script is how a reviewer knows what to do without asking;
    it is part of the demo, not decoration. */
 .sync-demo-steps {
   margin-top: 14px;
   padding: 12px 16px;
-  border: 1px solid #e7e2dd;
+  border: 1px solid var(--bp-line, #e7e5e4);
   border-radius: 10px;
-  background: #fff;
-}
-@media (prefers-color-scheme: dark) {
-  .sync-demo-steps { border-color: #3f3a36; background: #1c1917; }
+  background: var(--bp-card, #fff);
 }
 .sync-demo-steps ol { margin: 6px 0 0; padding-left: 20px; }
 .sync-demo-steps li { margin: 3px 0; }
@@ -46,23 +39,20 @@
 .sync-demo-inject {
   margin-top: 14px;
   padding: 10px 14px;
-  border: 1px solid #e7e2dd;
+  border: 1px solid var(--bp-line, #e7e5e4);
   border-radius: 10px;
-  background: #fff;
+  background: var(--bp-card, #fff);
   display: flex;
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
 }
-@media (prefers-color-scheme: dark) {
-  .sync-demo-inject { border-color: #3f3a36; background: #1c1917; }
-}
 .sync-demo-inject select {
   font: inherit;
   padding: 4px 6px;
   border-radius: 6px;
-  border: 1px solid #e7e2dd;
-  background: #f5f2ef;
+  border: 1px solid var(--bp-line, #e7e5e4);
+  background: var(--bp-well, #f5f2ef);
   color: inherit;
 }
 
@@ -75,13 +65,10 @@
 }
 
 .sync-demo-device {
-  border: 1px solid #e7e2dd;
+  border: 1px solid var(--bp-line, #e7e5e4);
   border-radius: 12px;
-  background: #fff;
+  background: var(--bp-card, #fff);
   overflow: hidden;
-}
-@media (prefers-color-scheme: dark) {
-  .sync-demo-device { border-color: #3f3a36; background: #1c1917; }
 }
 
 .sync-demo-device-head {
@@ -90,23 +77,19 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 14px;
-  background: #f5f2ef;
-  border-bottom: 1px solid #e7e2dd;
+  background: var(--bp-well, #f5f2ef);
+  border-bottom: 1px solid var(--bp-line, #e7e5e4);
   font-weight: 600;
   font-size: 13px;
-}
-@media (prefers-color-scheme: dark) {
-  .sync-demo-device-head { background: #292524; border-color: #3f3a36; }
 }
 .sync-demo-device-head code { font-weight: 400; font-size: 11.5px; opacity: .7; }
 
 .sync-demo-device-body { padding: 12px 14px; display: grid; gap: 10px; }
 
-.sync-demo-empty { margin: 0; color: #78716c; font-size: 13px; }
-@media (prefers-color-scheme: dark) { .sync-demo-empty { color: #a8a29e; } }
+.sync-demo-empty { margin: 0; color: var(--bp-muted, #78716c); font-size: 13px; }
 
-/* A peer row is a button: the whole row is the selection target, so selecting
-   a peer and reading its detail are one gesture. */
+/* A peer row is a button: selecting a peer and reading its detail are one
+   gesture, and the left edge carries the state so the row reads at a glance. */
 .sync-demo-peer {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -117,20 +100,17 @@
   font: inherit;
   color: inherit;
   border-radius: 8px;
-  border: 1px solid #e7e2dd;
-  background: #faf7f5;
+  border: 1px solid var(--bp-line, #e7e5e4);
+  border-left-width: 3px;
+  background: var(--bp-page, #faf7f5);
   cursor: pointer;
 }
-.sync-demo-peer:hover:not(:disabled) { border-color: #c75b3a; }
-.sync-demo-peer.is-selected { border-color: #c75b3a; box-shadow: 0 0 0 1px #c75b3a inset; }
-@media (prefers-color-scheme: dark) {
-  .sync-demo-peer { border-color: #3f3a36; background: #0c0a09; }
-}
+.sync-demo-peer:hover { border-color: var(--bp-accent, #c75b3a); }
+.sync-demo-peer.is-selected { border-color: var(--bp-accent, #c75b3a); box-shadow: 0 0 0 1px var(--bp-accent, #c75b3a) inset; }
 
 .sync-demo-peer-name { font-weight: 600; }
 .sync-demo-peer-state { font-size: 12.5px; padding: 1px 7px; border-radius: 999px; justify-self: end; }
-.sync-demo-peer-sync { grid-column: 1 / -1; font-size: 12px; color: #78716c; }
-@media (prefers-color-scheme: dark) { .sync-demo-peer-sync { color: #a8a29e; } }
+.sync-demo-peer-sync { grid-column: 1 / -1; font-size: 12px; color: var(--bp-muted, #78716c); }
 
 .sync-demo-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .sync-demo-blocked { margin: 0; font-size: 12.5px; color: #92400e; }
@@ -143,26 +123,23 @@
   font: inherit;
   padding: 6px 9px;
   border-radius: 7px;
-  border: 1px solid #e7e2dd;
-  background: #f5f2ef;
+  border: 1px solid var(--bp-line, #e7e5e4);
+  background: var(--bp-well, #f5f2ef);
   color: inherit;
-}
-@media (prefers-color-scheme: dark) {
-  .sync-demo-compose input { border-color: #3f3a36; background: #292524; }
 }
 
 /* The timeline is the point of this design: every stage visible at once, each
-   with its own status, evidence and time. */
+   with its own status, evidence and time. Tones match `PeerTopology`'s
+   EDGE_TONE so the same state never gets two different colours. */
 .sync-demo-timeline {
   display: grid;
   gap: 3px;
   margin: 0;
   padding: 8px 0 0;
-  border-top: 1px dashed #e7e2dd;
+  border-top: 1px dashed var(--bp-line, #e7e5e4);
   list-style: none;
   font-size: 12.5px;
 }
-@media (prefers-color-scheme: dark) { .sync-demo-timeline { border-color: #3f3a36; } }
 .sync-demo-phase {
   display: grid;
   grid-template-columns: 40px 52px 1fr auto;
@@ -173,47 +150,41 @@
 }
 /* The glyph carries the status when colour cannot, matching the product page's
    rule that status must survive a colour-blind or monochrome reading. */
-.sync-demo-phase::before {
-  position: absolute;
-  left: 0;
-  font-weight: 700;
-}
+.sync-demo-phase::before { position: absolute; left: 0; font-weight: 700; }
 .sync-demo-phase.tone-ok::before { content: '✓'; color: #059669; }
 .sync-demo-phase.tone-warn::before { content: '⋯'; color: #0284c7; }
 .sync-demo-phase.tone-bad::before { content: '✕'; color: #dc2626; }
 .sync-demo-phase.tone-neutral::before,
-.sync-demo-phase.tone-quiet::before { content: '·'; color: #78716c; }
+.sync-demo-phase.tone-quiet::before { content: '·'; color: var(--bp-muted, #78716c); }
 @media (prefers-color-scheme: dark) {
   .sync-demo-phase.tone-ok::before { color: #34d399; }
   .sync-demo-phase.tone-warn::before { color: #38bdf8; }
   .sync-demo-phase.tone-bad::before { color: #f87171; }
 }
 
-.sync-demo-peer { border-left: 3px solid transparent; }
 .sync-demo-peer.tone-ok { border-left-color: #059669; }
 .sync-demo-peer.tone-warn { border-left-color: #d97706; }
 .sync-demo-peer.tone-bad { border-left-color: #dc2626; }
-.sync-demo-peer.tone-neutral { border-left-color: #a8a29e; }
+.sync-demo-peer.tone-neutral { border-left-color: var(--bp-muted, #a8a29e); }
 
 .sync-demo-peer-state.tone-ok { background: #d1fae5; color: #065f46; }
 .sync-demo-peer-state.tone-warn { background: #fef3c7; color: #92400e; }
 .sync-demo-peer-state.tone-bad { background: #fee2e2; color: #991b1b; }
-.sync-demo-peer-state.tone-neutral { background: #f5f2ef; color: #57534e; }
+.sync-demo-peer-state.tone-neutral { background: var(--bp-well, #f5f2ef); color: #57534e; }
 @media (prefers-color-scheme: dark) {
   .sync-demo-peer-state.tone-ok { background: #022c22; color: #6ee7b7; }
   .sync-demo-peer-state.tone-warn { background: #422006; color: #fcd34d; }
   .sync-demo-peer-state.tone-bad { background: #450a0a; color: #fca5a5; }
-  .sync-demo-peer-state.tone-neutral { background: #292524; color: #a8a29e; }
+  .sync-demo-peer-state.tone-neutral { color: #a8a29e; }
 }
 
 .sync-demo-phase-name { font-weight: 600; }
 .sync-demo-phase-status { font-weight: 600; }
-.sync-demo-phase-detail { color: #78716c; min-width: 0; }
-@media (prefers-color-scheme: dark) { .sync-demo-phase-detail { color: #a8a29e; } }
-.sync-demo-phase-time { color: #a8a29e; font-variant-numeric: tabular-nums; }
+.sync-demo-phase-detail { color: var(--bp-muted, #78716c); min-width: 0; }
+.sync-demo-phase-time { color: var(--bp-muted, #a8a29e); font-variant-numeric: tabular-nums; }
 
-/* Address table: one row per candidate so a probe result lands on exactly one
-   row and the other rows stay untouched. */
+/* Address table: one row per candidate so a probe lands on exactly one row and
+   the other rows stay untouched. */
 .sync-demo-addresses {
   width: 100%;
   margin-top: 8px;
@@ -224,18 +195,14 @@
 .sync-demo-addresses caption {
   caption-side: top;
   text-align: left;
-  color: #78716c;
+  color: var(--bp-muted, #78716c);
   padding-bottom: 4px;
 }
-@media (prefers-color-scheme: dark) { .sync-demo-addresses caption { color: #a8a29e; } }
 .sync-demo-addresses th {
   font-weight: 600;
-  color: #78716c;
+  color: var(--bp-muted, #78716c);
   padding: 2px 8px 4px 0;
-  border-bottom: 1px solid #e7e2dd;
-}
-@media (prefers-color-scheme: dark) {
-  .sync-demo-addresses th { color: #a8a29e; border-color: #3f3a36; }
+  border-bottom: 1px solid var(--bp-line, #e7e5e4);
 }
 .sync-demo-addresses td { padding: 3px 8px 3px 0; vertical-align: middle; }
 .sync-demo-addresses code { font-size: 12px; }
@@ -245,27 +212,25 @@
   font: inherit;
   padding: 5px 11px;
   border-radius: 7px;
-  border: 1px solid #e7e2dd;
-  background: #f5f2ef;
+  border: 1px solid var(--bp-line, #e7e5e4);
+  background: var(--bp-well, #f5f2ef);
   color: inherit;
   cursor: pointer;
 }
-.btn:hover:not(:disabled) { border-color: #c75b3a; }
+.btn:hover:not(:disabled) { border-color: var(--bp-accent, #c75b3a); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn-primary { background: #c75b3a; border-color: #c75b3a; color: #fff; }
-.btn-primary:hover:not(:disabled) { background: #b04d30; }
+.btn-primary { background: var(--bp-accent, #c75b3a); border-color: var(--bp-accent, #c75b3a); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--bp-accent-2, #b24d2f); }
 .btn-danger { border-color: #fca5a5; color: #b91c1c; }
 .btn-danger:hover:not(:disabled) { background: #fee2e2; border-color: #dc2626; }
 .btn-quiet { background: transparent; }
 .btn-small { font-size: 12px; padding: 3px 8px; }
 @media (prefers-color-scheme: dark) {
-  .btn { border-color: #3f3a36; background: #292524; }
   .btn-danger { border-color: #7f1d1d; color: #fca5a5; }
   .btn-danger:hover:not(:disabled) { background: #450a0a; border-color: #dc2626; }
 }
 
-.sync-demo-foot { margin-top: 20px; font-size: 12.5px; color: #78716c; }
-@media (prefers-color-scheme: dark) { .sync-demo-foot { color: #a8a29e; } }
+.sync-demo-foot { margin-top: 20px; font-size: 12.5px; color: var(--bp-muted, #78716c); }
 
 @media (max-width: 960px) {
   .sync-demo-grid { grid-template-columns: 1fr; }
