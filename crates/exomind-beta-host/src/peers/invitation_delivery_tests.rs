@@ -305,6 +305,41 @@ fn the_inbox_is_bounded_and_drops_expired_rows() {
 }
 
 #[test]
+fn taking_an_expired_delivery_refuses_instead_of_handing_it_out() {
+    let inbox = InvitationInbox::default();
+    let live = InboxEntry {
+        view: ReceivedInvitation {
+            invitation_id: Uuid::new_v4(),
+            profile_id: ProfileId::new(),
+            profile_name: "有效".into(),
+            sender_device_id: DeviceId::new(),
+            sender_fingerprint_sha256: "0".repeat(64),
+            sender_alias: None,
+            expires_at_unix_ms: 1_000,
+            received_at_ms: 1,
+        },
+        invitation_text: String::from("{}"),
+    };
+    let stale = InboxEntry {
+        view: ReceivedInvitation {
+            invitation_id: Uuid::new_v4(),
+            expires_at_unix_ms: 500,
+            ..live.view.clone()
+        },
+        invitation_text: String::from("{}"),
+    };
+    let live_id = live.view.invitation_id;
+    let stale_id = stale.view.invitation_id;
+    inbox.push(live, 100).unwrap();
+    inbox.push(stale, 100).unwrap();
+    assert!(inbox.take_live(live_id, 900).is_some(), "still valid");
+    // The stale one is removed AND refused: it must not reappear on a retry.
+    assert!(inbox.take_live(stale_id, 900).is_none());
+    assert!(inbox.take_live(stale_id, 900).is_none());
+    assert!(inbox.list().is_empty());
+}
+
+#[test]
 fn declining_removes_only_the_named_delivery() {
     let inbox = InvitationInbox::default();
     let first = InboxEntry {

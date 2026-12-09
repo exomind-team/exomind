@@ -112,6 +112,18 @@ impl InvitationInbox {
             .position(|entry| entry.view.invitation_id == invitation_id)?;
         Some(entries.remove(index))
     }
+    /// Take only if the invitation is still valid at `now`. An expired row is
+    /// removed rather than handed back: the ordinary paste path would refuse
+    /// it anyway, and handing it out would make a dead invitation look
+    /// acceptable for one more step.
+    pub(super) fn take_live(&self, invitation_id: Uuid, now: i64) -> Option<InboxEntry> {
+        let mut entries = self.entries.lock().ok()?;
+        let index = entries
+            .iter()
+            .position(|entry| entry.view.invitation_id == invitation_id)?;
+        let entry = entries.remove(index);
+        (entry.view.expires_at_unix_ms > now).then_some(entry)
+    }
     pub(super) fn remove(&self, invitation_id: Uuid) -> bool {
         self.entries
             .lock()

@@ -608,7 +608,7 @@ pub(super) async fn beta_peer_accept_received_invitation(
     let text = state
         .peers
         .take_received_invitation(invitation_id)
-        .ok_or(HostError::NotFound)?;
+        .map_err(Failure::from)?;
     let invite = invitation(&text)?;
     Ok(InvitationView {
         invitation_text: text,

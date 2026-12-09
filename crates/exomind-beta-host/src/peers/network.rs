@@ -2081,8 +2081,17 @@ impl PeerNetwork {
     pub fn received_invitations(&self) -> Vec<super::ReceivedInvitation> {
         self.host.peers.inbox.list()
     }
-    pub fn take_received_invitation(&self, id: Uuid) -> Option<String> {
-        self.host.peers.inbox.take(id).map(|entry| entry.invitation_text)
+    /// Take a delivered invitation's text, but only while it is still valid.
+    /// An already-expired delivery is dropped instead of handed out, so the UI
+    /// cannot walk a dead invitation one step further.
+    pub fn take_received_invitation(&self, id: Uuid) -> Result<String, HostError> {
+        let now = self.host.clock.sample()?.wall_ms;
+        self.host
+            .peers
+            .inbox
+            .take_live(id, now)
+            .map(|entry| entry.invitation_text)
+            .ok_or(HostError::NotFound)
     }
     pub fn decline_received_invitation(&self, id: Uuid) -> bool {
         self.host.peers.inbox.remove(id)
