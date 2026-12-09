@@ -79,6 +79,7 @@ htmlcov/
 !index.html
 !beta.html
 !sync-demo.html
+!sync-demo-design.html
 !beta-focus-overlay.html
 !voice-overlay.html
 !now-workbench-overlay.html
