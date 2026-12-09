@@ -21,6 +21,7 @@ import { BetaEnvironmentAliasSetting } from './BetaEnvironmentAliasSetting';
 import { useBetaDeviceNames } from './device-names';
 import { PeerStageTimeline } from './PeerStageTimeline';
 import { PeerAddressList } from './PeerAddressList';
+import { PeerTopology } from './PeerTopology';
 import { readBetaMessageClipboard, writeBetaMessageClipboard } from './beta-message-clipboard';
 import { Tooltip } from '@/components/ui/tooltip';
 
@@ -978,6 +979,11 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         </div>
       </SettingsSection>
       {status && <SettingsSection title="已授权设备">
+        <PeerTopology
+          localLabel={`本机 · ${names.label(deviceId)}`}
+          peers={status.peers}
+          now={now}
+        />
         {status.peers.length === 0 ? <p className="px-4 py-4 text-sm text-secondary">还没有其他设备加入。</p> : status.peers.map((peer, index) => <div key={peer.device_id}>
           {index > 0 && <Divider/>}
           <div className="space-y-2 px-4 py-4">
