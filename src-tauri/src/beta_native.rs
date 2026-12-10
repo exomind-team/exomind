@@ -1465,6 +1465,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             peer_commands::beta_peer_sync,
             peer_commands::beta_peer_revoke,
             peer_commands::beta_peer_remove_member,
+            peer_commands::beta_peer_forget_pairing,
             peer_commands::beta_peer_send_invitation,
             peer_commands::beta_peer_received_invitations,
             peer_commands::beta_peer_accept_received_invitation,

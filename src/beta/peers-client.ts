@@ -139,6 +139,10 @@ export interface BetaPeersClient {
   /** Abandon a pending join so it stops blocking later attempts.
    * Optional: older hosts have no such operation. */
   cancelJoin?(profileId: string, peerDeviceId: string): Promise<void>;
+  /** Clear the leftover join history of an already-deleted pairing, which
+   * otherwise refuses every fresh join with `network_recovery_required` while
+   * the page has no row left to act on. Optional: older hosts cannot do it. */
+  forgetPairing?(profileId: string, peerDeviceId: string): Promise<void>;
 }
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 const invalid = (): never => { throw new BetaApiError('invalid_peer_response', '设备同步响应无效，请查证后重试'); };
@@ -470,6 +474,9 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
       const peer = view.peers.find(item => item.device_id === peerDeviceId);
       if (!peer) return;
       await call('beta_peer_remove_member', { profileId, peerDeviceId, expectedGeneration: peer.member_generation });
+    },
+    async forgetPairing(profileId, peerDeviceId) {
+      await call('beta_peer_forget_pairing', { profileId, peerDeviceId });
     },
   };
 }

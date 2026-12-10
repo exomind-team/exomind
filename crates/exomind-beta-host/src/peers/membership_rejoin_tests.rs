@@ -780,6 +780,98 @@ async fn deleting_both_sides_makes_a_fresh_pairing_possible_again() {
     drop(claim);
 }
 
+/// A pairing deleted before `delete_member` learned to clear history leaves the
+/// claim behind with no member row. That state refused every later join with
+/// "recovery required" while the page listed nothing to act on — the dead end a
+/// real device hit. The explicit command has to clear it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forgetting_a_deleted_pairing_lets_the_same_device_join_again() {
+    let mut pair = Pair::new().await;
+
+    // Reproduce the old on-disk state directly: the member row is gone but the
+    // completed claim is still there. `delete_member` clears both today, so the
+    // only honest way to reach the state a real device hit is to write it.
+    {
+        let mut state = pair.a.active_state().unwrap();
+        let resources = state.resources.as_mut().unwrap();
+        let tx = crate::peers::membership_store::transaction(&mut resources.persistence.auth)
+            .unwrap();
+        tx.execute(
+            "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
+            rusqlite::params![
+                pair.profile.to_string(),
+                pair.b.device_id.to_string()
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let claim = crate::peers::membership_store::claim(
+            &resources.persistence.auth,
+            pair.old_receipt.evidence.claim_id,
+        )
+        .unwrap()
+        .expect("the join left a claim behind");
+        crate::peers::membership_store::save_claim(&resources.persistence.auth, &claim).unwrap();
+    }
+
+    // The state the real device hit: the row is gone, the claim is not, so
+    // `member_has_history` refuses the next join while the page lists nothing.
+    {
+        let state = pair.a.active_state().unwrap();
+        assert!(
+            crate::peers::membership_store::member_has_history(
+                &state.resources.as_ref().unwrap().persistence.auth,
+                pair.profile,
+                pair.b.device_id,
+            )
+            .unwrap(),
+            "leftover history must be visible as recovery-required"
+        );
+    }
+
+    pair.a
+        .forget_peer_pairing(&pair.oa, pair.profile, pair.b.device_id)
+        .expect("the command exists to clear exactly this state");
+
+    {
+        let state = pair.a.active_state().unwrap();
+        assert!(
+            !crate::peers::membership_store::member_has_history(
+                &state.resources.as_ref().unwrap().persistence.auth,
+                pair.profile,
+                pair.b.device_id,
+            )
+            .unwrap(),
+            "cleared history must not block a fresh join"
+        );
+    }
+
+    // The joiner still holds a live member row for the issuer, so its own side
+    // is not stale: the command refuses rather than erasing an active pairing.
+    assert!(
+        matches!(
+            pair.b
+                .forget_peer_pairing(&pair.ob, pair.profile, pair.a.device_id),
+            Err(HostError::InvalidRequest)
+        ),
+        "a device that still holds its own member row must not clear history"
+    );
+
+    pair.close().await;
+}
+
+/// Clearing history must not be a way to overwrite a pairing that still exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forgetting_a_live_pairing_is_refused() {
+    let pair = Pair::new().await;
+    assert!(matches!(
+        pair.a
+            .forget_peer_pairing(&pair.oa, pair.profile, pair.b.device_id),
+        Err(HostError::InvalidRequest)
+    ));
+    pair.close().await;
+}
+
 /// The inverse of the test above: a real pairing must still be protected.
 ///
 /// Dropping the local row from the evidence must not turn a genuine existing

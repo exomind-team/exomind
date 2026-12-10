@@ -587,6 +587,51 @@ pub(super) fn save_invitation(
     connection.execute("INSERT INTO peer_invitations VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![row.signed.offer.invitation_id.to_string(),encode(row)?]).map_err(unavailable)?;
     Ok(())
 }
+/// Clears the join history that blocks a fresh pairing, for a device the user
+/// has already deleted. `delete_member` only runs while a member row still
+/// exists, so history written before that fix — or by a path that never had a
+/// row — survives with nothing on the page able to reference it. Keeping such
+/// rows refuses every later join with "recovery required" and offers the user
+/// no control, so they have to be reachable from a real command.
+///
+/// Membership, sync watermarks, routes and fact data are untouched.
+pub(super) fn forget_join_history(
+    connection: &Connection,
+    profile: exomind_core::ProfileId,
+    device: exomind_core::DeviceId,
+) -> Result<(), HostError> {
+    let profile_text = profile.to_string();
+    let device_text = device.to_string();
+    for table in ["peer_claims", "peer_pending"] {
+        for path in EVIDENCE_PATHS {
+            connection
+                .execute(
+                    &format!(
+                        "DELETE FROM {table}
+                          WHERE json_extract(body,'{path}.profile_id')=?1
+                            AND (json_extract(body,'{path}.joiner_device_id')=?2
+                              OR json_extract(body,'{path}.issuer.device_id')=?2)"
+                    ),
+                    params![profile_text, device_text],
+                )
+                .map_err(unavailable)?;
+        }
+    }
+    // An invitation whose claim is gone can never be inspected or joined again;
+    // `live_invitation_status` reports it as recovery-required forever. Drop the
+    // ones this pairing consumed while leaving unrelated invitations alone.
+    // `claim_id` lives in the JSON body, not in a column of its own.
+    connection
+        .execute(
+            "DELETE FROM peer_invitations
+              WHERE json_extract(body,'$.signed.offer.profile_id')=?1
+                AND json_extract(body,'$.claim_id') IS NOT NULL
+                AND json_extract(body,'$.claim_id') NOT IN (SELECT id FROM peer_claims)",
+            params![profile_text],
+        )
+        .map_err(unavailable)?;
+    Ok(())
+}
 /// Removes the current member row so the device may pair again. Immutable join
 /// history is left intact on purpose; see `remove_peer_member`.
 pub(super) fn delete_member(

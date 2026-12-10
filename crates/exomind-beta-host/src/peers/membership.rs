@@ -1128,6 +1128,36 @@ impl BetaHost {
         tx.commit().map_err(store::unavailable)?;
         Ok(())
     }
+    /// Clears the join history that a deleted pairing left behind, so the device
+    /// can pair from scratch. `remove_peer_member` needs a member row to delete;
+    /// once that row is gone the page has nothing to act on, while
+    /// `member_has_history` still refuses a fresh join. Without this the only
+    /// way out is editing the database by hand.
+    ///
+    /// This drops audit rows for a pairing the user has already deleted. It
+    /// does not touch membership, sync watermarks, routes or any fact data.
+    pub fn forget_peer_pairing(
+        &self,
+        owner: &Session,
+        profile: ProfileId,
+        device: DeviceId,
+    ) -> Result<(), HostError> {
+        let mut state = self.active_state()?;
+        self.owner(owner)?;
+        if device == self.device_id {
+            return Err(HostError::InvalidRequest);
+        }
+        let r = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        let tx = store::transaction(&mut r.persistence.auth)?;
+        if store::member(&tx, profile, device)?.is_some() {
+            // A live member still governs a pairing: deleting history under it
+            // would leave the row pointing at rows that no longer exist.
+            return Err(HostError::InvalidRequest);
+        }
+        store::forget_join_history(&tx, profile, device)?;
+        tx.commit().map_err(store::unavailable)?;
+        Ok(())
+    }
     pub fn revoke_peer_invitation(&self, owner: &Session, id: Uuid) -> Result<(), HostError> {
         let mut state = self.active_state()?;
         self.owner(owner)?;

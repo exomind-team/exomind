@@ -3245,8 +3245,15 @@ mod scan {
         assert_eq!(MAX_SCAN_INTERFACES, 8);
         assert_eq!(MAX_SCAN_HOSTS, 1024);
         assert_eq!(MAX_SCAN_IN_FLIGHT, 32);
-        assert_eq!(SCAN_REQUEST_TIMEOUT, Duration::from_millis(800));
+        // Three seconds, not sub-second: a relayed mesh route costs ~200 ms per
+        // round trip, and a probe budget that only covered the TCP handshake
+        // reported reachable peers as unverified open ports.
+        assert_eq!(SCAN_REQUEST_TIMEOUT, Duration::from_millis(3000));
+        assert!(SCAN_REQUEST_TIMEOUT < SCAN_TOTAL_BUDGET);
         assert_eq!(SCAN_TOTAL_BUDGET, Duration::from_secs(15));
+        // The address list must not be capped below the number of hosts the
+        // scan can actually reach, or the count and the list disagree.
+        assert_eq!(MAX_SCAN_DISCOVERED_ADDRESSES, MAX_SCAN_HOSTS);
     }
 
     #[test]

@@ -343,6 +343,10 @@ export class MockPeerDevice {
         this.member = null;
       },
       cancelJoin: async () => { this.member = null; },
+      // The demo has no persisted join history, so the dead end this clears
+      // cannot arise here; the method exists so the page's controls stay
+      // reachable against the same interface.
+      forgetPairing: async () => {},
     };
   }
 

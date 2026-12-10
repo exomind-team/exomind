@@ -319,9 +319,16 @@ const MAX_DEVICE_CANDIDATES: usize = 4;
 const MAX_SCAN_INTERFACES: usize = 8;
 const MAX_SCAN_HOSTS: usize = 1024;
 const MAX_SCAN_IN_FLIGHT: usize = 32;
-const MAX_SCAN_DISCOVERED_ADDRESSES: usize = 64;
+// The scan already bounds how many hosts it can reach, so the address list does
+// not need a second, smaller cap. A tighter cap here discarded findings the
+// count still reported, and the page could only say "N more not shown" while
+// holding no way to show them: a promise the UI could not keep.
+const MAX_SCAN_DISCOVERED_ADDRESSES: usize = MAX_SCAN_HOSTS;
 const MAX_SCAN_PEER_TRANSPORT_CANDIDATES: usize = 64;
-const SCAN_REQUEST_TIMEOUT: Duration = Duration::from_millis(800);
+// A mesh route can cost ~200 ms per round trip, so a probe needs room for a TCP
+// handshake plus a TLS handshake over that link. 800 ms covered only the first
+// steps: a reachable peer over EasyTier came back as an unverified open port.
+const SCAN_REQUEST_TIMEOUT: Duration = Duration::from_millis(3000);
 const SCAN_TOTAL_BUDGET: Duration = Duration::from_secs(15);
 const MIN_MANUAL_SCAN_PREFIX: u8 = 8;
 const MIN_INTERFACE_SCAN_PREFIX: u8 = 8;

@@ -512,6 +512,29 @@ pub(super) async fn beta_peer_remove_member(
     .await
 }
 
+/// Clear the leftover join history of a pairing the user already deleted.
+///
+/// `beta_peer_remove_member` needs a member row; once the row is gone the page
+/// shows nothing to remove, while the Host still refuses a fresh join because
+/// `member_has_history` finds the old claim. That left no way out except
+/// editing the database by hand, so this command exposes the same cleanup.
+#[tauri::command]
+pub(super) async fn beta_peer_forget_pairing(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    peer_device_id: DeviceId,
+) -> Result<(), Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state
+            .host
+            .forget_peer_pairing(&state.owner, profile_id, peer_device_id)?;
+        Ok(())
+    })
+    .await
+}
+
 /// Hand one signed invitation to one already-discovered device.
 ///
 /// The user's click is the authorization for the send. The address is dialed

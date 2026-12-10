@@ -840,7 +840,9 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
                       <p role="status" className="text-xs text-secondary">本轮未返回可展示的未验证地址样本。</p>
                     )}
                     {unverifiedOpenPortCountNotShown > 0 && (
-                      <p className="text-xs text-secondary">另有 {unverifiedOpenPortCountNotShown} 个未验证开放端口地址未展示（最多显示 64 个样本）。</p>
+                      <p className="text-xs leading-relaxed text-secondary">
+                        其中 {unverifiedOpenPortCountNotShown} 个地址只完成了 TCP 连接便超出单次扫描的上限，本机没有再继续核对它们。它们和上面列出的地址一样未经 Beta 传输握手，不能据此判断存在设备；要覆盖更多地址，请缩小扫描范围后重试。
+                      </p>
                     )}
                   </div>
                 </div>
@@ -935,8 +937,26 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
             })}><Copy size={14}/>复制错误说明</Button>
           </div>
         </div>}
+        {errorCode === 'network_recovery_required' && <div className="space-y-2 rounded-lg border border-border-card p-3" data-testid="beta-pairing-recovery">
+          <p className="text-xs leading-relaxed text-secondary">
+            本机还留着这台设备上一轮配对留下的记录。它已经不在「已授权设备」里，所以无法用「删除配对」清掉；
+            但只要这些记录还在，加入就会一直被拒绝。清理只删除这一轮的配对记录，不改动事件、记录或已保存的时间块。
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {preview?.issuer_device_id && peers.forgetPairing && <Button variant="destructive" size="sm" data-testid="beta-forget-pairing" disabled={!!operation} onClick={() => void perform('forget', async life => {
+              await peers.forgetPairing?.(profileId, preview.issuer_device_id);
+              if (!isCurrent(life)) return;
+              setError('');
+              await refresh(life);
+              if (isCurrent(life)) setNotice('已清理这台设备的配对记录，可以重新生成邀请后再加入。');
+            })}><Trash2 size={14}/>清理这台设备的配对记录</Button>}
+            <Button variant="ghost" size="sm" disabled={!!operation} onClick={() => void perform('copy-join-diag', async life => {
+              await copyText(error ?? '');
+              if (isCurrent(life)) setNotice('已复制这条错误说明。');
+            })}><Copy size={14}/>复制错误说明</Button>
+          </div>
+        </div>}
       </div>}
-      {statusError && <p role="alert" className="text-sm text-destructive">状态暂未更新：{statusError}{status ? '。以下保留上次确认结果。' : ''}</p>}
       {notice && <p role="status" className="text-sm text-secondary">{notice}</p>}
       {profileId && <SettingsSection title="邀请另一设备">
         <SettingRow icon={<Plus className="size-4 text-muted"/>} label="生成完整邀请" right={<Button variant="outline" size="sm" disabled={!!operation || !!copyingInvitationId} onClick={() => void perform('create', async life => {

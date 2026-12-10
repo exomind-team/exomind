@@ -418,15 +418,22 @@ impl PeerServiceVersion {
 /// Identifies only the service protocol and the peer's current TLS public key.
 /// Each probe uses a fresh, non-persistent client key; it sends no invitation,
 /// profile id, membership request or durable device identity.
+///
+/// `timeout` bounds the whole probe, not each step. A mesh route can spend most
+/// of a short budget just completing the TCP handshake — a relayed link measured
+/// ~200 ms per round trip — and a shared deadline then left the TLS handshake
+/// only a fraction of what it needs, so a reachable peer looked like an
+/// unverified open port. The handshake therefore gets its own deadline: an
+/// address that answered TCP is worth one more budget to identify.
 pub(super) async fn probe_peer_transport(
     address: SocketAddr,
     timeout: Duration,
     cancel: &PeerCancellation,
 ) -> PeerTransportScanProbe {
-    let deadline = tokio::time::Instant::now() + timeout;
+    let connect_deadline = tokio::time::Instant::now() + timeout;
     let socket = tokio::select! {
         _ = cancel.cancelled() => return PeerTransportScanProbe::Cancelled,
-        result = tokio::time::timeout_at(deadline, TcpStream::connect(address)) => {
+        result = tokio::time::timeout_at(connect_deadline, TcpStream::connect(address)) => {
             match result {
                 Ok(Ok(socket)) => socket,
                 _ => return PeerTransportScanProbe::Closed,
@@ -445,10 +452,11 @@ pub(super) async fn probe_peer_transport(
         Ok(server_name) => server_name.to_owned(),
         Err(_) => return PeerTransportScanProbe::OpenUnverified,
     };
+    let handshake_deadline = tokio::time::Instant::now() + timeout;
     let result = tokio::select! {
         _ = cancel.cancelled() => return PeerTransportScanProbe::Cancelled,
         result = tokio::time::timeout_at(
-            deadline,
+            handshake_deadline,
             tokio_rustls::TlsConnector::from(config).connect(server_name, socket),
         ) => result,
     };

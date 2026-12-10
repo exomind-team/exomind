@@ -688,17 +688,23 @@ describe('Nearby network scan',()=>{
       expect(screen.getByText(/设备同步状态读取失败；以下保留上次确认值：已开启/)).toBeInTheDocument();
     }finally{view.unmount();vi.useRealTimers();}
   });
-  it('reports omitted unverified open-port addresses when the sample hits the display cap',async()=>{
+  it('lists every unverified open-port address instead of promising ones it cannot show',async()=>{
     const client=peers();
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
-    const addresses=Array.from({length:64},(_,index)=>`192.168.1.${index+1}:43344`);
+    // 70 addresses used to exceed a separate 64-entry cap in the Host, which
+    // dropped the rest while still counting them, so the page could only say
+    // "6 more not shown" with no way to show them. The count and the list now
+    // come from the same set.
+    const addresses=Array.from({length:70},(_,index)=>`192.168.1.${index+1}:43344`);
     client.scanNearby.mockResolvedValue(completed({attempted:70,discovered:70,discovered_addresses:addresses}));
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
     fireEvent.click(await screen.findByRole('button',{name:'查看未验证开放端口（70）'}));
-    expect(await screen.findByText(/另有 6 个未验证开放端口地址未展示/)).toBeInTheDocument();
+    expect(await screen.findByRole('list',{name:'未验证开放端口地址'})).toBeInTheDocument();
+    expect(screen.getAllByText(/TCP 开放，未识别 Beta Peer Transport/)).toHaveLength(70);
+    expect(screen.queryByText(/未展示/)).not.toBeInTheDocument();
   });
   it('auto-retries a transient scan status failure and recovers',async()=>{
     const client=peers();
@@ -785,5 +791,22 @@ describe('A blocked pairing must offer a way out',()=>{
     fireEvent.click(screen.getByRole('button',{name:/确认加入档案|确认替换连接并加入/}));
     expect(await screen.findByRole('alert')).toHaveTextContent('未建立连接');
     expect(screen.queryByRole('button',{name:'刷新设备状态'})).not.toBeInTheDocument();
+  });
+  it('clears a deleted pairing left behind by an older build, where no row remains to delete',async()=>{
+    const client=peers();
+    const forgetPairing=vi.fn(async()=>{});
+    Object.assign(client,{forgetPairing});
+    // `network_recovery_required` is what the Host answers when a claim from an
+    // already-deleted pairing is still on disk. The page shows no device, so
+    // "delete pairing" is unavailable and this button is the only way out.
+    client.joinInvitation.mockRejectedValue(new BetaPeerJoinError('network_recovery_required','连接记录需要恢复，未清空原资料或授权',[]));
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
+    fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
+    await screen.findByText(/加入「目标档案」/);
+    fireEvent.click(screen.getByRole('button',{name:/确认加入档案|确认替换连接并加入/}));
+    expect(await screen.findByTestId('beta-pairing-recovery')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('beta-forget-pairing'));
+    await waitFor(()=>expect(forgetPairing).toHaveBeenCalledOnce());
   });
 });
