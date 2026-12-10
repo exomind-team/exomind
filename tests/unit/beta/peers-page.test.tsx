@@ -538,6 +538,33 @@ describe('Nearby network scan',()=>{
     expect(screen.getByText(/尚未核对邀请，也未加入档案/)).toBeInTheDocument();
     expect(client.joinInvitation).not.toHaveBeenCalled();
   });
+  it('confirms an adopted scan address in place instead of only writing it elsewhere',async()=>{
+    const client=peers();
+    client.status.mockResolvedValue({...status(Q),network_enabled:true});
+    const address='192.168.1.7:43344';
+    client.scanNearby.mockResolvedValue(completed({
+      discovered_addresses:[address],
+      peer_transport_count:1,
+      peer_transport_candidates:[{address,fingerprint_sha256:'a'.repeat(64),service_version:'v2'}],
+    }));
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
+    await waitFor(()=>expect(scanButton).toBeEnabled());
+    fireEvent.click(scanButton);
+    const adopt=await screen.findByRole('button',{name:'使用地址'});
+    expect(adopt).toHaveAttribute('aria-pressed','false');
+    expect(screen.queryByTestId('beta-adopted-address')).not.toBeInTheDocument();
+    fireEvent.click(adopt);
+    // The row itself must answer what happened; the user never had to scroll to
+    // find out whether the click did anything.
+    const confirmed=await screen.findByRole('button',{name:'已选为连接地址'});
+    expect(confirmed).toHaveAttribute('aria-pressed','true');
+    const panel=screen.getByTestId('beta-adopted-address');
+    expect(panel).toHaveTextContent(`连接地址：${address}`);
+    // No invitation is pasted yet, so the only honest next step is named.
+    expect(panel).toHaveTextContent(/还没有可加入的邀请/);
+    expect(screen.getByText(/粘贴对方生成的完整邀请并检查/)).toBeInTheDocument();
+  });
   it('exposes progress and a cancel action while scanning',async()=>{
     const client=peers();
     client.status.mockResolvedValue({...status(Q),network_enabled:true});

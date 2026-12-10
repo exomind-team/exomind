@@ -775,15 +775,31 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
               {scan.peer_transport_candidates.length > 0 && (
                 <div className="space-y-1">
                   <ul aria-label="Beta 对等传输候选" className="space-y-1">
-                    {scan.peer_transport_candidates.map(candidate => (
-                      <li key={candidate.address} className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="min-w-0 break-all font-mono text-secondary">{candidate.address} · Beta Peer Transport {candidate.service_version} · TLS 指纹 {candidate.fingerprint_sha256.slice(0, 12)}…</span>
-                        <Button variant="outline" size="sm" disabled={!!operation}
-                          onClick={() => { setDialAddress(candidate.address); setShowDialAddress(true); setNotice('该端点完成了 Beta 传输身份握手；是否匹配邀请身份仍以“检查邀请”结果为准。'); }}>
-                          使用地址
-                        </Button>
+                    {scan.peer_transport_candidates.map(candidate => {
+                      const adopted = dialAddress.trim() === candidate.address;
+                      return (
+                      <li key={candidate.address} className="space-y-1 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="min-w-0 break-all font-mono text-secondary">{candidate.address} · Beta Peer Transport {candidate.service_version} · TLS 指纹 {candidate.fingerprint_sha256.slice(0, 12)}…</span>
+                          <Button variant={adopted ? 'default' : 'outline'} size="sm" disabled={!!operation}
+                            aria-pressed={adopted}
+                            onClick={() => {
+                              setDialAddress(candidate.address);
+                              setShowDialAddress(true);
+                              setNotice('');
+                            }}>
+                            {adopted ? '已选为连接地址' : '使用地址'}
+                          </Button>
+                        </div>
+                        {adopted && <div className="space-y-1 rounded-lg border border-border-card p-2" data-testid="beta-adopted-address">
+                          <p className="break-all font-mono text-[11px] text-secondary">连接地址：{candidate.address}</p>
+                          {preview
+                            ? <p className="leading-relaxed text-secondary">已填入下方「其他连接地址」。粘贴完整邀请并检查后，加入会先连这个地址；设备身份仍以邀请中的签名为准，这里的 TLS 指纹不替代它。</p>
+                            : <p className="leading-relaxed text-secondary">已填入下方「其他连接地址」，但还没有可加入的邀请。请在「邀请另一设备」里粘贴对方生成的完整邀请并检查，再确认加入。</p>}
+                        </div>}
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                   <p className="text-xs leading-relaxed text-secondary">扫描只证明该端点当前控制所示 TLS 公钥并支持 Beta 传输协议；尚未核对邀请，也未加入档案。</p>
                   {scan.peer_transport_count > scan.peer_transport_candidates.length && (
