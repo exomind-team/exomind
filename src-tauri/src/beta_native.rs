@@ -72,6 +72,14 @@ struct Failure {
     message: &'static str,
 }
 
+/// Exposure of the local **HTTP API** only.
+///
+/// This is deliberately not a global switch. Device-to-device sync has its own
+/// lifecycle (`peer_network_settings.enabled`) and always binds the LAN
+/// interfaces peers can dial; tying sync to this value would either disable
+/// pairing by default (`Local`) or make the control redundant. What this value
+/// really governs is whether local automation, an Agent or the patrol script
+/// may reach the HTTP API from another machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum RuntimeAccessScope {
@@ -575,8 +583,9 @@ async fn read_runtime_location(
     } else {
         server
             .as_ref()
-            // A LAN listener binds 0.0.0.0, which is not a destination address
-            // for the local window. Keep the copyable local origin loopback-only.
+            // A wildcard listener binds 0.0.0.0, which is a bind target rather
+            // than a destination for the local window. Keep the copyable local
+            // origin loopback-only in either scope.
             .map(|server| format!("http://127.0.0.1:{}", server.addr().port()))
     };
     let listener_state = if stopped {
@@ -1643,6 +1652,70 @@ mod tests {
             RuntimeAccessScope::Lan.bind_address(43344),
             SocketAddr::from((Ipv4Addr::UNSPECIFIED, 43344))
         );
+    }
+
+    /// The reported fault: with `access_scope = "lan"` the HTTP listener bound
+    /// `0.0.0.0` and the Host rejected it outright, so the API never came up and
+    /// even a local Agent could not connect. Binding the wildcard must work.
+    #[tokio::test]
+    async fn lan_scope_starts_the_http_listener_and_stays_locally_reachable() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let state = Arc::new(
+            NativeState::open(&root, &root.with_file_name("beta-native-profile-archive"), None)
+                .unwrap(),
+        );
+        state
+            .start_listener(0, RuntimeAccessScope::Lan)
+            .await
+            .unwrap();
+        let port = {
+            let server = state.server.lock().await;
+            server.as_ref().unwrap().addr().port()
+        };
+        assert_ne!(port, 0);
+        assert!(!state.listener_failed.load(Ordering::Acquire));
+
+        // A local Agent must reach it: this is the dependency that was blocked.
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/beta/v1/hello"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        state.stop().await.unwrap();
+    }
+
+    /// Local scope keeps its previous behaviour unchanged.
+    #[tokio::test]
+    async fn local_scope_starts_the_http_listener_too() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let state = Arc::new(
+            NativeState::open(&root, &root.with_file_name("beta-native-profile-archive"), None)
+                .unwrap(),
+        );
+        state
+            .start_listener(0, RuntimeAccessScope::Local)
+            .await
+            .unwrap();
+        let port = {
+            let server = state.server.lock().await;
+            server.as_ref().unwrap().addr().port()
+        };
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/beta/v1/hello"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        state.stop().await.unwrap();
     }
 
     #[test]

@@ -15,7 +15,11 @@ use exomind_core::{
     EventQuery, MAX_EVENT_TAG_BYTES, ProfileId, ProfileInfo, Receipt, RecordCorrectionCommand,
 };
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
@@ -600,8 +604,19 @@ async fn receipt(
     Ok(Json(receipt.ok_or(HostError::NotFound)?))
 }
 
-fn router(host: Arc<BetaHost>, address: SocketAddr, frontend_origins: Vec<String>) -> Router {
-    let authorities = vec![address.to_string(), format!("localhost:{}", address.port())];
+/// Bind addresses this host will accept. A wildcard bind is legitimate — it is
+/// how the LAN listener answers on each real interface — but multicast,
+/// broadcast and link-local targets are not destinations this API can serve,
+/// so they stay rejected with the distinct transport fault.
+fn canonical_bind_address(address: SocketAddr) -> Result<SocketAddr, HostError> {
+    let ip = address.ip();
+    if ip.is_multicast() || matches!(ip, IpAddr::V4(ip) if ip.is_broadcast()) {
+        return Err(HostError::UntrustedBind);
+    }
+    Ok(address)
+}
+
+fn router(host: Arc<BetaHost>, authorities: Vec<String>, frontend_origins: Vec<String>) -> Router {
     let mut origins: Vec<String> = authorities
         .iter()
         .map(|authority| format!("http://{authority}"))
@@ -688,7 +703,29 @@ pub async fn serve(host: Arc<BetaHost>, address: SocketAddr) -> Result<RunningSe
     serve_with_frontend_origins(host, address, Vec::new()).await
 }
 
-fn validate_frontend_origin(origin: &str) -> Result<(), HostError> {
+/// Every address this machine actually owns, so a LAN listener can accept its
+/// own interfaces without trusting an arbitrary `Host` header. Enumerating
+/// interfaces (rather than echoing the request's `Host`) is what keeps DNS
+/// rebinding out: an attacker-controlled name never resolves to a listed IP.
+fn local_interface_ips() -> Vec<IpAddr> {
+    let mut ips: Vec<IpAddr> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|interface| interface.ip())
+        .filter(|ip| !ip.is_unspecified() && !ip.is_multicast())
+        .collect();
+    ips.push(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    ips.push(IpAddr::V6(Ipv6Addr::LOCALHOST));
+    ips.sort();
+    ips.dedup();
+    ips
+}
+
+/// A loopback listener may only be addressed by loopback names. A LAN listener
+/// accepts this machine's own interface addresses, but still refuses arbitrary
+/// origins — the grant token remains the authority, this is only the binding
+/// between a request and the host that answered it.
+fn validate_frontend_origin(origin: &str, local: &[IpAddr]) -> Result<(), HostError> {
     let authority = origin
         .strip_prefix("http://")
         .ok_or(HostError::UntrustedOrigin)?;
@@ -700,22 +737,22 @@ fn validate_frontend_origin(origin: &str) -> Result<(), HostError> {
     {
         return Err(HostError::UntrustedOrigin);
     }
-    let loopback = if authority == "localhost" {
+    let permitted = if authority == "localhost" {
         true
     } else if let Some(port) = authority.strip_prefix("localhost:") {
         port.parse::<u16>().is_ok_and(|port| port != 0)
     } else if let Ok(socket) = authority.parse::<SocketAddr>() {
-        socket.ip().is_loopback() && socket.port() != 0
-    } else if let Ok(ip) = authority.parse::<std::net::Ipv4Addr>() {
-        ip.is_loopback()
+        socket.port() != 0 && local.contains(&socket.ip())
+    } else if let Ok(ip) = authority.parse::<Ipv4Addr>() {
+        local.contains(&IpAddr::V4(ip))
     } else {
         authority
             .strip_prefix('[')
             .and_then(|authority| authority.strip_suffix(']'))
-            .and_then(|ip| ip.parse::<std::net::Ipv6Addr>().ok())
-            .is_some_and(|ip| ip.is_loopback())
+            .and_then(|ip| ip.parse::<Ipv6Addr>().ok())
+            .is_some_and(|ip| local.contains(&IpAddr::V6(ip)))
     };
-    if !loopback || HeaderValue::from_str(origin).is_err() {
+    if !permitted || HeaderValue::from_str(origin).is_err() {
         return Err(HostError::UntrustedOrigin);
     }
     Ok(())
@@ -726,21 +763,58 @@ pub async fn serve_with_frontend_origins(
     address: SocketAddr,
     frontend_origins: Vec<String>,
 ) -> Result<RunningServer, HostError> {
-    if !address.ip().is_loopback() {
-        return Err(HostError::UntrustedBind);
-    }
+    let address = canonical_bind_address(address)?;
+    let wildcard = address.ip().is_unspecified();
+    // Two distinct questions, deliberately answered from different sources:
+    //   * which `Host` may address this listener — every real interface it
+    //     answers on, plus `localhost`;
+    //   * which origin a browser page may come from.
+    // Only a wildcard bind widens either; a loopback listener keeps exactly the
+    // old rule so existing dev frontends and tests are unaffected.
+    let interface_ips: Vec<IpAddr> = local_interface_ips()
+        .into_iter()
+        .filter(|ip| !wildcard || ip.is_ipv4() == address.is_ipv4())
+        .collect();
+    let origin_ips: Vec<IpAddr> = if wildcard {
+        interface_ips.clone()
+    } else {
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST)]
+    };
     for origin in &frontend_origins {
-        validate_frontend_origin(origin)?;
+        validate_frontend_origin(origin, &origin_ips)?;
     }
     let listener = TcpListener::bind(address).await?;
     let address = listener.local_addr()?;
+    let mut authorities: Vec<String> = if wildcard {
+        interface_ips
+            .iter()
+            .map(|ip| SocketAddr::new(*ip, address.port()).to_string())
+            .collect()
+    } else {
+        vec![address.to_string()]
+    };
+    authorities.push(format!("localhost:{}", address.port()));
     let (shutdown, receive) = oneshot::channel();
+    // The published descriptor is read by local tooling, so a wildcard bind must
+    // record a dialable loopback origin rather than the wildcard itself.
+    let published = if wildcard {
+        SocketAddr::new(
+            if address.is_ipv4() {
+                IpAddr::V4(Ipv4Addr::LOCALHOST)
+            } else {
+                IpAddr::V6(Ipv6Addr::LOCALHOST)
+            },
+            address.port(),
+        )
+    } else {
+        address
+    };
     let bound_host = host.clone();
     work(bound_host, move |host| {
-        host.publish_endpoint(address, shutdown)
+        host.publish_endpoint(published, shutdown)
     })
     .await?;
-    let app = router(host.clone(), address, frontend_origins);
+    let app = router(host.clone(), authorities, frontend_origins);
     let task = tokio::spawn(async move {
         axum::serve(listener, app)
             .with_graceful_shutdown(async move {

@@ -604,7 +604,7 @@ async fn host_origin_and_explicit_frontend_cors_are_exact() {
 }
 
 #[tokio::test]
-async fn rejects_nonlocal_origins_and_nonloopback_bind_without_creating_a_listener() {
+async fn rejects_nonlocal_origins_and_multicast_bind_without_creating_a_listener() {
     let directory = tempfile::tempdir().unwrap();
     let host = Arc::new(BetaHost::open(&directory.path().join("beta")).unwrap());
     for origin in [
@@ -624,12 +624,80 @@ async fn rejects_nonlocal_origins_and_nonloopback_bind_without_creating_a_listen
             "{origin}"
         );
     }
+    // Only genuinely unserviceable targets are refused now. A wildcard bind is
+    // how the LAN listener answers on every interface, and treating it as a
+    // transport fault is what silently disabled the HTTP API in LAN mode.
     assert!(matches!(
-        serve(host.clone(), "0.0.0.0:0".parse().unwrap()).await,
+        serve(host.clone(), "239.255.77.68:0".parse().unwrap()).await,
         Err(HostError::UntrustedBind)
     ));
     host.stop().unwrap();
 }
+
+#[tokio::test]
+async fn wildcard_bind_listens_and_publishes_a_dialable_loopback_origin() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("beta");
+    let host = Arc::new(BetaHost::open(&root).unwrap());
+    let server = serve(host.clone(), "0.0.0.0:0".parse().unwrap())
+        .await
+        .unwrap();
+    let port = server.addr().port();
+    assert_ne!(port, 0);
+
+    // The local window and tooling must still be handed a loopback origin:
+    // `0.0.0.0` is a bind target, never a destination.
+    let descriptor: Value =
+        serde_json::from_slice(&std::fs::read(root.join("connection.beta.json")).unwrap()).unwrap();
+    assert_eq!(
+        descriptor["url"].as_str(),
+        Some(format!("http://127.0.0.1:{port}").as_str())
+    );
+
+    let http = client();
+    let status = http
+        .get(format!("http://127.0.0.1:{port}/beta/v1/hello"))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, 200);
+    host.stop().unwrap();
+}
+
+#[tokio::test]
+async fn wildcard_bind_accepts_this_hosts_own_interface_but_not_a_foreign_authority() {
+    let directory = tempfile::tempdir().unwrap();
+    let host = Arc::new(BetaHost::open(&directory.path().join("beta")).unwrap());
+    let server = serve(host.clone(), "0.0.0.0:0".parse().unwrap())
+        .await
+        .unwrap();
+    let port = server.addr().port();
+    let http = client();
+
+    // A foreign Host header is still refused: enumeration of real interfaces,
+    // not echoing the request, is what keeps DNS rebinding out.
+    assert_eq!(
+        http.get(format!("http://127.0.0.1:{port}/beta/v1/hello"))
+            .header("Host", format!("attacker.invalid:{port}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    // Loopback stays reachable on a wildcard listener.
+    assert_eq!(
+        http.get(format!("http://127.0.0.1:{port}/beta/v1/hello"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    host.stop().unwrap();
+}
+
 
 #[tokio::test]
 async fn default_origin_policy_has_no_implicit_frontend_allowlist_and_bounds_json() {
