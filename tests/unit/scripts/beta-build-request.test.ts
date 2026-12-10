@@ -391,6 +391,18 @@ describe('Beta build request validation', () => {
       }), 'version_code_mismatch');
     }
   });
+  it('accepts Beta38 only with Android versionCode 6038 and rejects adjacent codes', () => {
+    const request = resolveBetaBuildRequest(dispatchInput({
+      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta38' },
+    }));
+    const config = { ...beta16Config(), version: '0.6.0-beta38', bundle: { android: { versionCode: 6038 } } };
+    expect(validateBetaCandidateIdentity(request, CANDIDATE_SHA, config)).toBeUndefined();
+    for (const versionCode of [6036, 6037, 6039]) {
+      expectCode(() => validateBetaCandidateIdentity(request, CANDIDATE_SHA, {
+        ...config, bundle: { android: { versionCode } },
+      }), 'version_code_mismatch');
+    }
+  });
   it('accepts Beta37 only with Android versionCode 6037 and rejects adjacent codes', () => {
     const request = resolveBetaBuildRequest(dispatchInput({
       dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta37' },
