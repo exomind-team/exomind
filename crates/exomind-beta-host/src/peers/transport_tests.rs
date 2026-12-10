@@ -194,6 +194,76 @@ async fn peer_client_completed_real_tls_without_expected_alpn_is_still_rejected(
     stop(source).await;
 }
 
+/// A mesh route can spend most of a short budget just completing the TCP
+/// handshake (~200 ms per round trip over a relay), and the TLS handshake then
+/// needs several more of those. When both shared one deadline, a peer that was
+/// reachable the whole time came back as "open, not identified", so the device
+/// never appeared in the candidate list. The steps must not borrow time from
+/// each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discovery_probe_identifies_a_peer_whose_tcp_handshake_is_slow() {
+    let (_root, remote, remote_owner) = host();
+    let remote_identity = remote.transport_identity(&remote_owner).unwrap();
+    let expected_fingerprint = remote_identity.info.fingerprint_sha256.clone();
+    let config = server_config(&remote_identity).unwrap();
+    let listener = TcpListener::bind(address()).await.unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut stream = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio_rustls::TlsAcceptor::from(config).accept(socket),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut buffer = [0u8; 1];
+        let _ = tokio::time::timeout(Duration::from_millis(250), stream.read(&mut buffer)).await;
+    });
+
+    // A relayed route spends most of a short budget inside the TCP handshake.
+    // Loopback connects too fast to show that, so the delay is injected there —
+    // that is the only part of the probe a test cannot otherwise reproduce.
+    //
+    // This pins the outcome (a slow connect must not cost the peer its
+    // identification), not the mechanism: tokio fires a timeout whose deadline
+    // is already past as soon as the inner future is ready, so no loopback
+    // timing can distinguish a shared deadline from a fresh one. The comment on
+    // `probe_peer_transport` carries that reasoning instead.
+    let budget = Duration::from_millis(1200);
+    let connect_delay = Duration::from_millis(900);
+    let result = probe_peer_transport_with(
+        async move {
+            tokio::time::sleep(connect_delay).await;
+            TcpStream::connect(endpoint)
+                .await
+                .map_err(|_| HostError::PeerTransportUnavailable)
+        },
+        budget,
+        &PeerCancellation::new(),
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            PeerTransportScanProbe::PeerTransport(PeerTransportScanIdentity {
+                fingerprint_sha256,
+                service_version: "v2"
+            }) if fingerprint_sha256 == expected_fingerprint
+        ),
+        "a peer that answered TCP must still be identified after a slow TCP handshake; \
+         a shared deadline would abort the TLS handshake before it could finish"
+    );
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+    stop(remote).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn discovery_probe_verifies_beta_transport_key_without_profile_or_invitation_state() {
     let (_root, remote, remote_owner) = host();

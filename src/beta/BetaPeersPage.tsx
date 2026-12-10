@@ -14,7 +14,7 @@ import { useBetaViewActive } from './view-activity';
 import { errorMessage } from './drafts';
 import { useBetaDateDisplayMode } from './preferences';
 import { BetaPeerJoinError, joinFailureEndpointReports } from './peers-client';
-import type { BetaNearbyCandidate, BetaInvitation, BetaInvitationEndpointReport, BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPeer, BetaPeerStatus, BetaPeersClient, BetaReceivedInvitation, BetaScanScope } from './peers-client';
+import type { BetaNearbyCandidate, BetaInvitation, BetaInvitationEndpointReport, BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPeer, BetaPeerGreeting, BetaPeerStatus, BetaPeersClient, BetaReceivedInvitation, BetaScanScope } from './peers-client';
 import { BetaNearbyDevices } from './NearbyDeviceCandidates';
 import { BetaDeviceName } from './BetaDeviceName';
 import { BetaEnvironmentAliasSetting } from './BetaEnvironmentAliasSetting';
@@ -215,6 +215,10 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const [scanScopesError, setScanScopesError] = useState('');
   const [selectedScopeIds, setSelectedScopeIds] = useState<string[]>([]);
   const [manualCidr, setManualCidr] = useState('');
+  const [typedAddress, setTypedAddress] = useState('');
+  const [greeting, setGreeting] = useState<BetaPeerGreeting | null>(null);
+  const [greetingError, setGreetingError] = useState('');
+  const [greetingBusy, setGreetingBusy] = useState(false);
   const [networkEnabled, setNetworkEnabled] = useState<boolean | null>(null);
   const [networkEnabledError, setNetworkEnabledError] = useState('');
   const [scan, setScan] = useState<BetaNetworkScan | null>(null);
@@ -241,6 +245,26 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
       .map(peer => `${peer.device_id}:${peer.last_sync_at_ms}`).sort().join('|');
     if (confirmed && confirmed !== observedSync.current) eventsChanged.current?.(profileId);
     observedSync.current = confirmed;
+  }
+  /** Ask who is at an address the user typed. Broadcast discovery never leaves
+   * one link, so this is the only route to a device behind an overlay. */
+  async function greetTypedAddress(life: Life) {
+    if (!peers?.greetAddress) return;
+    const address = typedAddress.trim();
+    if (!address) { setGreetingError('请先填写对方的 IP:端口。'); return; }
+    setGreetingBusy(true);
+    setGreetingError('');
+    setGreeting(null);
+    try {
+      const result = await peers.greetAddress(address);
+      if (!isCurrent(life)) return;
+      setGreeting(result);
+    } catch (failure) {
+      if (!isCurrent(life)) return;
+      setGreetingError(`这个地址没有回答外心的设备身份：${errorMessage(failure)}`);
+    } finally {
+      if (isCurrent(life)) setGreetingBusy(false);
+    }
   }
   async function refreshNearby(life: Life) {
     if (!peers) return;
@@ -733,6 +757,36 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
               <Button variant="ghost" size="sm" onClick={resumeScanPolling}>继续读取</Button>
             )}
           </div>
+          {peers.greetAddress && <div className="space-y-2 rounded-lg border border-border-card p-3" data-testid="beta-greet-address">
+            <label htmlFor="beta-greet-address" className="text-xs font-medium text-foreground">按地址查找设备</label>
+            <p className="text-xs leading-relaxed text-secondary">
+              局域网广播穿不过 EasyTier、VPN 这类覆盖网，所以那边的设备不会被「附近」发现。直接填写它的同步地址，外心会问它是谁；这一步只读取身份，不建立任何授权。
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input id="beta-greet-address" value={typedAddress} maxLength={64} placeholder="设备 IP:端口，如 10.137.0.2:43344"
+                className="w-full max-w-64" onChange={event => { setTypedAddress(event.target.value); setGreeting(null); setGreetingError(''); }} />
+              <Button variant="outline" size="sm" disabled={greetingBusy || !typedAddress.trim()}
+                onClick={() => void perform('greet', greetTypedAddress)}>
+                {greetingBusy ? '正在询问…' : '查找此地址'}
+              </Button>
+            </div>
+            {greetingError && <p role="alert" className="text-xs leading-relaxed text-destructive">{greetingError}</p>}
+            {greeting && <div className="space-y-1 rounded-lg border border-border-card p-2" data-testid="beta-greeting-result">
+              <p className="break-all font-mono text-[11px] text-secondary">{greeting.address} · Beta Peer Transport {greeting.service_version}</p>
+              <p className="break-all text-[11px] text-secondary">设备身份 {greeting.device_id}</p>
+              <p className="break-all text-[11px] text-secondary">TLS 指纹 {greeting.fingerprint_sha256.slice(0, 16)}…</p>
+              {profileId && peers.sendInvitation ? <Button variant="outline" size="sm" className="min-h-9" disabled={!!operation || !!sendingTo}
+                onClick={() => void perform('send', async life => {
+                  const invitation = await peers.sendInvitation!(profileId, greeting.device_id, greeting.fingerprint_sha256, greeting.address);
+                  if (!isCurrent(life)) return;
+                  setCreated(invitation);
+                  await copyInvitation(life, invitation, true);
+                  if (!isCurrent(life)) return;
+                  setNotice('邀请已直接送达该地址；对方确认后才会建立同步。');
+                })}><Send size={14}/>向此设备发出邀请</Button>
+                : <p className="text-xs leading-relaxed text-secondary">{profileId ? '此版本的本机服务只支持生成邀请后手动发送。' : '先创建或加入一个档案，才能邀请其他设备。'}</p>}
+            </div>}
+          </div>}
           {networkEnabled === null && networkEnabledError && (
             <div className="space-y-2">
               <p role="alert" className="text-sm text-destructive">设备同步状态读取失败：{networkEnabledError}</p>

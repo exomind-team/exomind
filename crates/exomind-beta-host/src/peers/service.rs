@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
+    time::Duration,
 };
 use uuid::Uuid;
 const PROTOCOL_V1: &str = "exomind-peer-service/1";
@@ -27,6 +28,14 @@ pub enum PeerServiceKind {
     /// Hand one signed invitation to the exact device it names. Delivery only:
     /// no membership, route, grant or profile fact is written on either side.
     Invite,
+    /// Answer who is listening at this address, for a user who typed it in.
+    ///
+    /// Broadcast discovery only reaches one link, so a device behind a VPN or an
+    /// overlay never hears it; dialing the address works, but an invitation
+    /// needs a device id that an unpaired caller cannot otherwise learn. This
+    /// is the smallest answer that makes a typed address usable: identity only,
+    /// no profile, no membership, and nothing written on either side.
+    Greet,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -259,8 +268,27 @@ pub enum PeerServiceOutcome {
         device_id: DeviceId,
         result: OriginalTransferResult,
     },
+    /// The answering side of a greeting: this device named itself and wrote
+    /// nothing else.
+    Greeted {
+        device_id: DeviceId,
+    },
     /// One signed invitation arrived for this device. Nothing was authorized.
     InvitationReceived,
+}
+/// The answer to a typed address: identity only, so the caller can address an
+/// invitation. It carries no profile, because the caller may not share one yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerGreeting {
+    pub schema: i64,
+    pub runtime_id: Uuid,
+    pub device_id: DeviceId,
+    pub fingerprint_sha256: String,
+    pub service_version: String,
+    /// The answering listener's own port, so a caller that reached it through a
+    /// forwarded or proxied address learns the port its invitation must target.
+    pub listen_port: u16,
 }
 fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
@@ -448,6 +476,40 @@ impl BetaHost {
         )
         .await
     }
+    /// Ask the device at a typed address who it is.
+    ///
+    /// The user supplies the address, so there is no key to pin to yet; the
+    /// answer's fingerprint is what lets the next step address an invitation to
+    /// the device that actually answered. No profile, membership or route is
+    /// written on either side — a greeting is a question, not a pairing.
+    pub async fn greet_peer_at(
+        self: &Arc<Self>,
+        owner: &Session,
+        address: SocketAddr,
+        cancel: PeerCancellation,
+    ) -> Result<PeerGreeting, HostError> {
+        self.qualify_transport(owner)?;
+        let options = super::PeerTransportOptions {
+            handshake_timeout: Duration::from_secs(8),
+            channel_lifetime: Duration::from_secs(20),
+        };
+        let channel = self
+            .connect_peer_transport_unpinned(owner, address, options, cancel)
+            .await?;
+        self.select_peer_service(owner, &channel, PeerServiceKind::Greet, None, None, 0)
+            .await?;
+        let bytes = channel.read_frame().await?;
+        let greeting: PeerGreeting =
+            serde_json::from_slice(&bytes).map_err(|_| HostError::PeerProtocolMismatch)?;
+        // The fingerprint must be the key this very channel proved, or the
+        // caller would address an invitation to a device it never reached.
+        let proven = channel.binding_pin(self)?.as_sha256();
+        if greeting.fingerprint_sha256 != proven {
+            return Err(HostError::PeerPinMismatch);
+        }
+        Ok(greeting)
+    }
+
     pub(super) async fn select_peer_service_with_candidates(
         &self,
         owner: &Session,
@@ -470,6 +532,13 @@ impl BetaHost {
             // the recipient has no membership yet, which is the whole point.
             PeerServiceKind::Invite => {
                 if profile.is_some() || target.is_none() {
+                    return Err(HostError::InvalidRequest);
+                }
+            }
+            // A greeting is exactly the case where no profile or membership
+            // exists yet, so neither may be required of the caller.
+            PeerServiceKind::Greet => {
+                if profile.is_some() || target.is_some() {
                     return Err(HostError::InvalidRequest);
                 }
             }
@@ -611,6 +680,37 @@ impl BetaHost {
                 self.accept_invitation_delivery_over_transport(owner, &channel, authenticated_pin)
                     .await?;
                 Ok(PeerServiceOutcome::InvitationReceived)
+            }
+            PeerServiceKind::Greet => {
+                // A greeting answers before any membership exists, so there is
+                // no profile to scope and no `target_device` to match: the
+                // caller is asking who is here, not addressing an owner. It
+                // still proves the answer comes from the key the TLS channel
+                // just presented, because that is the only identity claim the
+                // caller can check.
+                if header.profile_id.is_some() || header.target_device.is_some() {
+                    return Err(HostError::InvalidRequest);
+                }
+                let identity = self.transport_identity(owner)?;
+                let greeting = PeerGreeting {
+                    schema: exomind_core::CORE_SCHEMA_VERSION,
+                    runtime_id: self.runtime_id,
+                    device_id: self.device_id,
+                    fingerprint_sha256: identity.info.fingerprint_sha256.clone(),
+                    service_version: match channel.service_version() {
+                        PeerServiceVersion::V1 => "v1".to_string(),
+                        PeerServiceVersion::V2 => "v2".to_string(),
+                    },
+                    listen_port: header.listen_port,
+                };
+                channel
+                    .send_frame(
+                        serde_json::to_vec(&greeting).map_err(|_| HostError::InvalidRequest)?,
+                    )
+                    .await?;
+                Ok(PeerServiceOutcome::Greeted {
+                    device_id: self.device_id,
+                })
             }
             PeerServiceKind::Sync | PeerServiceKind::Probe | PeerServiceKind::Originals => {
                 if header.target_device != Some(self.device_id) {
@@ -777,3 +877,7 @@ impl BetaHost {
 #[cfg(test)]
 #[path = "service_route_tests.rs"]
 mod route_tests;
+
+#[cfg(test)]
+#[path = "greeting_tests.rs"]
+mod greeting_tests;

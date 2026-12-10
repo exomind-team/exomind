@@ -27,6 +27,7 @@ import type {
   BetaEnvironmentAlias,
   BetaReceivedInvitation,
 } from '../peers-client';
+import { BetaApiError } from '../api-error';
 
 type DeviceId = string;
 
@@ -347,6 +348,8 @@ export class MockPeerDevice {
       // cannot arise here; the method exists so the page's controls stay
       // reachable against the same interface.
       forgetPairing: async () => {},
+      // The demo has no real transport, so a typed address cannot answer.
+      greetAddress: async () => { throw new BetaApiError('unreachable', '演示环境没有真实网络，无法询问该地址'); },
     };
   }
 

@@ -106,6 +106,13 @@ export class BetaPeerJoinError extends BetaApiError {
     this.name = 'BetaPeerJoinError';
   }
 }
+export interface BetaPeerGreeting {
+  address: string;
+  device_id: string;
+  fingerprint_sha256: string;
+  service_version: string;
+  schema: number;
+}
 export interface BetaPeersClient {
   nearbyCandidates(): Promise<BetaNearbyCandidate[]>;
   networkEnabled(): Promise<boolean>;
@@ -136,6 +143,9 @@ export interface BetaPeersClient {
   /** Remove the member record outright so the device can pair again.
    * Optional: older hosts only implement `revoke`. */
   removeMember?(profileId: string, peerDeviceId: string, expectedGeneration: number): Promise<void>;
+  /** Ask who is at a typed address, for links broadcast cannot reach.
+   * Optional: older hosts have no greeting service. */
+  greetAddress?(address: string): Promise<BetaPeerGreeting>;
   /** Abandon a pending join so it stops blocking later attempts.
    * Optional: older hosts have no such operation. */
   cancelJoin?(profileId: string, peerDeviceId: string): Promise<void>;
@@ -477,6 +487,10 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     },
     async forgetPairing(profileId, peerDeviceId) {
       await call('beta_peer_forget_pairing', { profileId, peerDeviceId });
+    },
+    async greetAddress(address) {
+      const raw = object(await call('beta_peer_greet_address', { address }), ['address','device_id','fingerprint_sha256','service_version','schema']);
+      return { address:text(raw.address,64), device_id:uuid(raw.device_id), fingerprint_sha256:hash(raw.fingerprint_sha256), service_version:text(raw.service_version,16), schema:integer(raw.schema,0,1_000_000) };
     },
   };
 }

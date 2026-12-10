@@ -430,10 +430,33 @@ pub(super) async fn probe_peer_transport(
     timeout: Duration,
     cancel: &PeerCancellation,
 ) -> PeerTransportScanProbe {
+    probe_peer_transport_with(
+        async move {
+            TcpStream::connect(address)
+                .await
+                .map_err(|_| HostError::PeerTransportUnavailable)
+        },
+        timeout,
+        cancel,
+    )
+    .await
+}
+
+/// The connect step is a parameter so the deadline split can be tested without
+/// waiting on a real slow network: a relayed route spends its time inside
+/// `TcpStream::connect`, and that is the only part a lab loopback cannot fake.
+async fn probe_peer_transport_with<F>(
+    connect: F,
+    timeout: Duration,
+    cancel: &PeerCancellation,
+) -> PeerTransportScanProbe
+where
+    F: std::future::Future<Output = Result<TcpStream, HostError>>,
+{
     let connect_deadline = tokio::time::Instant::now() + timeout;
     let socket = tokio::select! {
         _ = cancel.cancelled() => return PeerTransportScanProbe::Cancelled,
-        result = tokio::time::timeout_at(connect_deadline, TcpStream::connect(address)) => {
+        result = tokio::time::timeout_at(connect_deadline, connect) => {
             match result {
                 Ok(Ok(socket)) => socket,
                 _ => return PeerTransportScanProbe::Closed,
@@ -1137,6 +1160,36 @@ impl BetaHost {
         options: PeerTransportOptions,
         cancel: PeerCancellation,
     ) -> Result<PeerChannel, HostError> {
+        self.connect_peer_transport_pinned(owner, address, Some(expected_server), options, cancel)
+            .await
+    }
+
+    /// Dial an address without knowing its key beforehand.
+    ///
+    /// Typing an address is how a user reaches a device that broadcast cannot,
+    /// and at that moment there is no key to pin to. The channel still presents
+    /// and proves a key; the caller reads `greeting.fingerprint_sha256` and
+    /// decides. Nothing here treats an unpinned channel as a trusted peer: no
+    /// route, membership or fact is written from it.
+    pub async fn connect_peer_transport_unpinned(
+        self: &Arc<Self>,
+        owner: &Session,
+        address: SocketAddr,
+        options: PeerTransportOptions,
+        cancel: PeerCancellation,
+    ) -> Result<PeerChannel, HostError> {
+        self.connect_peer_transport_pinned(owner, address, None, options, cancel)
+            .await
+    }
+
+    async fn connect_peer_transport_pinned(
+        self: &Arc<Self>,
+        owner: &Session,
+        address: SocketAddr,
+        expected_server: Option<PeerPin>,
+        options: PeerTransportOptions,
+        cancel: PeerCancellation,
+    ) -> Result<PeerChannel, HostError> {
         options.validate()?;
         self.qualify_transport(owner)?;
         let host = self.clone();
@@ -1146,7 +1199,10 @@ impl BetaHost {
             .map_err(|_| HostError::StatePoisoned)??;
         self.qualify_transport(owner)?;
         let mismatch = Arc::new(AtomicBool::new(false));
-        let config = client_config(&identity, expected_server, mismatch.clone())?;
+        let config = match expected_server {
+            Some(pin) => client_config(&identity, pin, mismatch.clone())?,
+            None => client_config_for_key(identity.certified.clone(), None, mismatch.clone())?,
+        };
         let permit = self
             .peers
             .connections

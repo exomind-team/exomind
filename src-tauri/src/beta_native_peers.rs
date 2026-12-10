@@ -512,6 +512,50 @@ pub(super) async fn beta_peer_remove_member(
     .await
 }
 
+/// Ask the device at a typed address who it is.
+///
+/// Broadcast discovery only reaches one link, so a device behind an overlay
+/// network never hears it. The user can type an address instead, but an
+/// invitation has to name a device, which an unpaired caller cannot know. This
+/// returns identity only: it reads nothing and writes nothing on either side.
+#[tauri::command]
+pub(super) async fn beta_peer_greet_address(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    address: String,
+) -> Result<GreetingView, Failure> {
+    trusted_window(&window, state.inner())?;
+    let address: std::net::SocketAddr = address
+        .trim()
+        .parse()
+        .map_err(|_| HostError::InvalidRequest)?;
+    if address.ip().is_unspecified() || address.ip().is_multicast() {
+        return Err(HostError::InvalidRequest.into());
+    }
+    let host = state.inner().host.clone();
+    let owner = state.inner().owner.clone();
+    let greeting = host
+        .greet_peer_at(&owner, address, exomind_beta_host::PeerCancellation::new())
+        .await
+        .map_err(Failure::from)?;
+    Ok(GreetingView {
+        address: address.to_string(),
+        device_id: greeting.device_id,
+        fingerprint_sha256: greeting.fingerprint_sha256,
+        service_version: greeting.service_version,
+        schema: greeting.schema,
+    })
+}
+
+#[derive(Serialize)]
+pub(super) struct GreetingView {
+    address: String,
+    device_id: DeviceId,
+    fingerprint_sha256: String,
+    service_version: String,
+    schema: i64,
+}
+
 /// Clear the leftover join history of a pairing the user already deleted.
 ///
 /// `beta_peer_remove_member` needs a member row; once the row is gone the page

@@ -3252,8 +3252,13 @@ mod scan {
         assert!(SCAN_REQUEST_TIMEOUT < SCAN_TOTAL_BUDGET);
         assert_eq!(SCAN_TOTAL_BUDGET, Duration::from_secs(15));
         // The address list must not be capped below the number of hosts the
-        // scan can actually reach, or the count and the list disagree.
+        // scan can actually reach, or the count and the list disagree and the
+        // page can only promise a remainder it does not hold.
         assert_eq!(MAX_SCAN_DISCOVERED_ADDRESSES, MAX_SCAN_HOSTS);
+        assert!(
+            MAX_SCAN_DISCOVERED_ADDRESSES >= MAX_SCAN_HOSTS,
+            "the list must cover every host one scan can reach"
+        );
     }
 
     #[test]

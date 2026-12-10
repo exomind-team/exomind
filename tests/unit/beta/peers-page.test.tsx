@@ -25,6 +25,7 @@ function peers(){return{
   inspectInvitation:vi.fn(async()=>({profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),expires_at_ms:Date.now()+20_000,compatible:true,endpoints:[]})),
   joinInvitation:vi.fn<BetaPeersClient['joinInvitation']>(async()=>({profile_id:P,peer_device_id:B,state:'pending'})),
   sync:vi.fn(async()=>{}),revoke:vi.fn(async()=>{}),
+  greetAddress:vi.fn<NonNullable<BetaPeersClient['greetAddress']>>(async(address)=>({address,device_id:B,fingerprint_sha256:'b'.repeat(64),service_version:'v2',schema:11})),
 } satisfies BetaPeersClient;}
 const props={profileId:Q,profileName:'原档案Q',runtimeId:R,deviceId:D};
 
@@ -792,8 +793,7 @@ describe('A blocked pairing must offer a way out',()=>{
     expect(await screen.findByRole('alert')).toHaveTextContent('未建立连接');
     expect(screen.queryByRole('button',{name:'刷新设备状态'})).not.toBeInTheDocument();
   });
-  it('clears a deleted pairing left behind by an older build, where no row remains to delete',async()=>{
-    const client=peers();
+  it('clears a deleted pairing left behind by an older build, where no row remains to delete',async()=>{    const client=peers();
     const forgetPairing=vi.fn(async()=>{});
     Object.assign(client,{forgetPairing});
     // `network_recovery_required` is what the Host answers when a claim from an
@@ -808,5 +808,40 @@ describe('A blocked pairing must offer a way out',()=>{
     expect(await screen.findByTestId('beta-pairing-recovery')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('beta-forget-pairing'));
     await waitFor(()=>expect(forgetPairing).toHaveBeenCalledOnce());
+  });
+});
+
+describe('A typed address reaches devices that broadcast cannot',()=>{
+  it('names the device at the address and offers to invite it',async()=>{
+    const client=peers();
+    const sendInvitation=vi.fn(async()=>({invitation_text:'opaque-secret',invitation_id:B,expires_at_ms:2000,local_addresses:[]}));
+    Object.assign(client,{sendInvitation});
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={vi.fn(async()=>{})}/>);
+    fireEvent.change(screen.getByLabelText('按地址查找设备'),{target:{value:'10.137.0.2:43344'}});
+    fireEvent.click(screen.getByRole('button',{name:'查找此地址'}));
+    const result=await screen.findByTestId('beta-greeting-result');
+    expect(client.greetAddress).toHaveBeenCalledWith('10.137.0.2:43344');
+    expect(result).toHaveTextContent('10.137.0.2:43344');
+    expect(result).toHaveTextContent(B);
+    // The invitation goes to the device that answered, with the key it proved.
+    fireEvent.click(screen.getByRole('button',{name:'向此设备发出邀请'}));
+    await waitFor(()=>expect(sendInvitation).toHaveBeenCalledWith(Q,B,'b'.repeat(64),'10.137.0.2:43344'));
+  });
+  it('reports an address that does not answer instead of silently doing nothing',async()=>{
+    const client=peers();
+    client.greetAddress!.mockRejectedValue(new Error('连接超时'));
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.change(screen.getByLabelText('按地址查找设备'),{target:{value:'10.137.0.9:43344'}});
+    fireEvent.click(screen.getByRole('button',{name:'查找此地址'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('10.137.0.9:43344'.length ? '没有回答外心的设备身份' : '');
+    // It says why, and what to do: the address is still editable.
+    expect(screen.getByLabelText('按地址查找设备')).toHaveValue('10.137.0.9:43344');
+  });
+  it('hides the typed-address path when the host cannot greet',()=>{
+    const client=peers();
+    const legacy={...client} as Partial<BetaPeersClient>;
+    delete legacy.greetAddress;
+    render(<BetaPeersPage {...props} peers={legacy as BetaPeersClient} onJoined={vi.fn(async()=>{})}/>);
+    expect(screen.queryByTestId('beta-greet-address')).not.toBeInTheDocument();
   });
 });

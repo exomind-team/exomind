@@ -32,7 +32,7 @@ pub use network::{
 };
 mod service;
 pub use network_store::{MAX_ENVIRONMENT_ALIAS_CHARS, PeerNetworkSettings};
-pub use service::{PeerProbe, PeerServiceKind, PeerServiceOutcome};
+pub use service::{PeerGreeting, PeerProbe, PeerServiceKind, PeerServiceOutcome};
 mod invitation_delivery;
 pub use invitation_delivery::ReceivedInvitation;
 mod synchronization;

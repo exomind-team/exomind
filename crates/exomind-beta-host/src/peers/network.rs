@@ -2898,6 +2898,9 @@ impl Worker {
                 self.touch((profile_id, device_id), generation);
             }
             PeerServiceOutcome::InvitationReceived => {}
+            // A greeting answers a question the caller asked directly; it has no
+            // profile to attribute progress to and changes no controller state.
+            PeerServiceOutcome::Greeted { .. } => {}
             PeerServiceOutcome::Joined(status) => {
                 let peer = if status.issuer_device_id == self.host.device_id {
                     status.joiner_device_id
