@@ -8,8 +8,17 @@
 
 | 面 | 端口 | 谁访问 | 当前绑定 |
 |---|---|---|---|
-| **peer 面** | `43344`（固定） | 其他设备 | 跟随 `access_scope` |
+| **peer 面** | `43344`（固定） | 其他设备 | **从不跟随 `access_scope`**，恒为 `UNSPECIFIED` |
 | **HTTP API** | 动态 | 本机进程（巡检脚本、Agent、自动化） | 跟随 `access_scope` |
+
+> **2026-12-10 实现期更正。** 本文件初稿称「peer 面跟随 `access_scope`」，与代码相反。
+> `peers/network.rs` 与 `beta_native_peers.rs` 中 `access_scope` 出现次数均为 **0**；
+> peer 监听地址自 `7306702b`（2026-11-15）起写死 `UNSPECIFIED`。`access_scope` 在全仓库的
+> 唯一读者是 `beta_native.rs` 的 `start_listener`，即 **HTTP 面**。
+>
+> 这推翻了原「第二步」方案：若按原计划把 HTTP 面改回硬绑回环，该开关会变成零效果，
+> 而再补一句「仅影响设备间同步」就成了反向谎话。实际处理是把 `lan` 修成真的可用
+> ——它本来就是 HTTP 面的暴露开关，第三步要的东西与它是同一件事，不另建重复键。
 
 ### 已确认的故障
 
@@ -71,29 +80,56 @@ crates/exomind-beta-host/src/http.rs:730   if !address.ip().is_loopback() { retu
 
 ## 计划（交开发线程）
 
-### 第一步：修复当前缺陷（必修，不涉及配置）
+> **实施结果（2026-12-10，`b226ae3a` + `57591965`）。** 下面的「最小修法」没有采用：它建立在
+> 「peer 面跟随 `access_scope`」的错误前提上，照做会让开关变成零效果。实际修的是 Host 的
+> 拒绝理由本身——通配绑定是局域网监听的正常形态，该拒绝的是**来源**而非**绑定地址**。
+> 第一步与第三步因此合并为一次实现，不另建第二个配置键。
+
+### 第一步：修复当前缺陷（已完成）
 
 **目标**：HTTP 面在任何 `access_scope` 下都能正常监听。
 
-**最小修法**：`start_listener` 不再使用 `access_scope.bind_address(port)`，改为固定 `RuntimeAccessScope::Local.bind_address(port)`。peer 面继续跟随 `access_scope`。
+**实际修法**：`http.rs` 的 `UntrustedBind` 不再把通配地址当作传输故障，只拒绝组播/广播这类
+真正不可服务的地址。Host 白名单改由「本机真实接口地址 + `localhost`」构成——列举而非回显
+请求的 `Host`，这正是抗 DNS rebinding 的关键。回环绑定保持原有规则不变，避免影响既有开发
+前端与测试。通配绑定也不再把自己发布成 `0.0.0.0` 端点，描述文件记录可拨号的回环地址。
 
-**验收**：
+**验收**（已达成）：
+- `access_scope = "lan"` 时 HTTP 面正常监听，本机客户端可连（`lan_scope_starts_the_http_listener_and_stays_locally_reachable`）
+- `local` 行为未变（`local_scope_starts_the_http_listener_too`）
+- 外来 `Host` 仍被拒绝（`wildcard_bind_accepts_this_hosts_own_interface_but_not_a_foreign_authority`）
+- 组播绑定仍被拒绝（`rejects_nonlocal_origins_and_multicast_bind_without_creating_a_listener`）
+- 巡检脚本恢复连接：**需部署新构建后验证**
+
+### 第二步：消除命名误导（已完成）
+
+保留 `RuntimeAccessScope` 名字，改的是文案与类型文档。设置项现在写明：只影响 HTTP API，
+不影响设备间同步（同步由「设备同步」开关单独控制，始终监听局域网接口）。原方案想写
+「仅影响设备间同步」，与代码相反，未采用。
+
+### 第三步：把 HTTP 面开放到局域网（同上，已完成）
+
+**用户 2026-12-10 裁定：要做。** 因此 `lan` 被修成真正可用，而不是把 HTTP 面钉死在回环。
+
+由于 `access_scope` 本来就是 HTTP 面的暴露开关，第三步与第二步收敛为同一件事：不新建
+`http_lan_exposure` 之类的重复键（那会得到两个重叠控件，其中一个永不干活，正是
+`configurable-capabilities` 第 8 条禁止的假选择）。
+
+设置界面四要素已齐（`BetaRuntimeLocation.tsx`）：
+1. 开关本身（`local` / `lan` 两个按钮，可发现入口）
+2. 当前有效值（`active_access_scope`，与 `configured_access_scope` 分开展示）
+3. 风险告知（仅 `configured = lan` 时显示）：传输不加密、同网段可见、端口可达即意味着可尝试连接
+4. 恢复默认入口（`lan` 时出现「恢复默认（仅本机）」）
+
+### 原始计划存档（已被上文取代）
+
+**原第一步最小修法**：`start_listener` 不再使用 `access_scope.bind_address(port)`，改为固定 `RuntimeAccessScope::Local.bind_address(port)`。peer 面继续跟随 `access_scope`。
+
+**原验收**：
 - `access_scope = "lan"` 时，HTTP 面监听 `127.0.0.1:<port>`
 - peer 面仍监听 `0.0.0.0:43344`
 - 巡检脚本能连上
 - 覆盖三种启动场景（全新、`local`、`lan`）
-
-### 第二步：消除命名误导（同批或紧随）
-
-`RuntimeAccessScope` 这个名字暗示它管全局，实际（修完后）只管 peer 面。按 `system-architecture.md` 的层分离原则，**名字应反映真实作用域**。
-
-选项：
-- 重命名为 `PeerAccessScope`（动前端 + 持久化文件 + 迁移）
-- 或保留名字但在类型文档与设置项文案里明确「仅影响设备间同步」
-
-**倾向后者**：改动面小，且用户可见文案本来就说「设备同步」。持久化文件的 `access_scope` 字段含义不变。
-
-### 第三步：若将来要开放 HTTP 面到局域网
 
 **用户 2026-12-10 裁定：要做。** 理由：「这部分有成熟机制，如法炮制应该工作量不大」。
 
@@ -158,20 +194,27 @@ HTTP 面**已有鉴权**，缺的只是暴露许可：
 | 默认开启 | 安全默认必须是关闭 |
 | 绕过 Bearer 鉴权 | 配置不得绕过授权（`configurable-capabilities` 适用边界） |
 
-## 需要用户裁定
+## 需要用户裁定（已全部裁定并落地）
 
-| 项 | 问题 |
+| 项 | 裁定 |
 |---|---|
-| 第二步 | 重命名还是保留名 + 改文案？ |
-| 第三步 | 是否要现在就设计「HTTP 面开放到局域网」？还是等真实需求出现 |
+| 第二步 | 保留 `RuntimeAccessScope` 名字，改文案与类型文档 |
+| 第三步 | 要做，且已并入 `access_scope`（不另建重复键） |
+
+## 已知未覆盖项
+
+| 项 | 现状 |
+|---|---|
+| 巡检脚本恢复 | 需部署含 `b226ae3a` 的新构建后实测；当前运行实例仍是 β37 |
 
 ## 相关位置
 
 | 文件 | 行 | 作用 |
 |---|---|---|
-| `src-tauri/src/beta_native.rs` | 398–414 | `start_listener`，绑定地址来源 |
-| `src-tauri/src/beta_native.rs` | 98–103 | `bind_address`，Local/Lan 的实际地址 |
-| `src-tauri/src/beta_native.rs` | 1401–1412 | 启动失败的错误日志与事件 |
-| `crates/exomind-beta-host/src/http.rs` | 728–731 | `UntrustedBind` 硬拒绝 |
-| `crates/exomind-beta-host/src/http.rs` | 691–722 | `validate_frontend_origin`，origin 校验 |
-| `src-tauri/src/beta_native.rs` | 1126–1138 | 持久化读取，默认 `Local` |
+| `src-tauri/src/beta_native.rs` | 398–424 | `start_listener`，绑定地址来源 |
+| `src-tauri/src/beta_native.rs` | 76–120 | `RuntimeAccessScope` 类型文档与 `bind_address` |
+| `src-tauri/src/beta_native.rs` | 1400–1420 | 启动失败的错误日志与事件 |
+| `crates/exomind-beta-host/src/http.rs` | `canonical_bind_address` | 只拒绝组播/广播；通配可绑 |
+| `crates/exomind-beta-host/src/http.rs` | `local_interface_ips` | 由真实接口构造 Host 白名单 |
+| `crates/exomind-beta-host/src/http.rs` | `validate_frontend_origin` | origin 校验，回环绑定保持旧规则 |
+| `src/beta/BetaRuntimeLocation.tsx` | `HTTP API 的监听范围` | 设置项文案、风险告知、恢复默认 |
