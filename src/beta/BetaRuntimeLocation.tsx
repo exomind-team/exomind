@@ -79,7 +79,6 @@ export function BetaRuntimeLocation({ endpoint, compact = false }: { endpoint?: 
   }
   const activeScopeLabel = !location ? '正在读取' : location.active_access_scope === 'lan' ? '局域网' : '仅本机';
   const configuredScope = location?.configured_access_scope;
-  const scopeLabel = (scope: BetaRuntimeAccessScope) => scope === 'lan' ? '局域网' : '仅本机';
   const riskVisible = configuredScope === 'lan';
   return <Dialog open={open} onOpenChange={next => { setOpen(next); setNotice(''); setCopyError(''); }}>
     <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted">
