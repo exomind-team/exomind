@@ -67,9 +67,10 @@ export function BetaRuntimeLocation({ endpoint, compact = false }: { endpoint?: 
     try {
       const next = await setBetaRuntimeAccessScope(accessScope);
       setLocation(next);
+      const label = (scope: BetaRuntimeAccessScope) => scope === 'lan' ? '局域网' : '仅本机';
       setNotice(next.active_access_scope === next.configured_access_scope
-        ? `访问范围已保存；当前服务按“${next.active_access_scope === 'lan' ? '局域网' : '仅本机'}”运行。`
-        : `已保存。重启外心后，服务将按“${next.configured_access_scope === 'lan' ? '局域网' : '仅本机'}”访问范围启动；当前仍为“${next.active_access_scope === 'lan' ? '局域网' : '仅本机'}”。`);
+        ? `已保存；HTTP API 现在按“${label(next.active_access_scope)}”监听。`
+        : `已保存。重启外心后，HTTP API 将按“${label(next.configured_access_scope)}”监听；当前仍为“${label(next.active_access_scope)}”。`);
     } catch (failure) {
       setScopeError(`${errorMessage(failure)}。访问范围未改变，可重试`);
     } finally {
@@ -78,6 +79,8 @@ export function BetaRuntimeLocation({ endpoint, compact = false }: { endpoint?: 
   }
   const activeScopeLabel = !location ? '正在读取' : location.active_access_scope === 'lan' ? '局域网' : '仅本机';
   const configuredScope = location?.configured_access_scope;
+  const scopeLabel = (scope: BetaRuntimeAccessScope) => scope === 'lan' ? '局域网' : '仅本机';
+  const riskVisible = configuredScope === 'lan';
   return <Dialog open={open} onOpenChange={next => { setOpen(next); setNotice(''); setCopyError(''); }}>
     <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted">
       {!compact && <span className="shrink-0">{appVersion}</span>}
@@ -90,10 +93,10 @@ export function BetaRuntimeLocation({ endpoint, compact = false }: { endpoint?: 
       <SettingsSection title={native ? '本机概览' : '当前连接'}>
         <SettingRow label="当前运行" right={<Button variant="ghost" size="icon" aria-label="复制当前服务地址" disabled={!address || !!error} onClick={() => { if (address) void copy(address, '服务地址'); }}><Copy size={14}/></Button>}/>
         <p className="select-text break-all px-4 pb-4 text-xs text-secondary" data-testid="runtime-current-address">{label}</p>
-        {native && <><Divider/><SettingRow label="当前运行的访问范围" right={<span className="text-xs text-secondary">{activeScopeLabel}</span>}/>
+        {native && <><Divider/><SettingRow label="HTTP API 的监听范围" right={<span className="text-xs text-secondary">{activeScopeLabel}</span>}/>
           <div className="space-y-2 px-4 pb-4">
-            <p className="text-xs leading-relaxed text-muted">选择下次启动服务时的监听范围。仅本机只接受本机回环连接；局域网接受本机网络接口的 HTTP 连接，适合受信网络，仍要求现有会话凭据与档案授权。</p>
-            <div role="group" aria-label="下次启动的访问范围" className="flex flex-wrap gap-2">
+            <p className="text-xs leading-relaxed text-muted">只影响本机 HTTP API 这个接口，不影响设备间同步——设备同步由「设备同步」开关单独控制，始终监听在局域网接口上。仅本机：只接受本机回环连接。局域网：接受局域网内其他设备发来的连接，供受信的自动化程序与 Agent 接入。</p>
+            <div role="group" aria-label="下次启动的 HTTP API 监听范围" className="flex flex-wrap gap-2">
               {(['local', 'lan'] as const).map(accessScope => {
                 const selected = configuredScope === accessScope;
                 const label = accessScope === 'lan' ? '局域网' : '仅本机';
@@ -105,7 +108,14 @@ export function BetaRuntimeLocation({ endpoint, compact = false }: { endpoint?: 
                 </Button>;
               })}
             </div>
+            {riskVisible && <div className="space-y-1 rounded-lg border border-border-card p-3" data-testid="beta-http-lan-risk">
+              <p className="text-xs font-medium text-foreground">开启前请确认风险</p>
+              <p className="text-xs leading-relaxed text-secondary">开启后，本机的 HTTP API 会接受局域网内的连接。该接口使用 Bearer token 鉴权，但<strong className="text-foreground">传输不加密</strong>：同一网段内的其他设备可能看到请求内容。只在你信任当前网络时开启。</p>
+              <p className="text-xs leading-relaxed text-secondary">端口对局域网可达，意味着任何能路由到本机的设备都可以尝试连接；真正的准入仍由 token 与档案授权决定。</p>
+            </div>}
             <p className="text-xs text-muted">重启后生效；端口和当前地址不会在运行中静默切换。</p>
+            {configuredScope === 'lan' && <Button variant="ghost" size="sm" disabled={loading || scopeBusy !== null}
+              onClick={() => { void changeScope('local'); }}>恢复默认（仅本机）</Button>}
           </div>
           {scopeError && <p role="alert" className="px-4 pb-4 text-xs text-destructive">{scopeError}</p>}
           <Divider/><SettingRow label="资料目录" right={<Button variant="ghost" size="icon" aria-label="复制资料目录" disabled={!location || !!error} onClick={() => { if (location) void copy(location.data_directory, '资料目录'); }}><Copy size={14}/></Button>}/>

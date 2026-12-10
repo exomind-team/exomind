@@ -45,8 +45,32 @@ describe('Beta runtime access scope', () => {
       { accessScope: 'lan' },
     ));
     expect(lan).toHaveAttribute('aria-pressed', 'true');
-    expect(await screen.findByText(/已保存.*重启外心.*局域网/)).toBeInTheDocument();
+    // The notice must name the face this setting actually governs. Calling it a
+    // general "access scope" is what let a LAN-mode regression hide for weeks.
+    expect(await screen.findByText(/重启外心后.*HTTP API.*局域网/)).toBeInTheDocument();
     expect(screen.getAllByText('局域网').length).toBeGreaterThan(0);
     expect(screen.getAllByText('仅本机').length).toBeGreaterThan(0);
+  });
+
+  it('discloses the unencrypted transport and offers a way back to the default', async () => {
+    render(<BetaRuntimeLocation />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看当前运行地址与资料目录' }));
+
+    // LAN is not the saved value yet, so no risk notice is shown.
+    expect(screen.queryByTestId('beta-http-lan-risk')).not.toBeInTheDocument();
+
+    const lan = await screen.findByRole('button', { name: '局域网访问范围' });
+    await waitFor(() => expect(lan).not.toBeDisabled());
+    fireEvent.click(lan);
+
+    // The risk text must state both facts the user needs before consenting.
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith(
+      'beta_runtime_set_access_scope',
+      { accessScope: 'lan' },
+    ));
+    const risk = await screen.findByTestId('beta-http-lan-risk');
+    expect(risk).toHaveTextContent(/传输不加密/);
+    expect(risk).toHaveTextContent(/同一网段/);
+    expect(screen.getByRole('button', { name: '恢复默认（仅本机）' })).toBeInTheDocument();
   });
 });
