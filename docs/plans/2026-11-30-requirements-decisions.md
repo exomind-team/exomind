@@ -674,3 +674,40 @@ Web demo 里不显示。
 必须把宽度作为显式输入，不能让布局去测量受自己影响的元素。
 
 优先级：**非关键**，排在真机三端同步验证之后。未获授权前不实施。
+
+## 5.16 2026-12-10 Android 上的 EasyTier 不可见：真实缺口，待授权
+
+用户裁定（2026-12-10）：「局域网只是加速，日常同步必须要打通 EasyTier」，且指出
+「我们的 FlClash 代理了这部分流量，除非我们偷懒直接发过去了没走 FlClash 代理」。
+
+真机实测（平板 Redmi Pad `19b0bd4f`，beta38 + EasyTier 2.7.0）：
+
+| 检查 | 结果 |
+|---|---|
+| 平板 EasyTier | `arc137-net` 运行中，虚拟 IP `10.137.0.3/24`，主机名 `tablet-termux` |
+| 桌面 → 平板 `:43344` | ✅ TCP 0.02s 连通，TLS 端口真实响应 |
+| 平板 → 桌面 `:43344` | ❌ 被 FlClash 接管 |
+| 外心扫描 `10.137.0.0/24` | ❌ 暂未发现附近设备 |
+
+**根因一（环境，非外心缺陷）：** Android 只允许一个 `VpnService` 持有路由。
+平板路由策略 `uidrange 99900000-99999999 → table 1020 → default dev tun0`
+把外心 App 的流量交给 FlClash；`tun0` 的默认路由吞掉了 `10.137.0.2`。
+`adb shell ip route add` 返回 `Permission denied`（需 root）。
+解法在用户侧：FlClash 里把 `10.137.0.0/24` 设为 DIRECT。
+
+**根因二（外心真实缺口）：** 扫描范围枚举只认 `ip addr` 里可见的接口。
+Android 上 EasyTier 以 `VpnService` 运行，**不出现在 `ip addr`**，于是：
+
+- 自动枚举永远没有 EasyTier 网段，用户必须手动填 CIDR
+- 手动填了也可能因根因一而扫不到
+
+**拟议方向（未实施）：** 枚举候选网段时，除 `ip addr` 外还读取 Android
+`ConnectivityManager` 的 VPN 网络与 `VpnService` 路由表，把覆盖网段作为
+「未验证」条目列出（现有 `ScanScope` 已有 `overlay` 种类与 `unverified` 语义词）。
+判定不得依赖被代理的默认路由——探测目标应由枚举结果显式给出。
+
+**不在本轮做。** 需单独授权；且先确认用户侧 FlClash 规则，否则无法区分
+「外心枚举缺口」与「环境路由冲突」两类失败。
+
+优先级：**高于布局三态**（用户明确 EasyTier 是日常同步的必要条件），
+但需与用户确认 FlClash 侧配置后再动工。
