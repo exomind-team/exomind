@@ -630,7 +630,8 @@ pub(super) fn routes(connection: &Connection) -> Result<Vec<Route>, HostError> {
     }
     Ok(output)
 }
-pub(super) fn save_route(connection: &Connection, route: &Route) -> Result<(), HostError> {    validate(connection)?;
+pub(super) fn save_route(connection: &Connection, route: &Route) -> Result<(), HostError> {
+    validate(connection)?;
     validate_endpoints(&route.endpoints)?;
     let exists: bool = connection
         .query_row(

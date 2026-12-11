@@ -563,7 +563,8 @@ pub(super) struct GreetingView {
 /// `member_has_history` finds the old claim. That left no way out except
 /// editing the database by hand, so this command exposes the same cleanup.
 #[tauri::command]
-pub(super) async fn beta_peer_forget_pairing(    window: WebviewWindow,
+pub(super) async fn beta_peer_forget_pairing(
+    window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
     profile_id: ProfileId,
     peer_device_id: DeviceId,
@@ -618,7 +619,8 @@ pub(super) async fn beta_peer_repair_pairing(
 
 /// Hand one signed invitation to one already-discovered device.
 ///
-/// The user's click is the authorization for the send. The address is dialed/// with the candidate's own fingerprint as the pin, so the secret only reaches
+/// The user's click is the authorization for the send. The address is dialed
+/// with the candidate's own fingerprint as the pin, so the secret only reaches
 /// the device the user picked. Delivery is not acceptance: the recipient still
 /// decides on its own side.
 #[tauri::command]
