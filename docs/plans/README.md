@@ -9,6 +9,7 @@
 | β27 第一轮收束与实测 | [可测构建 #31、实测清单与暂停](2026-11-25-beta27-round1-closeout.md) · [整体包与 β28 计划](2026-11-25-beta-iteration-after-user-review.md) |
 | β32 后续四范围（搜索、计时反馈、journal 分享、批量选择） | [范围、前三项交付状态与第四项给 GPT 的草案](2026-12-05-beta32-follow-up-scopes.md) |
 | β32 后续反馈归档（电量、附件管道、同步速率、日界） | [两处已修复、四个归档议题与源码候选](2026-12-07-beta-feedback-archive.md) |
+| β40 电脑与平板同步 | [候选、EasyTier 链路和双端实测步骤](2026-12-11-beta40-easytier-device-validation.md) |
 | β27 日用迭代 | [交付顺序、责任与设备验收](2026-11-25-beta-iteration-after-user-review.md) · [问题调查和原始验收条件](2026-11-24-beta27-feedback-investigation.md) |
 | 核对需求出处 | [A01–A32 的主题与映射](2026-11-25-beta-iteration-after-user-review.md) · [反馈索引与覆盖范围](2026-11-25-beta27-beta28-roadmap-feedback-synthesis.md) |
 | β28 架构提案 | [同步、档案、界面与 Agent 接入的研究底稿](2026-11-25-beta28-architecture-decisions.md) · [代码简化审阅计划](2026-11-25-beta28-maintainer-simplification.md) |

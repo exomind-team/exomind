@@ -22,7 +22,7 @@
 | β35 到点机制 | `0.6.0-beta35`，应用源码 `c74ad66f`，构建请求 `4a4b0a1c`，构建验证 `48038495536`，Android versionCode `6035` | soft 到点后继续但界面显示「到点继续」；计时卡就地结束并开反馈；空闲计时条就地快速启动；Android 前台用 `MediaPlayer` 播同一素材、成功则系统通知静音（后台或失败仍交系统）；同步页区分请求中/正在同步并给脱敏诊断。`macos-arm64` 在队列中被取消，未出制品。声音开关对 Android 到点路径尚未生效（固定 `dang`）；用户 2026-12-09 把目标改为「手机后台也按配置发声」，见[提醒策略](plans/2026-11-25-beta-iteration-after-user-review.md#提醒手机后台按配置发声)。详见[反馈归档](plans/2026-12-07-beta-feedback-archive.md#β35-到点机制2026-12-08)。[构建 #48038495536](https://github.com/exomind-team/exomind/actions/runs/48038495536) · [源码提交](https://github.com/exomind-team/exomind/commit/c74ad66f) |
 | β27 第二批 | `401d8d7e`/`a42ea51f`/`e95083a6`/`27e22949` 已随 #31；`a47974cf` 已随 β28 构建 `232fd29a` | 消息就地定位/标签/引用 Markdown、时间块名称+备注/提醒重试、运行范围持久化、别名测试已在 #31；`scrollIntoView` 保护（`a47974cf`）已随 β28 构建出包。[源码合同](https://github.com/exomind-team/exomind/actions/runs/45624555297) · [分层验收](development/beta-iteration-guards.md) |
 
-**β39 配对复查**所用候选的构建源码为 `ef489355`。源码修复与三端验收状态见[配对删除与恢复记录](plans/2026-12-11-peer-pairing-delete-and-repair.md#五β39-复查后的验收修订)。
+**β40 配对恢复候选（2026-12-11）**已通过构建和源码合同。应用源码为 `53058b1c`，构建请求 `5b8255de`，Android versionCode `6040`。Windows x64 和 Android APK 已下载并校验，平板升级及双端实际资料读回待验。[制品与实测步骤](plans/2026-12-11-beta40-easytier-device-validation.md) · [配对故障与源码修复](plans/2026-12-11-peer-pairing-delete-and-repair.md#五β39-复查后的验收修订)
 
 源码版本看 [Beta 配置](../src-tauri/tauri.beta.conf.json)，请求打包的应用提交看[构建锁](../.github/beta-build-candidate.json)，已构建的包以对应 run 的产物及 build-info 为准。日用验收看具体设备、操作和回读。公开分发单独查 [GitHub Releases](https://github.com/exomind-team/exomind/releases)：在上述核对日，Latest 标记为 `v0.4.23`，`v0.5.1` 标记为 prerelease，β27/β28/β29/β30/β31/β32 通过 Actions 分发验证制品。跨批次更新时应同时核对这四类证据。
 
