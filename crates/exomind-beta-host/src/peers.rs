@@ -4,6 +4,8 @@ mod authorization;
 mod original_transfer;
 #[cfg(test)]
 mod test_discovery;
+#[cfg(test)]
+mod federation_tests;
 pub use original_transfer::{OriginalTransferOptions, OriginalTransferResult};
 pub(crate) mod framing;
 pub(crate) mod identity;

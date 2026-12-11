@@ -54,6 +54,8 @@ pub(super) struct PeerProfileScope {
     origin_device: DeviceId,
     member_generation: u64,
     local_generation: u64,
+    member_claim: Option<Uuid>,
+    local_claim: Option<Uuid>,
 }
 impl PeerProfileScope {
     pub(super) fn member_generation(&self) -> u64 {
@@ -68,6 +70,8 @@ impl PeerProfileScope {
 }
 struct Qualified {
     remote: PeerMember,
+    member_claim: Option<Uuid>,
+    local_claim: Option<Uuid>,
     local_generation: u64,
     local_capabilities: PeerCapabilities,
 }
@@ -76,22 +80,21 @@ fn ready_member(
     profile: ProfileId,
     device: DeviceId,
     pin: PeerPin,
-) -> Result<PeerMember, HostError> {
+) -> Result<super::membership::StoredMember, HostError> {
     // Each refusal gets its own error so a failed sync can say which one it hit.
     // They all still *mean* denied — the wire mappings group them — but the
     // local status has to distinguish "someone deleted this pairing here" from
     // "the peer was revoked" or "a different key answered at that address",
     // because each needs a different next step from the user.
     let member = store::member(&resources.persistence.auth, profile, device)?
-        .ok_or(HostError::PeerMemberMissing)?
-        .record;
-    if member.revoked {
+        .ok_or(HostError::PeerMemberMissing)?;
+    if member.record.revoked {
         return Err(HostError::PeerMemberRevoked);
     }
-    if member.state != PeerJoinState::Ready {
+    if member.record.state != PeerJoinState::Ready {
         return Err(HostError::PeerMemberNotReady);
     }
-    if member.pin != pin.as_sha256() {
+    if member.record.pin != pin.as_sha256() {
         return Err(HostError::PeerMemberPinMismatch);
     }
     Ok(member)
@@ -121,10 +124,13 @@ fn qualify(
     // A metadata UUID or content hash never substitutes for profile authority.
     // A missing Core profile is a damaged binding, not a provision request.
     resources.core.local_human(profile)?;
+    let remote = ready_member(resources, profile, origin_device, pin)?;
     Ok(Qualified {
-        remote: ready_member(resources, profile, origin_device, pin)?,
-        local_generation: local.generation,
-        local_capabilities: local.capabilities,
+        member_claim: remote.claim_id,
+        local_claim: local.claim_id,
+        remote: remote.record,
+        local_generation: local.record.generation,
+        local_capabilities: local.record.capabilities,
     })
 }
 impl BetaHost {
@@ -234,8 +240,12 @@ impl BetaHost {
             scope.profile_id,
             scope.origin_device,
         )?;
+        // A fresh pairing can start its generation counter at one again.
+        // Its signed claim distinguishes it from a session opened before deletion.
         if qualified.remote.generation != scope.member_generation
             || qualified.local_generation != scope.local_generation
+            || qualified.member_claim != scope.member_claim
+            || qualified.local_claim != scope.local_claim
         {
             return Err(HostError::PeerMemberGenerationStale);
         }
@@ -278,6 +288,8 @@ impl BetaHost {
             origin_device,
             member_generation: qualified.remote.generation,
             local_generation: qualified.local_generation,
+            member_claim: qualified.member_claim,
+            local_claim: qualified.local_claim,
         })
     }
     /// No async work or network I/O while this final qualification gate is held.
@@ -364,7 +376,7 @@ pub(super) fn ready_member_for_test(
     device: DeviceId,
     pin: PeerPin,
 ) -> Result<PeerMember, HostError> {
-    ready_member(resources, profile, device, pin)
+    ready_member(resources, profile, device, pin).map(|member| member.record)
 }
 
 #[cfg(test)]

@@ -111,20 +111,28 @@ export function peerStages(peer: BetaPeer): StageRow[] {
   const synced = peer.event_sync === 'complete';
   const hasRoute = peer.endpoints.length > 0;
   const failedCode = peer.last_error_code ?? null;
-  const issue = peer.member_issue ?? null;
+  const issue = peer.member_issue ?? (failedCode?.startsWith('member_') ? failedCode : null);
+  const identityFailure = failedCode === 'pin_mismatch' || failedCode === 'identity_mismatch'
+    || failedCode === 'tls_handshake_failed' || failedCode === 'protocol_mismatch';
+  const reachabilityFailure = failedCode === 'unreachable' || failedCode === 'no_listener'
+    || failedCode === 'invalid_address' || failedCode === 'timeout';
+  const syncFailure = failedCode && !issue && !identityFailure && !reachabilityFailure;
+  const reached = peer.last_sync_at_ms !== null || peer.connection_state === 'syncing';
 
   const discovery: StageRow = {
     id: 'discovery', status: 'ok', at: null,
-    detail: hasRoute ? `已看到 ${peer.endpoints.length} 个地址` : '已看到该设备',
+    detail: hasRoute ? `已知设备，保存了 ${peer.endpoints.length} 个候选地址` : '已知设备',
   };
-  const reachability: StageRow = failedCode
+  const reachability: StageRow = reachabilityFailure
     ? { id: 'reachability', status: 'failed', detail: `上次失败：${failedCode}`, at: null, next: failureNextStep(failedCode) }
-    : hasRoute
-      ? { id: 'reachability', status: 'ok', detail: '地址可拨号', at: null }
-      : { id: 'reachability', status: 'not_started', detail: '尚无可用地址', next: '让对方重新广播，或手动填写一个地址。', at: null };
-  const identity: StageRow = revoked
-    ? { id: 'identity', status: 'ok', detail: '指纹已核对', at: null }
-    : { id: 'identity', status: pending ? 'not_started' : 'ok', detail: '指纹与本机记录一致', at: peer.alias_confirmed_at_ms ?? null };
+    : peer.connection_state === 'connecting'
+      ? { id: 'reachability', status: 'running', detail: '正在尝试连接候选地址' }
+      : reached
+        ? { id: 'reachability', status: 'ok', detail: '有连接应答记录', at: peer.last_sync_at_ms }
+        : { id: 'reachability', status: 'not_started', detail: hasRoute ? '有候选地址，当前可达性未确认' : '尚无候选地址', next: '探测已保存的地址，或在发现区填写对端地址。' };
+  const identity: StageRow = identityFailure
+    ? { id: 'identity', status: 'failed', detail: `上次安全连接失败：${failedCode}`, next: failureNextStep(failedCode) }
+    : { id: 'identity', status: pending ? 'not_started' : 'ok', detail: pending ? '当前会话未确认身份' : '已有配对指纹', at: peer.alias_confirmed_at_ms ?? null };
   // The membership stage names the Host's own reason when it reports one. Only
   // falling back to the coarse `member_state` when it does not keeps a future
   // issue from being silently flattened into "pending".
@@ -138,16 +146,18 @@ export function peerStages(peer: BetaPeer): StageRow[] {
   const route: StageRow = hasRoute
     ? { id: 'route', status: 'ok', detail: '已保存可拨号地址', at: null }
     : { id: 'route', status: 'not_started', detail: '尚未保存路由', at: null };
-  const sync: StageRow = synced
-    ? { id: 'sync', status: 'ok', detail: '已完成一次完整同步', at: peer.last_sync_at_ms ?? null }
-    : ready
-      ? { id: 'sync', status: 'running', detail: '已就绪，尚未完成首次同步', at: null }
-      : { id: 'sync', status: 'not_started', detail: '需要先完成配对', at: null };
+  const sync: StageRow = syncFailure
+    ? { id: 'sync', status: 'failed', detail: `上次同步失败：${failedCode}`, next: failureNextStep(failedCode) }
+    : synced
+      ? { id: 'sync', status: 'ok', detail: '上次记录已确认补齐', at: peer.last_sync_at_ms }
+      : peer.connection_state === 'syncing'
+        ? { id: 'sync', status: 'running', detail: '记录传输进行中' }
+        : { id: 'sync', status: 'not_started', detail: ready ? '首次同步尚未确认' : '需要先完成配对' };
   const readyStage: StageRow = revoked
-    ? { id: 'ready', status: 'skipped', detail: '已撤销，不再同步', at: null }
-    : synced && ready
-      ? { id: 'ready', status: 'ok', detail: '可以正常同步', at: peer.last_sync_at_ms ?? null }
-      : { id: 'ready', status: 'running', detail: '尚未达到可同步状态', at: null };
+    ? { id: 'ready', status: 'skipped', detail: '已撤销，不再同步' }
+    : synced && ready && !failedCode && !issue && peer.connection_state === 'idle'
+      ? { id: 'ready', status: 'ok', detail: '上次确认可正常同步', at: peer.last_sync_at_ms }
+      : { id: 'ready', status: 'not_started', detail: '当前同步就绪状态尚未确认' };
 
   return [discovery, reachability, identity, membership, route, sync, readyStage];
 }

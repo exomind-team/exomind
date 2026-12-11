@@ -2,7 +2,7 @@
 //! No second SQLite authority and no raw invitation secret is persisted.
 use super::membership::*;
 use crate::HostError;
-use exomind_core::DeviceId;
+use exomind_core::{DeviceId, ProfileId};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -374,70 +374,53 @@ pub(super) fn member(
     }
     Ok(member)
 }
-/// What a pending row knows about the member it should be backed by.
-///
-/// Read by the pairing check so a page can tell "this pairing is complete" from
-/// "the receipt is here but its member row is gone". `ready` is true only when the
-/// completed receipt (`$.ready.claim_receipt`) is present — an in-flight row has
-/// nothing to rebuild from yet.
-pub(super) struct PendingLink {
-    pub claim_id: Uuid,
-    pub ready: bool,
-    pub joiner_device_id: exomind_core::DeviceId,
-    pub issuer_device_id: exomind_core::DeviceId,
+pub(super) fn pending_pairing_targets(connection: &Connection, profile: ProfileId, local: DeviceId)
+    -> Result<Vec<(Uuid, DeviceId)>, HostError>
+{
+    pairing_targets(connection,
+        "SELECT id, json_extract(body,'$.signed.offer.issuer.device_id') FROM peer_pending
+          WHERE json_extract(body,'$.signed.offer.profile_id')=?1
+            AND json_extract(body,'$.binding.joiner_device_id')=?2 ORDER BY id LIMIT 257",
+        profile, local)
 }
-pub(super) fn member_pending_link(
-    connection: &Connection,
-    profile: exomind_core::ProfileId,
-    joiner: exomind_core::DeviceId,
-) -> Result<Option<PendingLink>, HostError> {
-    // One bounded read. The JSON paths are the same two the evidence readers
-    // use; keeping them here in SQL avoids loading every pending body just to
-    // answer a yes/no question.
-    let mut statement = connection
-        .prepare(
-            "SELECT CASE WHEN length(id)=36 THEN id END,
-                    json_extract(body,'$.ready.claim_receipt.evidence.profile_id'),
-                    json_extract(body,'$.receipt.evidence.joiner_device_id'),
-                    json_extract(body,'$.receipt.evidence.issuer.device_id'),
-                    json_extract(body,'$.ready') IS NOT NULL
-               FROM peer_pending
-              WHERE json_extract(body,'$.receipt.evidence.profile_id')=?1
-                AND json_extract(body,'$.receipt.evidence.joiner_device_id')=?2
-              LIMIT 2",
-        )
-        .map_err(unavailable)?;
-    let mut rows = statement
-        .query(params![profile.to_string(), joiner.to_string()])
-        .map_err(unavailable)?;
-    let mut found: Option<PendingLink> = None;
+
+pub(super) fn issued_pairing_targets(connection: &Connection, profile: ProfileId, local: DeviceId)
+    -> Result<Vec<(Uuid, DeviceId)>, HostError>
+{
+    pairing_targets(connection,
+        "SELECT id, json_extract(body,'$.receipt.evidence.joiner_device_id') FROM peer_claims
+          WHERE json_extract(body,'$.receipt.evidence.profile_id')=?1
+            AND json_extract(body,'$.receipt.evidence.issuer.device_id')=?2 ORDER BY id LIMIT 257",
+        profile, local)
+}
+
+pub(super) fn has_other_replacement_approval(
+    connection: &Connection, profile: ProfileId, device: DeviceId, claim: Uuid,
+) -> Result<bool, HostError> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM peer_invitations
+          WHERE json_extract(body,'$.signed.offer.profile_id')=?1
+            AND json_extract(body,'$.replacement.request.device_id')=?2
+            AND json_extract(body,'$.replacement.request.claim_id')<>?3)",
+        params![profile.to_string(), device.to_string(), claim.to_string()], |row| row.get(0),
+    ).map_err(corrupt)
+}
+
+fn pairing_targets(connection: &Connection, sql: &str, profile: ProfileId, local: DeviceId)
+    -> Result<Vec<(Uuid, DeviceId)>, HostError>
+{
+    let mut statement = connection.prepare(sql).map_err(unavailable)?;
+    let mut rows = statement.query(params![profile.to_string(), local.to_string()]).map_err(unavailable)?;
+    let mut result = Vec::new();
     while let Some(row) = rows.next().map_err(unavailable)? {
-        if found.is_some() {
-            // Two completed joins for one profile+joiner is a state the join
-            // paths never write; do not guess which one governs.
+        if result.len() >= MAX_JOINS as usize {
             return Err(HostError::PeerMembershipRecoveryRequired);
         }
-        let id: Option<String> = row.get(0).map_err(corrupt)?;
-        let ready: bool = row.get(4).map_err(corrupt)?;
-        let joiner_text: Option<String> = row.get(2).map_err(corrupt)?;
-        let issuer_text: Option<String> = row.get(3).map_err(corrupt)?;
-        found = Some(PendingLink {
-            claim_id: id
-                .ok_or(HostError::PeerMembershipRecoveryRequired)?
-                .parse()
-                .map_err(|_| HostError::PeerMembershipRecoveryRequired)?,
-            ready,
-            joiner_device_id: joiner_text
-                .ok_or(HostError::PeerMembershipRecoveryRequired)?
-                .parse()
-                .map_err(|_| HostError::PeerMembershipRecoveryRequired)?,
-            issuer_device_id: issuer_text
-                .ok_or(HostError::PeerMembershipRecoveryRequired)?
-                .parse()
-                .map_err(|_| HostError::PeerMembershipRecoveryRequired)?,
-        });
+        let id: String = row.get(0).map_err(corrupt)?;
+        let device: String = row.get(1).map_err(corrupt)?;
+        result.push((id.parse().map_err(corrupt)?, device.parse().map_err(corrupt)?));
     }
-    Ok(found)
+    Ok(result)
 }
 pub(super) fn validate_member(member: &PeerMember) -> Result<(), HostError> {
     // `Revoked` must be accepted here: `revoke_peer_member` writes
@@ -675,6 +658,7 @@ pub(super) fn forget_join_history(
     device: exomind_core::DeviceId,
 ) -> Result<(), HostError> {
     delete_join_evidence(connection, profile, device)?;
+    delete_detached_local_member(connection, profile, local_device)?;
     super::connection_store::forget_device_topology_in_tx(
         connection,
         local_device,
@@ -682,6 +666,38 @@ pub(super) fn forget_join_history(
         device,
     )
 }
+
+fn delete_detached_local_member(
+    connection: &Connection,
+    profile: exomind_core::ProfileId,
+    local_device: DeviceId,
+) -> Result<(), HostError> {
+    let Some(mut local) = member(connection, profile, local_device)? else {
+        return Ok(());
+    };
+    let Some(claim_id) = local.claim_id else {
+        return Ok(());
+    };
+    if pending(connection, claim_id)?.is_some() {
+        return Ok(());
+    }
+    let other_members = members(connection, profile)?.iter()
+        .any(|member| member.device_id != local_device);
+    if other_members {
+        // The removed join no longer owns local profile participation. Other
+        // pairings still use these exact permissions, so detach its claim
+        // without changing their capabilities or generation.
+        local.claim_id = None;
+        save_member(connection, &local)?;
+    } else {
+        connection.execute(
+            "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
+            params![profile.to_string(), local_device.to_string()],
+        ).map_err(unavailable)?;
+    }
+    Ok(())
+}
+
 /// Removes the claim, pending and orphaned-invitation rows for one pairing.
 /// Split out so the two delete paths share exactly one definition of "history".
 fn delete_join_evidence(
@@ -706,21 +722,67 @@ fn delete_join_evidence(
                 .map_err(unavailable)?;
         }
     }
-    // An invitation whose claim is gone can never be inspected or joined again;
-    // `live_invitation_status` reports it as recovery-required forever. Drop the
-    // ones this pairing consumed while leaving unrelated invitations alone.
-    // `claim_id` lives in the JSON body, not in a column of its own.
+    // Prepared joins already bind both devices in the signed offer and claim
+    // binding, before any receipt exists.
+    connection.execute(
+        "DELETE FROM peer_pending
+          WHERE json_extract(body,'$.signed.offer.profile_id')=?1
+            AND (json_extract(body,'$.signed.offer.issuer.device_id')=?2
+              OR json_extract(body,'$.binding.joiner_device_id')=?2)",
+        params![profile_text, device_text],
+    ).map_err(unavailable)?;
+
+    // A replacement invitation names the device before it is claimed. Include
+    // that reservation as well as consumed invitations whose claim is gone.
     connection
         .execute(
             "DELETE FROM peer_invitations
               WHERE json_extract(body,'$.signed.offer.profile_id')=?1
-                AND json_extract(body,'$.claim_id') IS NOT NULL
-                AND json_extract(body,'$.claim_id') NOT IN (SELECT id FROM peer_claims)",
-            params![profile_text],
+                AND (json_extract(body,'$.replacement.request.device_id')=?2
+                  OR (json_extract(body,'$.claim_id') IS NOT NULL
+                    AND json_extract(body,'$.claim_id') NOT IN (SELECT id FROM peer_claims)))",
+            params![profile_text, device_text],
         )
         .map_err(unavailable)?;
     Ok(())
 }
+/// The caller holds the membership transaction. The profile, facts and
+/// replication acknowledgements live outside these pairing rows.
+pub(super) fn clear_profile_pairings(
+    connection: &Connection,
+    profile: ProfileId,
+    local_device: DeviceId,
+) -> Result<(), HostError> {
+    let mut devices: Vec<_> = members(connection, profile)?.into_iter().map(|member| member.device_id).collect();
+    devices.extend(super::network_store::routes(connection)?.into_iter()
+        .filter(|route| route.profile == profile).map(|route| route.device));
+    devices.extend(pending_pairing_targets(connection, profile, local_device)?.into_iter().map(|(_, device)| device));
+    devices.extend(issued_pairing_targets(connection, profile, local_device)?.into_iter().map(|(_, device)| device));
+    devices.extend(pairing_targets(connection,
+        "SELECT id, json_extract(body,'$.replacement.request.device_id') FROM peer_invitations
+          WHERE json_extract(body,'$.signed.offer.profile_id')=?1
+            AND json_extract(body,'$.signed.offer.issuer.device_id')=?2
+            AND json_extract(body,'$.replacement.request.device_id') IS NOT NULL LIMIT 129",
+        profile, local_device)?.into_iter().map(|(_, device)| device));
+    let mut seen = std::collections::HashSet::new();
+    let profile_key = profile.to_string();
+    for sql in [
+        "DELETE FROM peer_members WHERE profile_id=?1",
+        "DELETE FROM peer_invitations WHERE json_extract(body,'$.signed.offer.profile_id')=?1",
+        "DELETE FROM peer_pending WHERE json_extract(body,'$.signed.offer.profile_id')=?1
+            OR json_extract(body,'$.ready.claim_receipt.evidence.profile_id')=?1
+            OR json_extract(body,'$.receipt.evidence.profile_id')=?1",
+        "DELETE FROM peer_claims WHERE json_extract(body,'$.receipt.evidence.profile_id')=?1
+            OR json_extract(body,'$.ready.claim_receipt.evidence.profile_id')=?1",
+    ] {
+        connection.execute(sql, [&profile_key]).map_err(unavailable)?;
+    }
+    for device in devices.into_iter().filter(|device| *device != local_device && seen.insert(*device)) {
+        super::connection_store::forget_device_topology_in_tx(connection, local_device, profile, device)?;
+    }
+    Ok(())
+}
+
 /// Removes the current member row so the device may pair again, along with the
 /// join evidence and topology that would otherwise outlive it.
 pub(super) fn delete_member(
@@ -746,6 +808,7 @@ pub(super) fn delete_member(
             params![profile.to_string(), device.to_string()],
         )
         .map_err(unavailable)?;
+    delete_detached_local_member(connection, profile, local_device)?;
     super::connection_store::forget_device_topology_in_tx(connection, local_device, profile, device)
 }
 pub(super) fn save_claim(connection: &Connection, row: &StoredClaim) -> Result<(), HostError> {

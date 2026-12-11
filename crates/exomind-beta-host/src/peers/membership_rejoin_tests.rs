@@ -749,7 +749,9 @@ async fn a_pending_member_can_be_removed_without_blocking_the_next_attempt() {
 /// "an existing connection needs confirming on both sides".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_both_sides_makes_a_fresh_pairing_possible_again() {
-    let pair = Pair::new().await;
+    let mut pair = Pair::new().await;
+    let (writer_a, fact_a) = capture(&pair.a, &pair.oa, pair.profile);
+    let (writer_b, fact_b) = capture(&pair.b, &pair.ob, pair.profile);
     let a_generation = Pair::member(&pair.a, &pair.oa, pair.profile, pair.b.device_id).generation;
     let b_generation = Pair::member(&pair.b, &pair.ob, pair.profile, pair.a.device_id).generation;
     pair.a
@@ -759,7 +761,6 @@ async fn deleting_both_sides_makes_a_fresh_pairing_possible_again() {
         .remove_peer_member(&pair.ob, pair.profile, pair.a.device_id, b_generation)
         .unwrap();
 
-    // A brand-new invitation from A. Nothing on either page lists a peer now.
     let invitation = pair.invite();
     let expectation = pair
         .a
@@ -770,14 +771,84 @@ async fn deleting_both_sides_makes_a_fresh_pairing_possible_again() {
         "no pairing remains, so there is no prior connection to confirm"
     );
 
-    // And the joiner may claim it without an approval step.
-    let claim = pair
-        .b
-        .prepare_peer_join(&pair.ob, &invitation, Uuid::new_v4())
-        .expect("a deleted pairing must not need a replacement approval");
+    let (incoming, outgoing) = pair.connection().await;
+    let issuer = Arc::clone(&pair.a);
+    let accepting = tokio::spawn(async move { issuer.accept_peer_join_over_transport(incoming).await });
+    let joined = pair.b
+        .join_peer_profile_over_transport(&pair.ob, &invitation, Uuid::new_v4(), outgoing)
+        .await
+        .expect("deleting both sides must allow the complete new handshake");
+    assert_eq!(joined.state, PeerJoinState::Ready);
+    assert_eq!(accepting.await.unwrap().unwrap().state, PeerJoinState::Ready);
 
+    let retained = |host: &BetaHost, writer, command| {
+        host.receipt(writer, pair.profile, command).unwrap().unwrap().event_id
+    };
+    let local_a = retained(&pair.a, &writer_a, fact_a);
+    let local_b = retained(&pair.b, &writer_b, fact_b);
+    let (incoming, outgoing) = pair.connection().await;
+    let issuer = Arc::clone(&pair.a);
+    let receiving = tokio::spawn(async move {
+        issuer.accept_peer_profile_sync_over_transport(incoming, Default::default()).await
+    });
+    let exchange = pair.b
+        .synchronize_peer_profile_over_transport(&pair.ob, pair.profile, pair.a.device_id, outgoing, Default::default())
+        .await.unwrap();
+    assert!(exchange.events_complete);
+    assert!(receiving.await.unwrap().unwrap().events_complete);
+    for (host, writer) in [(&pair.a, &writer_a), (&pair.b, &writer_b)] {
+        let events = host.events_page(writer, pair.profile, &EventQuery::default()).unwrap().items;
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().any(|event| event.event_id == local_a));
+        assert!(events.iter().any(|event| event.event_id == local_b));
+    }
     pair.close().await;
-    drop(claim);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_deleting_both_sides_the_previous_inviter_can_join() {
+    let pair = Pair::new().await;
+    for (host, owner, peer) in [
+        (&pair.a, &pair.oa, pair.b.device_id),
+        (&pair.b, &pair.ob, pair.a.device_id),
+    ] {
+        let member = Pair::member(host, owner, pair.profile, peer);
+        host.remove_peer_member(owner, pair.profile, peer, member.generation).unwrap();
+    }
+    let invite = pair.b.create_peer_invitation(&pair.ob, &request(pair.profile))
+        .unwrap().invitation.unwrap();
+    let (listener, incoming, outgoing) = channels(&pair.b, &pair.ob, &pair.a, &pair.oa).await;
+    let issuer = Arc::clone(&pair.b);
+    let accepting = tokio::spawn(async move { issuer.accept_peer_join_over_transport(incoming).await });
+    let joined = pair.a.join_peer_profile_over_transport(&pair.oa, &invite, Uuid::new_v4(), outgoing)
+        .await.expect("an issuer's standalone profile row must not block joining the same profile");
+    assert_eq!(joined.state, PeerJoinState::Ready);
+    assert_eq!(accepting.await.unwrap().unwrap().state, PeerJoinState::Ready);
+    drop(listener);
+    pair.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_an_unclaimed_replacement_removes_both_pending_approvals() {
+    let pair = Pair::new().await;
+    let invite = pair.invite();
+    let claim = Uuid::new_v4();
+    pair.approve(&invite, claim, pair.old_id);
+
+    for (host, owner, peer) in [
+        (&pair.a, &pair.oa, pair.b.device_id),
+        (&pair.b, &pair.ob, pair.a.device_id),
+    ] {
+        let member = Pair::member(host, owner, pair.profile, peer);
+        host.remove_peer_member(owner, pair.profile, peer, member.generation).unwrap();
+    }
+    assert!(matches!(
+        pair.a.peer_invitation_status(&pair.oa, invite.offer.invitation_id),
+        Err(HostError::NotFound)
+    ), "deletion must remove the issuer's unclaimed replacement approval");
+    assert!(matches!(pair.b.peer_join_status(&pair.ob, claim), Err(HostError::NotFound)),
+        "deletion must remove the joiner's pre-receipt reservation");
+    pair.close().await;
 }
 
 /// A pairing deleted before `delete_member` learned to clear history leaves the
@@ -1092,15 +1163,8 @@ async fn a_ready_pending_without_a_member_is_repairable() {
     // The desktop was the joiner here: it holds `peer_pending`, and the member
     // row it lost is the issuer's (the tablet's). Reproduce that exactly.
     let issuer = pair.a.device_id;
-    let claim_id = {
-        let state = pair.b.active_state().unwrap();
-        let auth = &state.resources.as_ref().unwrap().persistence.auth;
-        let link = crate::peers::membership_store::member_pending_link(auth, pair.profile, pair.b.device_id)
-            .unwrap()
-            .expect("the completed join left a pending row");
-        assert!(link.ready, "the fixture must have reached Ready");
-        link.claim_id
-    };
+    let claim_id = pair.old_id;
+    assert_eq!(pair.b.peer_join_status(&pair.ob, claim_id).unwrap().state, PeerJoinState::Ready);
     {
         let mut state = pair.b.active_state().unwrap();
         let resources = state.resources.as_mut().unwrap();
@@ -1170,6 +1234,77 @@ async fn a_ready_pending_without_a_member_is_repairable() {
     pair.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_inviter_can_recover_its_missing_member_from_a_ready_claim() {
+    let pair = Pair::new().await;
+    {
+        let mut state = pair.a.active_state().unwrap();
+        let resources = state.resources.as_mut().unwrap();
+        resources.persistence.auth.execute(
+            "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
+            rusqlite::params![pair.profile.to_string(), pair.b.device_id.to_string()],
+        ).unwrap();
+    }
+    let repairs = pair.a.peer_pairing_check(&pair.oa, pair.profile).unwrap();
+    assert_eq!(repairs.len(), 1, "an inviter must see its own orphaned claim");
+    assert_eq!(repairs[0].claim_id, pair.old_id);
+    assert!(repairs[0].can_rebuild);
+    let restored = pair.a.repair_peer_pairing(&pair.oa, pair.profile, pair.old_id).unwrap();
+    assert_eq!(restored.device_id, pair.b.device_id);
+    assert_eq!(restored.state, PeerJoinState::Ready);
+    assert!(pair.a.peer_pairing_check(&pair.oa, pair.profile).unwrap().is_empty());
+    pair.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unclaimed_newer_approval_prevents_restoring_the_old_inviter_receipt() {
+    let pair = Pair::new().await;
+    let invite = pair.invite();
+    let replacement = Uuid::new_v4();
+    pair.approve(&invite, replacement, pair.old_id);
+    {
+        let mut state = pair.a.active_state().unwrap();
+        state.resources.as_mut().unwrap().persistence.auth.execute(
+            "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
+            rusqlite::params![pair.profile.to_string(), pair.b.device_id.to_string()],
+        ).unwrap();
+    }
+    let repairs = pair.a.peer_pairing_check(&pair.oa, pair.profile).unwrap();
+    assert_eq!(repairs.len(), 1);
+    assert!(!repairs[0].can_rebuild, "a newer pending authorization supersedes the old ready receipt");
+    assert!(pair.a.repair_peer_pairing(&pair.oa, pair.profile, pair.old_id).is_err());
+    pair.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pairing_check_selects_the_receipt_matching_the_current_local_binding() {
+    let mut pair = Pair::new().await;
+    let invite = pair.invite();
+    let replacement = Uuid::new_v4();
+    pair.approve(&invite, replacement, pair.old_id);
+    let (incoming, outgoing) = pair.connection().await;
+    let issuer = Arc::clone(&pair.a);
+    let accepting = tokio::spawn(async move { issuer.accept_peer_join_over_transport(incoming).await });
+    pair.b.join_peer_profile_over_transport(&pair.ob, &invite, replacement, outgoing).await.unwrap();
+    accepting.await.unwrap().unwrap();
+    assert!(pair.b.peer_pairing_check(&pair.ob, pair.profile).unwrap().is_empty());
+    {
+        let mut state = pair.b.active_state().unwrap();
+        let resources = state.resources.as_mut().unwrap();
+        resources.persistence.auth.execute(
+            "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
+            rusqlite::params![pair.profile.to_string(), pair.a.device_id.to_string()],
+        ).unwrap();
+    }
+    let repairs = pair.b.peer_pairing_check(&pair.ob, pair.profile).unwrap();
+    assert_eq!(repairs.len(), 1);
+    assert_eq!(repairs[0].claim_id, replacement, "the superseded receipt must not become current again");
+    assert!(repairs[0].can_rebuild);
+    pair.b.repair_peer_pairing(&pair.ob, pair.profile, replacement).unwrap();
+    assert_eq!(pair.b.peer_join_status(&pair.ob, replacement).unwrap().state, PeerJoinState::Ready);
+    pair.close().await;
+}
+
 /// Repair must never be a way to overwrite a live authorization.
 ///
 /// A row that is already exactly what the receipt describes is not a conflict:
@@ -1179,14 +1314,7 @@ async fn a_ready_pending_without_a_member_is_repairable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repair_refuses_to_overwrite_a_live_member() {
     let pair = Pair::new().await;
-    let claim_id = {
-        let state = pair.b.active_state().unwrap();
-        let auth = &state.resources.as_ref().unwrap().persistence.auth;
-        crate::peers::membership_store::member_pending_link(auth, pair.profile, pair.b.device_id)
-            .unwrap()
-            .expect("the completed join left a pending row")
-            .claim_id
-    };
+    let claim_id = pair.old_id;
     // The live row is the one this receipt produced: repairing it is a no-op,
     // not an overwrite.
     let unchanged = pair

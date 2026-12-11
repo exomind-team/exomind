@@ -60,7 +60,19 @@ async fn connect(
         )
         .await
         .unwrap();
-    let s = listener.accept(PeerCancellation::new()).await.unwrap();
+    let client_pin = PeerPin::from_sha256(&client.device_identity(owner).unwrap().fingerprint_sha256).unwrap();
+    let deadline = tokio::time::Instant::now() + transport_options().handshake_timeout;
+    let s = loop {
+        // Shared test hosts can see a rejected connection before the one they
+        // just dialed. Match the admitted peer by its pinned key, not queue order.
+        let incoming = tokio::time::timeout_at(deadline, listener.accept(PeerCancellation::new()))
+            .await.expect("accept the intended TLS test peer within the fixture deadline");
+        match incoming {
+            Ok(channel) if channel.peer_fingerprint() == client_pin => break channel,
+            Ok(_) | Err(HostError::PeerTls) => continue,
+            Err(error) => panic!("unexpected listener failure: {error:?}"),
+        }
+    };
     (c, s)
 }
 async fn rig() -> Rig {

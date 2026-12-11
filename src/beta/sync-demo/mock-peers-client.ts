@@ -348,6 +348,7 @@ export class MockPeerDevice {
       // cannot arise here; the method exists so the page's controls stay
       // reachable against the same interface.
       forgetPairing: async () => {},
+      clearPairings: async () => { this.member = null; this.inbox.clear(); },
       // The demo never reaches the damaged state the real Host can: it has no
       // signed receipts to lose, so there is never anything to repair.
       pairingCheck: async () => [],

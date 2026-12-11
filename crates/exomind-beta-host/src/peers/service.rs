@@ -496,7 +496,15 @@ impl BetaHost {
         let channel = self
             .connect_peer_transport_unpinned(owner, address, options, cancel)
             .await?;
-        self.select_peer_service(owner, &channel, PeerServiceKind::Greet, None, None, 0)
+        self.greet_over_transport(owner, &channel).await
+    }
+
+    pub(super) async fn greet_over_transport(
+        &self,
+        owner: &Session,
+        channel: &PeerChannel,
+    ) -> Result<PeerGreeting, HostError> {
+        self.select_peer_service(owner, channel, PeerServiceKind::Greet, None, None, 0)
             .await?;
         let bytes = channel.read_frame().await?;
         let greeting: PeerGreeting =

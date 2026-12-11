@@ -151,6 +151,13 @@ impl InvitationInbox {
         entries.push(entry);
         Ok(())
     }
+    pub(super) fn forget_profile(&self, profile: ProfileId, sender: Option<DeviceId>) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.retain(|entry| entry.view.profile_id != profile
+                || sender.is_some_and(|device| entry.view.sender_device_id != device));
+        }
+    }
+
     pub(crate) fn clear(&self) {
         if let Ok(mut entries) = self.entries.lock() {
             entries.clear();

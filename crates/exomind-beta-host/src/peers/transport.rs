@@ -495,8 +495,8 @@ where
         Err(_) => PeerTransportScanProbe::OpenUnverified,
     }
 }
-fn verified(
-    stream: &tokio_rustls::TlsStream<TcpStream>,
+fn verified<S>(
+    stream: &tokio_rustls::TlsStream<S>,
 ) -> Result<VerifiedTransportPeer, HostError> {
     let connection = stream.get_ref().1;
     if connection.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
@@ -699,11 +699,27 @@ struct ChannelAdmissionFailure {
 fn channel(
     host: Arc<BetaHost>,
     owner: Session,
-    mut stream: tokio_rustls::TlsStream<TcpStream>,
+    stream: tokio_rustls::TlsStream<TcpStream>,
     scope: PeerCancellation,
     options: PeerTransportOptions,
     ownership: ConnectionOwnership,
     listener_address: Option<SocketAddr>,
+) -> Result<PeerChannel, ChannelAdmissionFailure> {
+    let remote_address = stream.get_ref().0.peer_addr().map_err(|_| HostError::PeerTransportUnavailable);
+    match remote_address {
+        Ok(remote) => bind_channel(host, owner, stream, scope, options, ownership, (remote, listener_address)),
+        Err(error) => Err(ChannelAdmissionFailure { error, ownership }),
+    }
+}
+
+fn bind_channel<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
+    host: Arc<BetaHost>,
+    owner: Session,
+    mut stream: tokio_rustls::TlsStream<S>,
+    scope: PeerCancellation,
+    options: PeerTransportOptions,
+    ownership: ConnectionOwnership,
+    (remote_address, listener_address): (SocketAddr, Option<SocketAddr>),
 ) -> Result<PeerChannel, ChannelAdmissionFailure> {
     let peer = match host
         .qualify_transport(&owner)
@@ -730,15 +746,6 @@ fn channel(
                 matches!(&error, HostError::PeerTls)
             );
             return Err(ChannelAdmissionFailure { error, ownership });
-        }
-    };
-    let remote_address = match stream.get_ref().0.peer_addr() {
-        Ok(address) => address,
-        Err(_) => {
-            return Err(ChannelAdmissionFailure {
-                error: HostError::PeerTransportUnavailable,
-                ownership,
-            });
         }
     };
     let (put, mut requests) = mpsc::channel(1);
@@ -1251,6 +1258,10 @@ impl BetaHost {
         .map_err(|failure| failure.error)
     }
 }
+
+#[cfg(test)]
+#[path = "test_transport.rs"]
+pub(super) mod test_transport;
 
 #[cfg(test)]
 #[path = "transport_tests.rs"]

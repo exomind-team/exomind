@@ -951,14 +951,34 @@ fn add_connection(connection: &Connection, device: DeviceId, kind: &str, endpoin
         .expect("endpoint");
 }
 
+#[test]
+fn forgetting_one_profile_keeps_the_same_devices_shared_connection() {
+    let local = DeviceId::new();
+    let mut connection = create_v7_auth_database(local);
+    let remote = DeviceId::new();
+    let removed_profile = ProfileId::new();
+    let retained_profile = ProfileId::new();
+    add_connection(&connection, remote, "manual", "192.0.2.18:43344");
+    save_route(&connection, &route(removed_profile, remote, &["192.0.2.17:43344"])).unwrap();
+    save_route(&connection, &route(retained_profile, remote, &["192.0.2.18:43344"])).unwrap();
+    let shared_connection = list_connections(&connection).unwrap()[0].connection_id;
+
+    forget_device_topology(&mut connection, local, removed_profile, remote).unwrap();
+
+    let remaining = super::super::network_store::routes(&connection).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].profile, retained_profile);
+    assert_eq!(list_connections(&connection).unwrap()[0].connection_id, shared_connection);
+}
+
 /// Deleting a pairing has to mean the topology is gone, not just the row the
 /// page draws. `save_authenticated_peer_routes` only writes while a Ready
 /// member exists, so a route kept past deletion can never be refreshed: it is a
 /// frozen snapshot that keeps a deleted device looking dialable forever.
 #[test]
 fn forgetting_a_device_clears_its_endpoints_connections_environment_and_route() {
-    let mut connection = store();
     let local = DeviceId::new();
+    let mut connection = create_v7_auth_database(local);
     let profile = "11111111-1111-4111-8111-111111111111"
         .parse::<ProfileId>()
         .unwrap();
@@ -1039,8 +1059,8 @@ fn forgetting_a_device_clears_its_endpoints_connections_environment_and_route() 
 /// at nothing and every topology read fails validation.
 #[test]
 fn forgetting_a_device_removes_an_environment_no_connection_references() {
-    let mut connection = store();
     let local = DeviceId::new();
+    let mut connection = create_v7_auth_database(local);
     let profile = "11111111-1111-4111-8111-111111111111"
         .parse::<ProfileId>()
         .unwrap();

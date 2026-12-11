@@ -196,6 +196,12 @@ describe('Nearby scan boundary',()=> {
     expect(result.peer_transport_count).toBe(2);
     expect(result.peer_transport_candidates).toEqual([candidate]);
   });
+  it('accepts the full bounded set of open ports returned by the Host', async () => {
+    const addresses = Array.from({length: 208}, (_, i) => `192.168.1.${i + 1}:43344`);
+    const reply = scan({attempted: 208, discovered: 208, discovered_addresses: addresses});
+    const client = nativeBetaPeersClient(vi.fn(async () => reply));
+    expect((await client.scanStatus(S)).discovered_addresses).toEqual(addresses);
+  });
   it('rejects malformed scopes, stages, counts and duplicate endpoints',async()=>{
     const cases:unknown[]=[
       [{...scope(),kind:'mystery'}],
@@ -214,7 +220,7 @@ describe('Nearby scan boundary',()=> {
       scan({stage:'complete',finished_at_ms:0}),
       scan({attempted:2,discovered:3}),
       scan({discovered_addresses:['192.168.1.7:43344','192.168.1.7:43344']}),
-      scan({discovered_addresses:Array.from({length:65},(_,i)=>`192.168.1.${i+1}:43344`)}),
+      scan({discovered_addresses:Array.from({length:1025},(_,i)=>`192.168.${Math.floor(i / 254)}.${i % 254 + 1}:43344`)}),
       scan({peer_transport_count:1,peer_transport_candidates:[{address:'192.168.1.8:43344',fingerprint_sha256:'a'.repeat(64),service_version:'v2'}]}),
       scan({peer_transport_count:0,peer_transport_candidates:[{address:'192.168.1.7:43344',fingerprint_sha256:'a'.repeat(64),service_version:'v2'}]}),
       scan({peer_transport_count:1,peer_transport_candidates:[{address:'192.168.1.7:43344',fingerprint_sha256:'A'.repeat(64),service_version:'v2'}]}),

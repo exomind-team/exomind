@@ -160,6 +160,8 @@ export interface BetaPeersClient {
    * otherwise refuses every fresh join with `network_recovery_required` while
    * the page has no row left to act on. Optional: older hosts cannot do it. */
   forgetPairing?(profileId: string, peerDeviceId: string): Promise<void>;
+  /** Reset the current device's pairing and invitation data for this profile. */
+  clearPairings?(profileId: string): Promise<void>;
   /** Pairings whose signed evidence survives but whose member row is gone.
    * Read-only, so the page can offer both outcomes before anything changes.
    * Optional: older hosts do not check for this state. */
@@ -243,7 +245,9 @@ function nearbyCandidate(value: unknown): BetaNearbyCandidate {
 }
 const SCAN_SCOPE_KINDS=['physical_lan','easytier','overlay','other','manual'] as const;
 const MAX_SCAN_SCOPES=8;
-const MAX_SCAN_DISCOVERED_ADDRESSES=64;
+// The Host retains one open-address entry per scanned host, independently of
+// the smaller list of identified peer endpoints.
+const MAX_SCAN_DISCOVERED_ADDRESSES=1024;
 const SCAN_STAGES=['tcp_probe','complete','cancelled','cancelling'] as const;
 function scanCidr(value: unknown): string {
   const cidr=text(value,64);
@@ -514,9 +518,13 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     async forgetPairing(profileId, peerDeviceId) {
       await call('beta_peer_forget_pairing', { profileId, peerDeviceId });
     },
+    async clearPairings(profileId) {
+      uuid(profileId);
+      await call('beta_peer_clear_profile_pairings', { profileId });
+    },
     async pairingCheck(profileId) {
       const value = await call('beta_peer_pairing_check', { profileId });
-      if (!Array.isArray(value) || value.length > 64) return invalid();
+      if (!Array.isArray(value) || value.length > 512) return invalid();
       return value.map(entry => {
         const item = object(entry, ['claim_id','profile_id','peer_device_id','can_rebuild']);
         if (typeof item.can_rebuild !== 'boolean') return invalid();

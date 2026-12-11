@@ -438,6 +438,17 @@ pub(super) fn forget_device_topology_in_tx(
         return Err(HostError::InvalidRequest);
     }
     let device_text = device.to_string();
+    super::network_store::delete_route(connection, profile, device)?;
+    let shared: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM peer_members WHERE device_id=?1 AND profile_id<>?2
+                       UNION ALL SELECT 1 FROM peer_network_routes WHERE device_id=?1)",
+        params![device_text, profile.to_string()], |row| row.get(0),
+    ).map_err(unavailable)?;
+    if shared {
+        // Environments and connections belong to the device, not to one
+        // profile. Keep them while any other profile can still use them.
+        return Ok(());
+    }
     // Endpoints first: they carry the foreign key to the connection rows that
     // are about to go. `peer_connection_endpoints.connection_id` has no
     // ON DELETE action, so deleting the parent first would trip the constraint.
@@ -465,10 +476,6 @@ pub(super) fn forget_device_topology_in_tx(
             [&device_text],
         )
         .map_err(unavailable)?;
-    super::network_store::delete_route(connection, profile, device)?;
-    // `delete_route` recounts the budget itself: `route_count` carries a CHECK
-    // tying it to the real row count, so leaving it stale would make every later
-    // validation fail.
     Ok(())
 }
 

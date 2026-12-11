@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, Crosshair, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { errorMessage } from './drafts';
 import type { BetaPeersClient } from './peers-client';
 
 /** Per-address exploration.
@@ -10,13 +11,9 @@ import type { BetaPeersClient } from './peers-client';
  * its own, and the probe result is attached to that row only — probing one
  * address never reclassifies another.
  *
- * The probe reuses the existing scan API with a single-host CIDR rather than
- * inventing a new transport call: a `/32` scope is exactly "check this one
- * address", and it goes through the same TLS identity check as a full scan.
- *
- * Where an address came from is shown per row. The Host does not tag sources,
- * so a route never claims to know: the only thing it can honestly say is that
- * the address survived authentication, and the row says exactly that. */
+ * Use the exact address, including its port. The greeting must name this device
+ * and prove its paired key. The compatibility path checks only the default
+ * IPv4 peer port. Stored routes without source metadata are labelled as such. */
 
 const SOURCE_LABEL: Record<string, string> = {
   announcement: '公告',
@@ -33,14 +30,16 @@ interface ProbeResult {
 
 export function PeerAddressList({
   peerDeviceId,
+  fingerprint,
   addresses,
   peers,
   disabled,
-  source = 'peer',
+  source,
   copyText,
   onDial,
 }: {
   peerDeviceId: string;
+  fingerprint?: string;
   addresses: string[];
   peers: BetaPeersClient | null;
   disabled: boolean;
@@ -60,6 +59,32 @@ export function PeerAddressList({
 
   async function probe(address: string) {
     if (!peers || probing) return;
+    if (peers.greetAddress) {
+      setProbing(address);
+      try {
+        const greeting = await peers.greetAddress(address);
+        const matches = greeting.device_id === peerDeviceId
+          && (!fingerprint || greeting.fingerprint_sha256 === fingerprint);
+        setResults(current => ({ ...current, [address]: {
+          ok: matches,
+          text: matches ? '已确认此设备在这个地址应答' : '身份不一致：这个地址回答的是另一台设备或另一把密钥',
+          at: Date.now(),
+        } }));
+      } catch (failure) {
+        setResults(current => ({ ...current, [address]: {
+          ok: false, text: errorMessage(failure), at: Date.now(),
+        } }));
+      } finally {
+        setProbing(null);
+      }
+      return;
+    }
+    if (!address.endsWith(':43344')) {
+      setResults(current => ({ ...current, [address]: {
+        ok: false, text: '当前服务不能单独探测此端口；可复制或填入拨号后核对身份', at: Date.now(),
+      } }));
+      return;
+    }
     const host = address.replace(/:\d+$/, '');
     // A single host is a /32 scope; the scan API takes CIDR, not a socket addr.
     const cidr = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ? `${host}/32` : null;
@@ -88,10 +113,7 @@ export function PeerAddressList({
           : { ok: false, text: '不可达，或未完成外心握手', at },
       }));
     } catch (failure) {
-      const message = failure && typeof failure === 'object' && 'message' in failure
-        ? String(failure.message)
-        : '探测未完成';
-      setResults(current => ({ ...current, [address]: { ok: false, text: message, at: Date.now() } }));
+      setResults(current => ({ ...current, [address]: { ok: false, text: errorMessage(failure), at: Date.now() } }));
     } finally {
       setProbing(null);
     }
@@ -119,7 +141,7 @@ export function PeerAddressList({
         const result = results[address];
         return <li key={address} className="flex flex-wrap items-center gap-2 text-xs">
           <code className="font-mono">{address}</code>
-          <span className="rounded bg-surface px-1.5 py-0.5 text-muted">{SOURCE_LABEL[source] ?? source}</span>
+          <span className="rounded bg-surface px-1.5 py-0.5 text-muted">{source ? SOURCE_LABEL[source] : '已保存 · 来源未记录'}</span>
           <Button variant="ghost" size="sm" className="h-6 px-2" disabled={disabled || !!probing}
             aria-label={`探测 ${address}`} onClick={() => void probe(address)}>
             <Crosshair size={12} aria-hidden="true"/>

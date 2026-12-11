@@ -59,6 +59,25 @@ describe('peer stage timeline', () => {
     expect(reachability?.detail).toContain('unreachable');
   });
 
+  it('does not mark a saved address reachable when no connection answered', () => {
+    const stages = peerStages(peer({
+      member_state: 'pending', event_sync: 'pending', last_sync_at_ms: null,
+      alias_verification: 'none', alias_confirmed_at_ms: null,
+    }));
+    expect(stages.find(stage => stage.id === 'route')?.status).toBe('ok');
+    expect(stages.find(stage => stage.id === 'reachability')?.status).toBe('not_started');
+    expect(stages.find(stage => stage.id === 'identity')?.detail).not.toContain('指纹与本机记录一致');
+  });
+
+  it('records interrupted sync on the sync stage and takes readiness away', () => {
+    const stages = peerStages(peer({
+      connection_state: 'error', last_error_code: 'connection_lost',
+    }));
+    expect(stages.find(stage => stage.id === 'sync')?.status).toBe('failed');
+    expect(stages.find(stage => stage.id === 'reachability')?.status).not.toBe('failed');
+    expect(stages.find(stage => stage.id === 'ready')?.status).not.toBe('ok');
+  });
+
   it('does not invent evidence: a peer with no endpoints has no route', () => {
     const stages = peerStages(peer({ endpoints: [], event_sync: 'pending', last_sync_at_ms: null }));
     expect(stages.find(stage => stage.id === 'route')?.status).toBe('not_started');

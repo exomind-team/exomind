@@ -579,6 +579,18 @@ pub(super) async fn beta_peer_forget_pairing(
     .await
 }
 
+#[tauri::command]
+pub(super) async fn beta_peer_clear_profile_pairings(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+) -> Result<(), Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state.host.clear_profile_pairings(&state.owner, profile_id)
+    }).await
+}
+
 /// List pairings whose signed evidence survives but whose member row does not.
 ///
 /// Read-only. A page can therefore show "this pairing needs repair" with both

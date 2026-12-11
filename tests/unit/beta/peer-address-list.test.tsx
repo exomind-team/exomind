@@ -91,6 +91,32 @@ describe('per-address actions', () => {
     await waitFor(() => expect(list.querySelectorAll('[role="status"]')).toHaveLength(1));
   });
 
+  it('probes the displayed port and rejects a different device answering there', async () => {
+    const address = '10.0.0.9:39925';
+    const greetAddress = vi.fn(async () => ({
+      address, device_id: 'other', fingerprint_sha256: 'b'.repeat(64), service_version: 'v2', schema: 11,
+    }));
+    const scanNearby = vi.fn();
+    render(<PeerAddressList peerDeviceId="p" fingerprint="a" addresses={[address]}
+      peers={client({greetAddress, scanNearby})} disabled={false}/>);
+    fireEvent.click(screen.getByRole('button', {name: `探测 ${address}`}));
+    expect(await screen.findByRole('status')).toHaveTextContent('身份不一致');
+    expect(greetAddress).toHaveBeenCalledWith(address);
+    expect(scanNearby).not.toHaveBeenCalled();
+  });
+
+  it('keeps the native failure reason on the address that was probed', async () => {
+    const address = addresses[0];
+    const greetAddress = vi.fn(async () => {
+      throw { code: 'peer_timeout', message: '安全连接超时' };
+    });
+    render(<PeerAddressList peerDeviceId="p" addresses={addresses}
+      peers={client({greetAddress})} disabled={false}/>);
+    fireEvent.click(screen.getByRole('button', {name: `探测 ${address}`}));
+    expect(await screen.findByRole('status')).toHaveTextContent('安全连接超时');
+    expect(greetAddress).toHaveBeenCalledWith(address);
+  });
+
   it('keeps the last probe result with its time, as a record not a passing word', async () => {
     render(<PeerAddressList peerDeviceId="p" addresses={addresses} peers={client()} disabled={false}/>);
     fireEvent.click(screen.getByRole('button', { name: '探测 10.0.0.9:43344' }));

@@ -769,7 +769,7 @@ describe('Nearby network scan',()=>{
 describe('A blocked pairing must offer a way out',()=>{
   it('shows recovery controls for a membership conflict instead of only a sentence',async()=>{
     const client=peers();
-    const copyText=vi.fn(async()=>{});
+    const copyText=vi.fn(async (_text: string)=>{});
     // The Host answered "there is already a connection" — historically a dead
     // end with no control on screen that could clear it.
     client.joinInvitation.mockRejectedValue(new BetaPeerJoinError('membership_conflict','已有连接需要双方明确确认后重新授权',[]));
@@ -779,11 +779,12 @@ describe('A blocked pairing must offer a way out',()=>{
     await screen.findByText(/加入「目标档案」/);
     fireEvent.click(screen.getByRole('button',{name:/确认加入档案|确认替换连接并加入/}));
     expect(await screen.findByRole('alert')).toHaveTextContent('已有连接');
-    // A concrete next step, not just an explanation (P12).
-    expect(screen.getByRole('button',{name:'刷新设备状态'})).toBeEnabled();
-    expect(screen.getByRole('button',{name:'重新生成邀请'})).toBeEnabled();
-    fireEvent.click(screen.getByRole('button',{name:'复制错误说明'}));
-    expect(copyText).toHaveBeenCalledWith('已有连接需要双方明确确认后重新授权');
+    expect(screen.getByText(/邀请方.*重新授权此设备/)).toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:'重新生成邀请'})).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'复制配对诊断'})).toBeEnabled();
+    fireEvent.click(screen.getByRole('button',{name:'复制配对诊断'}));
+    await waitFor(()=>expect(copyText).toHaveBeenCalledWith(expect.stringContaining('membership_conflict')));
+    expect(copyText.mock.calls[0]?.[0]).not.toContain('synthetic-invitation');
   });
   it('does not offer pairing recovery for an unrelated failure',async()=>{
     const client=peers();
@@ -810,7 +811,28 @@ describe('A blocked pairing must offer a way out',()=>{
     fireEvent.click(screen.getByRole('button',{name:/确认加入档案|确认替换连接并加入/}));
     expect(await screen.findByTestId('beta-pairing-recovery')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('beta-forget-pairing'));
-    await waitFor(()=>expect(forgetPairing).toHaveBeenCalledOnce());
+    await waitFor(()=>expect(forgetPairing).toHaveBeenCalledWith(P, B));
+  });
+
+  it('requires confirmation before clearing the current profile pairing data', async () => {
+    const client = { ...peers(), clearPairings: vi.fn(async (_profileId: string) => {}) };
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.click(await screen.findByRole('button', {name: '清空本档案配对数据'}));
+    const dialog = await screen.findByRole('dialog', {name: '清空本档案配对数据？'});
+    expect(dialog).toHaveTextContent('原档案Q');
+    expect(dialog).toHaveTextContent('记录、时间块和附件');
+    expect(client.clearPairings).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', {name: '确认清空配对数据'}));
+    await waitFor(() => expect(client.clearPairings).toHaveBeenCalledWith(Q));
+  });
+
+  it('reports unavailable device status and lets the user retry the read', async () => {
+    const client = peers();
+    client.status.mockRejectedValueOnce(new Error('连接状态没有返回'));
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('连接状态没有返回');
+    fireEvent.click(screen.getByRole('button', {name: '重读设备状态'}));
+    expect(await screen.findByText('还没有其他设备加入。')).toBeInTheDocument();
   });
 });
 

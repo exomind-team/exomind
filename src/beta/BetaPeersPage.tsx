@@ -199,6 +199,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const [pendingJoin, setPendingJoin] = useState<string | null>(null);
   const [revoke, setRevoke] = useState<BetaPeer | null>(null);
   const [remove, setRemove] = useState<BetaPeer | null>(null);
+  const [confirmClearPairings, setConfirmClearPairings] = useState(false);
   const [copyingInvitationId, setCopyingInvitationId] = useState<string | null>(null);
   const inputRevision = useRef(0);
   const operationFlight = useRef<Life | null>(null);
@@ -575,6 +576,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   useEffect(() => {
     const life: Life = { active: true }; lifecycle.current = life;
     setStatus(null); setNearby([]); setNearbyError(''); setNearbySelection(null); setNearbyCandidate(null); setError(''); setStatusError(''); setNotice(''); setOperation(null); setCreated(null); setPreview(null); setJoinFailure(null); setInvitationText(''); setClipboardReadError(''); setDialAddress(''); setShowDialAddress(false); setPendingJoin(null); setRevoke(null); setRemove(null); setCopyingInvitationId(null); setReceived([]); setReceivedError(''); setSendingTo(null); observedSync.current = null; inputRevision.current++; copySequence.current++;
+    setConfirmClearPairings(false); setRepairs([]);
     scanSequence.current++; scanScopesLoaded.current = false; scanFailuresRef.current = 0; setScanScopes([]); setScanScopesError(''); setSelectedScopeIds([]); setManualCidr(''); setNetworkEnabled(null); setNetworkEnabledError(''); setScan(null); setScanError(''); setScanBusy(false); setScanPollPaused(false);
     if (scanTimer.current) { clearTimeout(scanTimer.current); scanTimer.current = undefined; }
     return () => { life.active = false; copySequence.current++; scanSequence.current++; if (scanTimer.current) { clearTimeout(scanTimer.current); scanTimer.current = undefined; } if (operationFlight.current === life) operationFlight.current = null; };
@@ -621,8 +623,9 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   function copySyncDiagnostic(peer: BetaPeer) {
     const request = currentSync?.deviceId === peer.device_id ? currentSync : null;
     const diagnostic = JSON.stringify({ observed_at_ms: statusReadAt, status_stale: !!statusError,
-      membership: peer.member_state, phase: peer.connection_state, records: peer.event_sync,
-      originals: peer.originals_sync, history_gap_count: peer.history_gaps?.length ?? 0,
+      membership: peer.member_state, member_issue: peer.member_issue ?? null,
+      phase: peer.connection_state, last_error_code: peer.last_error_code,
+      records: peer.event_sync, originals: peer.originals_sync, history_gap_count: peer.history_gaps?.length ?? 0,
       last_confirmed_at_ms: peer.last_sync_at_ms,
       manual_request: request && { started_at_ms: request.startedAt, elapsed_ms: request.elapsedMs ?? null, result: request.outcome ?? 'pending' },
     }, null, 2);
@@ -700,8 +703,9 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const allUnreachable = shownEndpoints.length > 0
     && shownEndpoints.every(report => report.disposition === 'unreachable' || report.disposition === 'skipped')
     && shownEndpoints.some(report => report.disposition === 'unreachable');
-  const peerTransportAddressSet = new Set((scan?.peer_transport_candidates ?? []).map(candidate => candidate.address));
-  const openUnverifiedAddresses = (scan?.discovered_addresses ?? []).filter(address => !peerTransportAddressSet.has(address));
+  // Host sorts the verified endpoints first even when it can only return
+  // details for a subset of them. The remaining suffix contains TCP-only hits.
+  const openUnverifiedAddresses = scan?.discovered_addresses.slice(scan.peer_transport_count) ?? [];
   const unverifiedOpenPortCount = scan
     ? Math.max(0, scan.discovered - scan.peer_transport_count)
     : 0;
@@ -714,7 +718,11 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         {status ? <SettingRow icon={<Waypoints className="size-4 text-muted"/>} label="设备同步" right={<Switch aria-label="设备同步" checked={status.network_enabled} disabled={!!operation || !!statusError} onCheckedChange={enabled => void perform('network', async life => {
           await peers.setEnabled(enabled); if (!isCurrent(life)) return; await refresh(life); await refreshNetworkEnabled(life);
           if (enabled) await refreshNearby(life); else setNearby([]);
-        })}/>}/> : <p role="status" className="px-4 py-4 text-sm text-secondary">{profileId ? '正在读取设备状态…' : '粘贴另一设备的邀请，加入已有档案；也可以先创建本机档案。'}</p>}
+        })}/>}/> : !statusError && <p role="status" className="px-4 py-4 text-sm text-secondary">{profileId ? '正在读取设备状态…' : '粘贴另一设备的邀请，加入已有档案；也可以先创建本机档案。'}</p>}
+        {statusError && <div className="space-y-2 px-4 pb-4">
+          <p role="alert" className="text-sm text-destructive">设备状态读取失败{status ? '，以下为上次确认结果' : ''}：{statusError}</p>
+          <Button variant="outline" size="sm" disabled={!!operation} onClick={() => void perform('refresh', refresh)}>重读设备状态</Button>
+        </div>}
         {status && <p className="px-4 pb-4 text-xs leading-relaxed text-muted">{status.network_enabled ? '已授权设备会自动连接与补齐。记录和原件分别确认。' : '同步已关闭，本机记录仍可继续保存。'}</p>}
         {status && <details className="px-4 pb-4 text-xs text-muted"><summary className="cursor-pointer">本机设备与同步地址</summary><dl className="mt-3 space-y-3 select-text"><div><dt>设备身份</dt><dd className="break-all">{status.device_id}</dd></div><div><dt>当前同步地址</dt><dd data-testid="beta-local-sync-addresses" className="mt-1 space-y-1 break-all">{status.local_addresses.length ? status.local_addresses.map(address => <p key={address}>{address}</p>) : status.network_enabled ? '尚未确认可用的同步地址' : '设备同步已关闭'}</dd></div></dl><p className="mt-3">这些地址供已授权设备连接；本机 HTTP 服务地址可在「当下」标题上方查看。</p></details>}
       </SettingsSection>
@@ -986,24 +994,19 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
       {error && <div className="space-y-2">
         <p role="alert" className="text-sm text-destructive">{error}</p>
         {errorCode === 'membership_conflict' && <div className="space-y-2 rounded-lg border border-border-card p-3">
-          <p className="text-xs leading-relaxed text-secondary">
-            这台设备可能还留着上一轮的配对痕迹。若「已授权设备」里看不到它，就删不掉、也加不进来——
-            下面两条路都能解开：先让对方设备的同一档案也删掉它的配对，再重新发一次邀请；
-            或直接在这一端把重复的邀请作废后重发。
-          </p>
+          <p className="text-xs leading-relaxed text-secondary">本次配对遇到成员或历史记录冲突，双方尚未确认同一份授权。要保留已有配对，请邀请方打开对应设备的「连接详情 → 重新授权此设备」，把这次签发的邀请交给加入方确认。要从头开始，可在两端删除对应配对后，用新邀请重新加入。</p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" disabled={!!operation} onClick={() => void perform('retry-join', async life => {
-              await refresh(life);
-              if (isCurrent(life)) setNotice('已刷新设备状态；若对方也删除了配对，请重新生成邀请后再试。');
-            })}><RefreshCw size={14}/>刷新设备状态</Button>
-            {profileId && <Button variant="outline" size="sm" disabled={!!operation || !!copyingInvitationId} onClick={() => void perform('create', async life => {
-              const result = await peers.createInvitation(profileId);
-              if (isCurrent(life)) publishInvitation(life, result);
-            })}><Plus size={14}/>重新生成邀请</Button>}
+            {peers.clearPairings && profileId && preview?.profile_id === profileId && <Button variant="outline" size="sm" disabled={!!operation} onClick={() => setConfirmClearPairings(true)}>打开配对恢复</Button>}
             <Button variant="ghost" size="sm" disabled={!!operation} onClick={() => void perform('copy-join-diag', async life => {
-              await copyText(error ?? '');
-              if (isCurrent(life)) setNotice('已复制这条错误说明。');
-            })}><Copy size={14}/>复制错误说明</Button>
+              await copyText(JSON.stringify({
+                stage: 'pairing', code: errorCode, observed_at_ms: Date.now(),
+                recorded_membership: preview?.profile_id === status?.profile_id
+                  ? status?.peers.find(peer => peer.device_id === preview?.issuer_device_id)?.member_state ?? 'unknown'
+                  : 'unknown',
+                connection_results: preview ? buildInvitationDiagnostic(preview, joinFailure) : '尚未获取',
+              }, null, 2));
+              if (isCurrent(life)) setNotice('已复制配对诊断。');
+            })}><Copy size={14}/>复制配对诊断</Button>
           </div>
         </div>}
         {errorCode === 'network_recovery_required' && <div className="space-y-2 rounded-lg border border-border-card p-3" data-testid="beta-pairing-recovery">
@@ -1013,7 +1016,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
           </p>
           <div className="flex flex-wrap gap-2">
             {preview?.issuer_device_id && peers.forgetPairing && <Button variant="destructive" size="sm" data-testid="beta-forget-pairing" disabled={!!operation} onClick={() => void perform('forget', async life => {
-              await peers.forgetPairing?.(profileId, preview.issuer_device_id);
+              await peers.forgetPairing?.(preview.profile_id, preview.issuer_device_id);
               if (!isCurrent(life)) return;
               setError('');
               await refresh(life);
@@ -1046,7 +1049,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
                 await refresh(life);
                 if (isCurrent(life)) setNotice('已用收据补回这台设备的成员记录；可以立即同步。');
               })}><RefreshCw size={14}/>补回成员记录</Button>}
-              {peers.forgetPairing && <Button variant="destructive" size="sm" data-testid={`beta-clear-${repair.claim_id}`} disabled={!!operation} onClick={() => void perform('forget', async life => {
+              {peers.forgetPairing && !status?.peers.some(peer => peer.device_id === repair.peer_device_id) && <Button variant="destructive" size="sm" data-testid={`beta-clear-${repair.claim_id}`} disabled={!!operation} onClick={() => void perform('forget', async life => {
                 await peers.forgetPairing?.(profileId, repair.peer_device_id);
                 if (!isCurrent(life)) return;
                 await refresh(life);
@@ -1161,6 +1164,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
             <PeerStageTimeline peer={peer} renderTime={timestamp => <EventTimestamp timestamp={timestamp} now={now} mode={dateMode}/>}/>
             <PeerAddressList
               peerDeviceId={peer.device_id}
+              fingerprint={peer.fingerprint_sha256}
               addresses={peer.endpoints}
               peers={peers}
               disabled={!!operation}
@@ -1185,7 +1189,34 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
           </div>
         </div>)}
       </SettingsSection>}
+      {profileId && peers.clearPairings && <details className="space-y-2 text-sm">
+        <summary className="cursor-pointer py-1 text-secondary">配对恢复</summary>
+        <p className="text-xs text-secondary">旧邀请反复冲突，且列表里找不到可删除的配对时，可以清空本机在这个档案上的配对数据。</p>
+        <Button variant="outline" size="sm" disabled={!!operation} onClick={() => setConfirmClearPairings(true)}>清空本档案配对数据</Button>
+      </details>}
     </div>
+    <Dialog open={confirmClearPairings} onOpenChange={open => { if (!operation) setConfirmClearPairings(open); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>清空本档案配对数据？</DialogTitle>
+          <DialogDescription>清空本机在「{profileName}」的成员、邀请和配对历史。记录、时间块和附件会保留。对端仍保有各自的授权和资料，如对端也有遗留状态，请在那台设备上清理后再用新邀请配对。</DialogDescription>
+        </DialogHeader>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <DialogFooter>
+          <Button variant="outline" disabled={!!operation} onClick={() => setConfirmClearPairings(false)}>取消</Button>
+          <Button variant="destructive" disabled={!!operation} onClick={() => void perform('clear-pairings', async life => {
+            await peers.clearPairings?.(profileId);
+            if (!isCurrent(life)) return;
+            inputRevision.current++;
+            setCreated(null); setInvitationText(''); setPreview(null); setJoinFailure(null); setPendingJoin(null);
+            setConfirmClearPairings(false);
+            setNotice('本机在此档案的配对数据已清空。可以用新邀请重新配对。');
+            await refresh(life);
+            await refreshReceived(life);
+          })}>确认清空配对数据</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog open={!!revoke} onOpenChange={open => { if (!open && !operation) setRevoke(null); }}>
       <DialogContent><DialogHeader><DialogTitle>撤销此设备授权？</DialogTitle><DialogDescription>停止此设备后续的读取、追加和补齐。已经保存到其他设备的副本不会被远程抹除。</DialogDescription></DialogHeader>
         <p className="text-sm text-secondary">{revoke && peerLabel(revoke)} · {profileName}</p>

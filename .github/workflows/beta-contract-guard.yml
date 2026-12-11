@@ -58,6 +58,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  peer-recovery:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_INCREMENTAL: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check peer recovery over an in-process network
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1 | tee peer-recovery.log
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' peer-recovery.log
+
   source-contracts:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -287,6 +310,8 @@ jobs:
             ['-p', 'exomind-beta-host', '--lib', 'a_position_signature_cannot_be_replayed_at_another_sequence'],
             ['-p', 'exomind-beta-host', '--lib', 'legacy_received_history_backfills_proofs_without_resetting_a_persisted_data_ack'],
             ['-p', 'exomind-beta-host', '--lib', 'relayed_source_requires_current_carrier_endorsement_fixed_key_and_no_revoked_source'],
+            ['-p', 'exomind-beta-host', '--lib', 'deleting_both_sides_makes_a_fresh_pairing_possible_again'],
+            ['-p', 'exomind-beta-host', '--lib', 'deleting_an_unclaimed_replacement_removes_both_pending_approvals'],
           ];
           for (const [index, args] of cases.entries()) {
             const output = execFileSync('cargo', ['test', '--locked', ...args, '--', '--test-threads=1'], {

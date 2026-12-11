@@ -409,7 +409,7 @@ fn pending_members(
         || local.record.generation != local_generation
         || local.record.pin != pending.binding.joiner_pin
         || local.record.capabilities != receipt.evidence.capabilities
-        || local.claim_id != Some(pending.binding.claim_id)
+        || local.claim_id.is_some_and(|claim| claim != pending.binding.claim_id)
     {
         return Err(HostError::PeerMembershipDenied);
     }
@@ -432,7 +432,8 @@ fn pending_members(
     } else {
         PeerJoinState::Pending
     };
-    if local.record.state != expected || issuer.record.state != expected {
+    let local_expected = if local.claim_id.is_none() { PeerJoinState::Ready } else { expected };
+    if local.record.state != local_expected || issuer.record.state != expected {
         return Err(HostError::PeerMembershipRecoveryRequired);
     }
     Ok((local, issuer))
@@ -529,6 +530,137 @@ fn new_member(
         },
         claim_id: Some(claim_id),
     })
+}
+
+fn reserve_local_join_member(
+    connection: &rusqlite::Connection,
+    evidence: &PeerMembershipEvidence,
+) -> Result<StoredMember, HostError> {
+    let profile = evidence.profile_id;
+    let device = evidence.joiner_device_id;
+    let Some(mut local) = store::member(connection, profile, device)? else {
+        return new_member(
+            connection, profile, device, &evidence.joiner_pin,
+            evidence.capabilities, evidence.claim_id, None,
+        );
+    };
+    if local.claim_id.is_some() || local.record.revoked
+        || local.record.state != PeerJoinState::Ready || local.record.pin != evidence.joiner_pin
+    {
+        return Err(HostError::PeerMembershipConflict);
+    }
+    if store::members(connection, profile)?.iter().any(|member| member.device_id != device) {
+        // Local profile rights are shared by all existing pairings. A new
+        // receipt can add a remote member, but cannot silently change those
+        // rights or rebind them to this one peer.
+        if local.record.capabilities != evidence.capabilities {
+            return Err(HostError::PeerMembershipConflict);
+        }
+        return Ok(local);
+    }
+    local.record.generation = local.record.generation.checked_add(1)
+        .filter(|generation| *generation <= i64::MAX as u64)
+        .ok_or(HostError::PeerMembershipConflict)?;
+    local.record.capabilities = evidence.capabilities;
+    local.record.state = PeerJoinState::Pending;
+    local.claim_id = Some(evidence.claim_id);
+    Ok(local)
+}
+
+fn ready_member_from_receipt(evidence: &PeerMembershipEvidence, generation: u64) -> StoredMember {
+    StoredMember {
+        record: PeerMember {
+            profile_id: evidence.profile_id,
+            device_id: evidence.joiner_device_id,
+            pin: evidence.joiner_pin.clone(),
+            capabilities: evidence.capabilities,
+            generation,
+            revoked: false,
+            state: PeerJoinState::Ready,
+        },
+        claim_id: Some(evidence.claim_id),
+    }
+}
+
+fn pairing_repair_members(
+    db: &rusqlite::Connection,
+    profile: ProfileId,
+    identity: &Identity,
+    id: Uuid,
+) -> Result<(Option<StoredMember>, StoredMember), HostError> {
+    let local_device = identity.info.device_id;
+    if let Some(pending) = store::pending(db, id)? {
+        validate_pending(&pending, id)?;
+        let ready = pending.ready.ok_or(HostError::PeerMembershipRecoveryRequired)?;
+        let evidence = &ready.claim_receipt.evidence;
+        if evidence.profile_id != profile || evidence.joiner_device_id != local_device
+            || evidence.joiner_pin != identity.info.fingerprint_sha256
+        {
+            return Err(HostError::PeerMembershipDenied);
+        }
+        let mut local = ready_member_from_receipt(evidence, pending.local_generation.unwrap_or(evidence.generation));
+        if let Some(current) = store::member(db, profile, local_device)? {
+            if current.claim_id.is_none() && current.record == local.record {
+                local = current;
+            }
+        }
+        let peer = StoredMember {
+            record: PeerMember {
+                profile_id: profile,
+                device_id: evidence.issuer.device_id,
+                pin: evidence.issuer.fingerprint_sha256.clone(),
+                capabilities: PeerCapabilities::FULL,
+                generation: pending.issuer_generation.ok_or(HostError::PeerMembershipRecoveryRequired)?,
+                revoked: false,
+                state: PeerJoinState::Ready,
+            },
+            claim_id: Some(id),
+        };
+        // The surviving row selects the current receipt. Historical receipts
+        // from a replaced pairing cannot regrant either side.
+        let has_local = matching_repair_member(db, &local)?;
+        let has_peer = matching_repair_member(db, &peer)?;
+        if !has_local && !has_peer {
+            return Err(HostError::PeerMembershipRecoveryRequired);
+        }
+        return Ok(((!has_local).then_some(local), peer));
+    }
+
+    let claim = store::claim(db, id)?.ok_or(HostError::NotFound)?;
+    validate_claim(&claim, id)?;
+    let evidence = &claim.receipt.evidence;
+    if evidence.profile_id != profile || evidence.issuer != identity.info {
+        return Err(HostError::PeerMembershipDenied);
+    }
+    require_local_member(db, profile, identity)?;
+    let invitation = store::invitation(db, evidence.invitation_id)?
+        .ok_or(HostError::PeerMembershipRecoveryRequired)?;
+    validate_invitation(&invitation, evidence.invitation_id)?;
+    if !claim.remote_ready_observed || invitation.revoked || invitation.claim_id != Some(id)
+        || evidence.invitation_digest != digest(&invitation.signed)?
+    {
+        return Err(HostError::PeerMembershipRecoveryRequired);
+    }
+    let peer = ready_member_from_receipt(evidence, evidence.generation);
+    if !matching_repair_member(db, &peer)? {
+        let device = peer.record.device_id;
+        let competing_claim = store::issued_pairing_targets(db, profile, local_device)?.iter()
+            .any(|(other, target)| *target == device && *other != id);
+        if competing_claim || store::has_other_replacement_approval(db, profile, device, id)? {
+            // Without its current row, the inviter cannot prove which of several
+            // prior approvals is still in force. The owner can clear them instead.
+            return Err(HostError::PeerMembershipRecoveryRequired);
+        }
+    }
+    Ok((None, peer))
+}
+
+fn matching_repair_member(db: &rusqlite::Connection, expected: &StoredMember) -> Result<bool, HostError> {
+    match store::member(db, expected.record.profile_id, expected.record.device_id)? {
+        None => Ok(false),
+        Some(current) if current == *expected => Ok(true),
+        Some(_) => Err(HostError::PeerMembershipConflict),
+    }
 }
 
 impl BetaHost {
@@ -839,15 +971,7 @@ impl BetaHost {
                 rejoin::joiner_reservations(&tx, &pending)?
             } else {
                 (
-                    new_member(
-                        &tx,
-                        receipt.evidence.profile_id,
-                        self.device_id,
-                        &pending.binding.joiner_pin,
-                        receipt.evidence.capabilities,
-                        pending.binding.claim_id,
-                        None,
-                    )?,
+                    reserve_local_join_member(&tx, &receipt.evidence)?,
                     new_member(
                         &tx,
                         receipt.evidence.profile_id,
@@ -1068,9 +1192,8 @@ impl BetaHost {
         };
         Ok(status(&claim.receipt.evidence, state))
     }
-    /// Lists pairings whose signed evidence survives but whose member row does
-    /// not. Read-only: it changes nothing, so a page can offer the repair
-    /// without having already performed it.
+    /// Lists incomplete bindings for the chosen profile without writing any
+    /// authorization or route. The same verification runs again on repair.
     pub fn peer_pairing_check(
         &self,
         owner: &Session,
@@ -1081,23 +1204,26 @@ impl BetaHost {
         let r = crate::resources(&state)?;
         r.core.local_human(profile)?;
         store::validate(&r.persistence.auth)?;
-        let mut output = Vec::new();
-        // The joiner side: this Host joined someone else's profile. That is the
-        // shape the desktop was left in, so it is the one that must be reported.
-        let Some(link) = store::member_pending_link(&r.persistence.auth, profile, self.device_id)?
-        else {
-            return Ok(output);
-        };
-        if store::member(&r.persistence.auth, profile, link.issuer_device_id)?.is_some() {
-            return Ok(output);
+        let db = &r.persistence.auth;
+        let local_exists = store::member(db, profile, self.device_id)?.is_some();
+        let mut candidates = std::collections::BTreeMap::<String, PeerPairingRepair>::new();
+        let targets = store::pending_pairing_targets(db, profile, self.device_id)?
+            .into_iter().chain(store::issued_pairing_targets(db, profile, self.device_id)?);
+        for (id, device) in targets {
+            if device == self.device_id || (local_exists && store::member(db, profile, device)?.is_some()) {
+                continue;
+            }
+            let can_rebuild = r.peer_identity.as_deref().is_some_and(|identity|
+                pairing_repair_members(db, profile, identity, id).is_ok());
+            let entry = candidates.entry(device.to_string()).or_insert(PeerPairingRepair {
+                claim_id: id, profile_id: profile, peer_device_id: device, can_rebuild,
+            });
+            if can_rebuild && !entry.can_rebuild {
+                entry.claim_id = id;
+                entry.can_rebuild = true;
+            }
         }
-        output.push(PeerPairingRepair {
-            claim_id: link.claim_id,
-            profile_id: profile,
-            peer_device_id: link.issuer_device_id,
-            can_rebuild: link.ready,
-        });
-        Ok(output)
+        Ok(candidates.into_values().collect())
     }
     /// Rebuilds a member row from the signed receipt already on disk.
     ///
@@ -1116,102 +1242,23 @@ impl BetaHost {
         self.owner(owner)?;
         let r = state.resources.as_mut().ok_or(HostError::Stopped)?;
         r.core.local_human(profile)?;
-        let wall_ms = self.clock.sample()?.wall_ms;
+        let identity = r.peer_identity.clone().ok_or(HostError::PeerIdentityRecoveryRequired)?;
         let tx = store::transaction(&mut r.persistence.auth)?;
-        let pending = store::pending(&tx, claim_id)?.ok_or(HostError::NotFound)?;
-        validate_pending(&pending, claim_id)?;
-        let receipt = pending
-            .receipt
-            .clone()
-            .ok_or(HostError::PeerMembershipRecoveryRequired)?;
-        // A row is only rebuildable once the join completed. An in-flight join
-        // has a claim but no signed ready receipt, so there is nothing to prove
-        // the peer ever accepted the terms.
-        let ready = pending
-            .ready
-            .as_ref()
-            .ok_or(HostError::PeerMembershipRecoveryRequired)?;
-        if ready.claim_receipt != receipt
-            || receipt.evidence.profile_id != profile
-            || pending.binding.joiner_device_id != self.device_id
-        {
-            return Err(HostError::PeerMembershipDenied);
+        let (missing_local, peer) = pairing_repair_members(&tx, profile, &identity, claim_id)?;
+        let peer_exists = matching_repair_member(&tx, &peer)?;
+        if let Some(local) = missing_local.as_ref() {
+            store::save_member(&tx, local)?;
         }
-        let evidence = &receipt.evidence;
-        // A row that is still there governs the pairing. Repair must never be a
-        // way to overwrite a live authorization with an older receipt. A row that
-        // already *is* what this receipt describes is not a conflict: the repair
-        // is simply already done, and answering with an error would make the
-        // page report a failure for a state that is exactly what was asked for.
-        let already = |device| -> Result<bool, HostError> {
-            match store::member(&tx, profile, device)? {
-                None => Ok(false),
-                Some(existing)
-                    if existing.claim_id == Some(claim_id)
-                        && !existing.record.revoked
-                        && existing.record.state == PeerJoinState::Ready =>
-                {
-                    Ok(true)
-                }
-                Some(_) => Err(HostError::PeerMembershipConflict),
-            }
-        };
-        let local_present = already(evidence.joiner_device_id)?;
-        let issuer_present = already(evidence.issuer.device_id)?;
-        if local_present && issuer_present {
-            let existing = store::member(&tx, profile, evidence.issuer.device_id)?
-                .ok_or(HostError::PeerMembershipRecoveryRequired)?;
-            let restored = existing.record;
-            tx.commit().map_err(store::unavailable)?;
-            return Ok(restored);
+        if !peer_exists {
+            store::save_member(&tx, &peer)?;
         }
-        let local = StoredMember {
-            record: PeerMember {
-                profile_id: profile,
-                device_id: evidence.joiner_device_id,
-                pin: evidence.joiner_pin.clone(),
-                capabilities: evidence.capabilities,
-                generation: pending
-                    .local_generation
-                    .unwrap_or(evidence.generation),
-                revoked: false,
-                state: PeerJoinState::Ready,
-            },
-            claim_id: Some(claim_id),
-        };
-        let issuer = StoredMember {
-            record: PeerMember {
-                profile_id: profile,
-                device_id: evidence.issuer.device_id,
-                pin: evidence.issuer.fingerprint_sha256.clone(),
-                // The issuer granted the joiner the offer's capabilities. It is
-                // the issuer's own side of the record, and `pending_members`
-                // requires it to hold full rights, so rebuilding anything less
-                // would make the rebuilt state fail its own reader. This matches
-                // what `finish_peer_join_verified` writes.
-                capabilities: PeerCapabilities::FULL,
-                generation: pending
-                    .issuer_generation
-                    .ok_or(HostError::PeerMembershipRecoveryRequired)?,
-                revoked: false,
-                state: PeerJoinState::Ready,
-            },
-            claim_id: Some(claim_id),
-        };
-        store::save_member_for_device(&tx, &local, self.device_id)?;
-        store::save_member_for_device(&tx, &issuer, self.device_id)?;
-        // Routes only ever get written while a Ready member exists, so a
-        // repaired pairing needs its topology re-projected before the page can
-        // show what it can dial. This also restores the environment row that a
-        // delete took with it.
-        super::connection_store::reconcile_current_topology_in_tx(
-            &tx,
-            self.device_id,
-            wall_ms,
-        )?;
-        let restored = issuer.record;
+        if missing_local.is_some() || !peer_exists {
+            super::connection_store::reconcile_current_topology_in_tx(
+                &tx, self.device_id, self.clock.sample()?.wall_ms,
+            )?;
+        }
         tx.commit().map_err(store::unavailable)?;
-        Ok(restored)
+        Ok(peer.record)
     }
     pub fn peer_members(
         &self,
@@ -1292,6 +1339,7 @@ impl BetaHost {
         }
         store::delete_member(&tx, self.device_id, profile, device)?;
         tx.commit().map_err(store::unavailable)?;
+        self.peers.inbox.forget_profile(profile, Some(device));
         Ok(())
     }
     /// Clears what a deleted pairing left behind, so the device can pair from
@@ -1322,8 +1370,23 @@ impl BetaHost {
         }
         store::forget_join_history(&tx, self.device_id, profile, device)?;
         tx.commit().map_err(store::unavailable)?;
+        self.peers.inbox.forget_profile(profile, Some(device));
         Ok(())
     }
+
+    /// Explicit local reset of all pairings and invitations for one profile.
+    pub fn clear_profile_pairings(&self, owner: &Session, profile: ProfileId) -> Result<(), HostError> {
+        let mut state = self.active_state()?;
+        self.owner(owner)?;
+        let resources = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        resources.core.local_human(profile)?;
+        let tx = store::transaction(&mut resources.persistence.auth)?;
+        store::clear_profile_pairings(&tx, profile, self.device_id)?;
+        tx.commit().map_err(store::unavailable)?;
+        self.peers.inbox.forget_profile(profile, None);
+        Ok(())
+    }
+
     pub fn revoke_peer_invitation(&self, owner: &Session, id: Uuid) -> Result<(), HostError> {
         let mut state = self.active_state()?;
         self.owner(owner)?;
