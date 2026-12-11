@@ -220,10 +220,8 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const [greeting, setGreeting] = useState<BetaPeerGreeting | null>(null);
   const [greetingError, setGreetingError] = useState('');
   const [greetingBusy, setGreetingBusy] = useState(false);
-  /** Pairings the Host reports as provable-but-unrowded. Loaded with the status
-   * read so the page can offer the repair without the user first hitting a
-   * failure whose message names no control at all. */
   const [repairs, setRepairs] = useState<BetaPairingRepair[]>([]);
+  const [repairsError, setRepairsError] = useState('');
   const [networkEnabled, setNetworkEnabled] = useState<boolean | null>(null);
   const [networkEnabledError, setNetworkEnabledError] = useState('');
   const [scan, setScan] = useState<BetaNetworkScan | null>(null);
@@ -246,21 +244,22 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
     setStatus(result);
     setStatusReadAt(Date.now());
     setStatusError('');
-    // A pairing can be provable and still have no member row. Reading that here
-    // keeps the page honest even when the user never pressed sync: the row they
-    // expect to see is simply not there, and the fix belongs next to that fact.
-    if (peers.pairingCheck) {
-      try {
-        const found = await peers.pairingCheck(profileId);
-        if (isCurrent(life) && sequence === readSequence.current) setRepairs(found);
-      } catch {
-        if (isCurrent(life) && sequence === readSequence.current) setRepairs([]);
-      }
-    }
     const confirmed = result.peers.filter(peer => peer.event_sync === 'complete' && peer.last_sync_at_ms !== null)
       .map(peer => `${peer.device_id}:${peer.last_sync_at_ms}`).sort().join('|');
     if (confirmed && confirmed !== observedSync.current) eventsChanged.current?.(profileId);
     observedSync.current = confirmed;
+    if (peers.pairingCheck) {
+      try {
+        const found = await peers.pairingCheck(profileId);
+        if (!isCurrent(life) || sequence !== readSequence.current) return;
+        setRepairs(found);
+        setRepairsError('');
+      } catch (failure) {
+        if (!isCurrent(life) || sequence !== readSequence.current) return;
+        setRepairs([]);
+        setRepairsError(errorMessage(failure));
+      }
+    }
   }
   /** Ask who is at an address the user typed. Broadcast discovery never leaves
    * one link, so this is the only route to a device behind an overlay. */
@@ -576,7 +575,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   useEffect(() => {
     const life: Life = { active: true }; lifecycle.current = life;
     setStatus(null); setNearby([]); setNearbyError(''); setNearbySelection(null); setNearbyCandidate(null); setError(''); setStatusError(''); setNotice(''); setOperation(null); setCreated(null); setPreview(null); setJoinFailure(null); setInvitationText(''); setClipboardReadError(''); setDialAddress(''); setShowDialAddress(false); setPendingJoin(null); setRevoke(null); setRemove(null); setCopyingInvitationId(null); setReceived([]); setReceivedError(''); setSendingTo(null); observedSync.current = null; inputRevision.current++; copySequence.current++;
-    setConfirmClearPairings(false); setRepairs([]);
+    setConfirmClearPairings(false); setRepairs([]); setRepairsError('');
     scanSequence.current++; scanScopesLoaded.current = false; scanFailuresRef.current = 0; setScanScopes([]); setScanScopesError(''); setSelectedScopeIds([]); setManualCidr(''); setNetworkEnabled(null); setNetworkEnabledError(''); setScan(null); setScanError(''); setScanBusy(false); setScanPollPaused(false);
     if (scanTimer.current) { clearTimeout(scanTimer.current); scanTimer.current = undefined; }
     return () => { life.active = false; copySequence.current++; scanSequence.current++; if (scanTimer.current) { clearTimeout(scanTimer.current); scanTimer.current = undefined; } if (operationFlight.current === life) operationFlight.current = null; };
@@ -1030,18 +1029,21 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         </div>}
       </div>}
       {notice && <p role="status" className="text-sm text-secondary">{notice}</p>}
+      {repairsError && <div className="space-y-2 rounded-lg border border-border-card p-3">
+        <p role="alert" className="text-sm text-destructive">配对自检失败：{repairsError}</p>
+        <Button variant="outline" size="sm" disabled={!!operation} onClick={() => void perform('pairing-check', refresh)}>重新自检配对</Button>
+      </div>}
       {repairs.length > 0 && <div className="space-y-2 rounded-lg border border-border-card p-3" data-testid="beta-pairing-repairs">
-        <p className="text-sm font-medium text-foreground">有一组配对只完成了一半</p>
+        <p className="text-sm font-medium text-foreground">有配对需要恢复</p>
         <p className="text-xs leading-relaxed text-secondary">
-          本机还留着完成配对时对方签发的收据，但它对应的成员记录不在了。下面的设备因此同步不了；
-          可以用这份收据把记录补回来，也可以清掉重新配对。收据本身不能伪造别的设备，补回来之后第一次连接仍会核对身份指纹。
+          以下配对缺少成员记录。收据与现存授权一致时可补回记录，恢复后的连接仍会核对身份指纹。
         </p>
         <ul role="list" className="space-y-2">
           {repairs.map(repair => <li key={repair.claim_id} className="space-y-2 rounded-lg bg-surface p-2" data-testid={`beta-pairing-repair-${repair.claim_id}`}>
             <p className="text-sm text-foreground">对方设备 {names.label(repair.peer_device_id)}</p>
             <p className="text-xs text-secondary">{repair.can_rebuild
-              ? '收据完整，可以在不联系对方的情况补回成员记录。'
-              : '收据不完整，只能清除这条配对后重新配对。'}</p>
+              ? '收据与现存授权一致，可以在不联系对方的情况补回成员记录。'
+              : '现有证据无法确定有效授权；可清除这条配对后重新配对。'}</p>
             <div className="flex flex-wrap gap-2">
               {repair.can_rebuild && peers.repairPairing && <Button variant="outline" size="sm" data-testid={`beta-repair-${repair.claim_id}`} disabled={!!operation} onClick={() => void perform('repair', async life => {
                 await peers.repairPairing?.(profileId, repair.claim_id);

@@ -96,6 +96,7 @@
 | Runtime agent、prompt、用户侧助理行为 | `docs/agents/runtime-agent-contract.md`、`docs/development/exomind-runtime-agents-api.md` | 区分源码开发合同与用户侧 agent 契约 |
 | Issue 修复、PR 评论、`jj`、验证链路、multi-agent、图标刷新、发布 | `docs/development/repo-agent-workflow.md` | 技术操作细节全部外置到这里 |
 | 分支、worktree、Git 命令边界 | `docs/development/git-spec.md` | 这是 Git / worktree 的权威来源 |
+| 设备配对、删除、换网与同步恢复 | [配对操作](docs/development/beta-nearby-discovery.md#从设备同步页恢复配对)、[多 Host 回归](docs/development/beta-multiorigin-sync.md#配对与复制回归) | 配对和复制用纯 Rust，只替换网络字节路径。页面另测故障提示与恢复动作。 |
 | 多 worktree 端口、局域网联调、实例端口隔离 | `docs/development/port-env-configuration.md` | 端口真值与环境变量以此为准 |
 | Windows 下 Tauri MCP 调试、验证、排障 | `docs/development/tauri-mcp-windows-playbook.md` | 这是当前桌面现场经验库 |
 | Issue 去重、追加、评论模板、审核证据 | `docs/development/issue-tracking-compass.md`、`docs/development/pr-review-evidence-template.md` | 保持 issue / PR 治理与证据格式统一 |

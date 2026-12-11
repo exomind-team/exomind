@@ -38,6 +38,13 @@ fn advance(
     next.claim_id = Some(claim_id);
     Ok(next)
 }
+fn can_keep_local_member(local: &StoredMember, capabilities: PeerCapabilities) -> bool {
+    local.claim_id.is_none()
+        && !local.record.revoked
+        && local.record.state == PeerJoinState::Ready
+        && local.record.capabilities == capabilities
+}
+
 fn valid_claim_ids(previous: Uuid, next: Uuid) -> bool {
     !previous.is_nil() && !next.is_nil() && previous != next
 }
@@ -189,13 +196,18 @@ pub(super) fn validate_joiner(pending: &StoredPending) -> Result<(), HostError> 
     }
     store::validate_member(&replacement.previous_local.record)?;
     store::validate_member(&replacement.previous_issuer.record)?;
-    if advance(
-        &replacement.previous_local,
-        pending.binding.claim_id,
-        offer.capabilities,
-    )
-    .map_err(|_| HostError::PeerMembershipRecoveryRequired)?
-        != replacement.reserved_local
+    // Old reservations advanced the self row. Keep reading those ledgers while
+    // new independent local memberships retain their unrelated pairings.
+    let unchanged_local = can_keep_local_member(&replacement.previous_local, offer.capabilities)
+        && replacement.reserved_local == replacement.previous_local;
+    if (!unchanged_local
+        && advance(
+            &replacement.previous_local,
+            pending.binding.claim_id,
+            offer.capabilities,
+        )
+        .map_err(|_| HostError::PeerMembershipRecoveryRequired)?
+            != replacement.reserved_local)
         || advance(
             &replacement.previous_issuer,
             pending.binding.claim_id,
@@ -395,10 +407,15 @@ impl BetaHost {
             &previous_issuer.record.pin,
             expectation.previous_claim_id,
         )?;
-        if previous_local.claim_id.is_none() && !local_was_issuer {
+        let keep_local = can_keep_local_member(&previous_local, signed.offer.capabilities);
+        if !keep_local && previous_local.claim_id.is_none() && !local_was_issuer {
             return Err(HostError::PeerMembershipRecoveryRequired);
         }
-        let reserved_local = advance(&previous_local, claim_id, signed.offer.capabilities)?;
+        let reserved_local = if keep_local {
+            previous_local.clone()
+        } else {
+            advance(&previous_local, claim_id, signed.offer.capabilities)?
+        };
         let reserved_issuer = advance(&previous_issuer, claim_id, PeerCapabilities::FULL)?;
         let replacement = JoinerReplacement {
             expectation: expectation.clone(),

@@ -872,6 +872,19 @@ describe('A typed address reaches devices that broadcast cannot',()=>{
 });
 
 describe('A pairing that is provable but incomplete',()=>{
+  it('reports a failed pairing self-check instead of claiming there is nothing to repair', async () => {
+    const client = peers();
+    client.pairingCheck
+      .mockRejectedValueOnce({ code: 'network_recovery_required', message: '配对记录自检未完成' })
+      .mockResolvedValue([{ claim_id: 'c1a1a1a1-1111-4111-8111-111111111111', profile_id: Q, peer_device_id: B, can_rebuild: true }]);
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('配对记录自检未完成');
+    fireEvent.click(screen.getByRole('button', { name: '重新自检配对' }));
+    const card = await screen.findByTestId('beta-pairing-repairs');
+    expect(within(card).getByRole('button', { name: '补回成员记录' })).toBeEnabled();
+    expect(client.pairingCheck).toHaveBeenNthCalledWith(2, Q);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
   it('offers to rebuild the member row from the receipt already on disk',async()=>{
     const client=peers();
     const claim='c1a1a1a1-1111-4111-8111-111111111111';

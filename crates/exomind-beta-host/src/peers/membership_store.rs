@@ -647,10 +647,9 @@ pub(super) fn save_invitation(
 /// no control, so they have to be reachable from a real command.
 ///
 /// This clears join evidence, the device's topology (connections, endpoints,
-/// its environment and routes) and nothing else. Membership rows, sync
-/// watermarks (`peer_sync_ack`) and fact data are untouched: the watermarks say
-/// how much of each origin has been received, which a re-pairing must not
-/// forget or it would replay history the peer already sent.
+/// its unshared environment and routes). Remote memberships remain untouched;
+/// an orphaned self binding is detached or removed. Sync watermarks and fact
+/// data remain: acknowledgement positions govern subsequent incremental sync.
 pub(super) fn forget_join_history(
     connection: &Connection,
     local_device: exomind_core::DeviceId,

@@ -20,7 +20,10 @@ struct Replica {
 
 impl Replica {
     fn new(address: &str) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        // The macOS temp path can traverse /var, which is a symlink.
+        // Host roots must have real ancestors even when created by a test.
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let root = tempfile::tempdir_in(parent).unwrap();
         let host = Arc::new(BetaHost::open(root.path()).unwrap());
         let owner = host.owner_session().unwrap();
         Self {
@@ -194,6 +197,10 @@ impl Replica {
 }
 
 async fn join(joiner: &Replica, issuer: &Replica, invite: &PeerInvitation) {
+    join_with_claim(joiner, issuer, invite, Uuid::new_v4()).await;
+}
+
+async fn join_with_claim(joiner: &Replica, issuer: &Replica, invite: &PeerInvitation, claim: Uuid) {
     let address = invite.offer.candidates[0];
     let pin = PeerPin::from_sha256(&invite.offer.issuer.fingerprint_sha256).unwrap();
     let (client, server, link) = joiner.dial(address, issuer, Some(pin)).await.unwrap();
@@ -212,7 +219,7 @@ async fn join(joiner: &Replica, issuer: &Replica, invite: &PeerInvitation) {
             .unwrap();
         joiner
             .host
-            .join_peer_profile_over_transport(&joiner.owner, invite, Uuid::new_v4(), client)
+            .join_peer_profile_over_transport(&joiner.owner, invite, claim, client)
             .await
             .unwrap()
     };
@@ -439,7 +446,10 @@ async fn deleting_the_original_issuer_does_not_require_unpairing_other_replicas(
     let tablet = Replica::new("192.0.2.51:43344");
     let phone = Replica::new("192.0.2.52:43344");
     let profile = ProfileId::new();
-    tablet.host.provision_profile(&tablet.owner, profile, "Existing three-device profile").unwrap();
+    tablet
+        .host
+        .provision_profile(&tablet.owner, profile, "Existing three-device profile")
+        .unwrap();
     join(&desktop, &tablet, &tablet.invite(profile)).await;
     join(&phone, &desktop, &desktop.invite(profile)).await;
     let retained = phone.record(profile, "Phone keeps its existing pairing");
@@ -453,6 +463,57 @@ async fn deleting_the_original_issuer_does_not_require_unpairing_other_replicas(
     desktop.assert_ready(profile, &phone);
     let new = tablet.record(profile, "Tablet returns without disturbing the phone");
     sync(&desktop, &tablet, profile).await;
+    sync(&phone, &desktop, profile).await;
+    let reauthorization = tablet.invite(profile);
+    let claim = Uuid::new_v4();
+    let request = tablet
+        .host
+        .peer_replacement_request(
+            &tablet.owner,
+            profile,
+            desktop.host.device_id,
+            reauthorization.offer.invitation_id,
+            claim,
+        )
+        .unwrap();
+    tablet
+        .host
+        .approve_peer_invitation_replacement(&tablet.owner, &request)
+        .unwrap();
+    let expectation = desktop
+        .host
+        .peer_rejoin_expectation(&desktop.owner, profile, tablet.host.device_id)
+        .unwrap()
+        .unwrap();
+    desktop
+        .host
+        .prepare_peer_rejoin(&desktop.owner, &reauthorization, claim, &expectation)
+        .expect("an independent local profile membership may explicitly reauthorize this peer");
+    join_with_claim(&desktop, &tablet, &reauthorization, claim).await;
+    sync(&phone, &desktop, profile).await;
+    {
+        let mut state = desktop.host.active_state().unwrap();
+        state
+            .resources
+            .as_mut()
+            .unwrap()
+            .persistence
+            .auth
+            .execute(
+                "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
+                [profile.to_string(), tablet.host.device_id.to_string()],
+            )
+            .unwrap();
+    }
+    let repairs = desktop
+        .host
+        .peer_pairing_check(&desktop.owner, profile)
+        .unwrap();
+    assert_eq!(repairs.len(), 1);
+    assert!(
+        !repairs[0].can_rebuild,
+        "a shared independent local row cannot choose between superseded peer receipts"
+    );
     sync(&phone, &desktop, profile).await;
     for device in [&desktop, &tablet, &phone] {
         assert_eq!(device.facts(profile), HashSet::from([retained, new]));
@@ -657,10 +718,10 @@ async fn changed_address_and_reverse_pairing_preserve_the_same_profile() {
     // process. An in-flight operation from the removed pairing must stay dead.
     join(&tablet, &desktop, &desktop.invite(profile)).await;
     assert!(
-        desktop
-            .host
-            .peer_sync_permissions(&old_server, &old_scope)
-            .is_err(),
+        matches!(
+            desktop.host.peer_sync_permissions(&old_server, &old_scope),
+            Err(HostError::PeerMemberGenerationStale)
+        ),
         "a removed pairing's live channel cannot acquire the new pairing's permissions"
     );
     drop((old_client, old_server));

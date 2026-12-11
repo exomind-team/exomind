@@ -12,7 +12,7 @@ A 与 B 共同操作一个时间块后，A 已保存 B 的父节点。若 C 只�
 
 | 层 | 负责什么 | 不能证明什么 |
 | --- | --- | --- |
-| 当前 TLS / `PeerProfileScope` | 当前载体的 pin、P、runtime、channel、双方成员代次及能力；每次 Core/ACK 操作重核 | 第三来源的作者身份、原件到达 |
+| 当前 TLS / `PeerProfileScope` | 当前载体的 pin、P、runtime、channel、双方成员代次、claim 绑定及能力。每次 Core/ACK 操作重核。 | 第三来源的作者身份、原件到达 |
 | 载体历史背书 `SourceOffer` | 当前有 P 追加能力的成员，明确为它持有的来源 key、epoch、已物化 head 和可提供证明的 head 背书 | 新设备成员、owner、Agent grant、全局身份或原作者在线 |
 | 原作者位置签名 | 原作者 key 对每个位置以及 frozen head 独立签名 | P 网络成员资格；只签最终 head 也不足以安全提交中间页 |
 | Core 导入事务 | 规范字节/digest、链连续、epoch、重放、引用、事实与游标/证明原子提交 | 远端原件字节已保存 |
@@ -57,8 +57,25 @@ ACK 按 P / 原始来源 device+epoch / 目标 device 持久保存，并经当�
 
 关键代码：[元数据 inventory](../../crates/exomind-core/src/replication/origin.rs)、[Native memo/probe](../../crates/exomind-beta-host/src/peers/network.rs)、[服务探测](../../crates/exomind-beta-host/src/peers/service.rs)。
 
-## 回归与边界
+## 配对与复制回归
 
-[Host 同步案例](../../crates/exomind-beta-host/src/peers/synchronization_tests.rs)覆盖三端共同操作、历史补签、空源代次、错 P/key/载体、撤销、丢 ACK/重启、小页预算饥饿及并发 ACK 基线。[Native controller 案例](../../crates/exomind-beta-host/src/peers/network_tests.rs)分别覆盖局域网自动路由、无发现提示时任一端收到第三来源更新，以及无变化保留轻量 probe。[Core 案例](../../crates/exomind-core/tests/origin_provenance.rs)覆盖事务失败、重启、scope 与仅补证明的元数据判变。
+变更配对或恢复流程时，先写能暴露缺陷的回归。让多个无头 Host 各自创建独立磁盘 SQLite 根，
+使用真实密钥、TLS、帧协议、档案权限和复制服务。复用可断开的内存字节通道模拟拨号、换址和断线。
+先解析临时目录的真实路径再创建各数据根。macOS 的临时路径可能经过 `/var` 符号链接，Host 会拒绝带符号链接祖先的根。
+[多 Host 场景](../../crates/exomind-beta-host/src/peers/federation_tests.rs) · [内存传输夹具](../../crates/exomind-beta-host/src/peers/test_transport.rs)
 
-这些测试不能替代同版 Windows/Android、新旧记录及真实原件矩阵；也不覆盖 UI 黑影的全部报告、能耗根因或未来遥测。Core8/sync2 未完成旧版兼容回退；候选必须按精确源码和版本成组核对。
+```sh
+cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1
+node ./node_modules/vitest/vitest.mjs run tests/unit/beta/peers-page.test.tsx tests/unit/beta/peers-client.test.ts tests/unit/beta/peer-address-list.test.tsx tests/unit/beta/peer-stage-timeline.test.tsx --maxWorkers=1
+```
+
+- 邀请码和直送邀请都走到双方持久 Ready。完整握手后读回两端各自产生的事实，按事件 ID 检查去重，并在第三端读取可解释的时间块。
+- 断线后以原数据根重启并增量补齐。换址重配同时检查当前地址和复制水位。删除后代次可能重用，最终资格门通过双方 claim 拒绝旧会话。
+- 核对清除后的审批、收据和拓扑，确认其他档案及设备的有效连接仍可使用。用与现存授权一致的签名收据恢复。原件以接收端读回的字节为准。
+- 页面回归验证错误实际落在哪个阶段、可执行控件调用哪个当前档案，以及诊断是否脱敏。业务握手与数据读回由上面的 Rust 用例验证。
+
+`Beta Source Contracts` 的 `peer-recovery` 在 Windows、Linux 和 macOS 执行四个多 Host 用例，页面回归随完整 Beta UI 测试运行。[工作流](../../.github/workflows/beta-contract-guard.yml)
+
+多 Host 用例主动发起同步。自动调度、路由、取消和第三来源探测由[网络控制器回归](../../crates/exomind-beta-host/src/peers/network_tests.rs)补充，
+[真实套接字同步回归](../../crates/exomind-beta-host/src/peers/synchronization_tests.rs)覆盖小页预算、丢 ACK 后重启等时序，
+[Core 回归](../../crates/exomind-core/tests/origin_provenance.rs)覆盖事务和来源证明。实际网卡、Android 后台及跨版本安装继续按精确候选验收。

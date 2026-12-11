@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1 | tee peer-recovery.log
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Eq '^test result: ok\. 4 passed; 0 failed; 0 ignored;' peer-recovery.log
 
   source-contracts:
     runs-on: ubuntu-22.04
@@ -211,10 +211,9 @@ jobs:
           NODE
       - name: Install Chromium for the sync product-page checks
         run: node node_modules/@playwright/test/cli.js install --with-deps chromium
-      - name: Check the real sync page over the mock transport
-        # Runs the shipping BetaApp twice and drives the product sync page in a
-        # real browser. Only BetaPeersClient is a mock; the contract test above
-        # keeps the mock and native clients identical.
+      - name: Check sync page behavior with the mock peer client
+        # Exercises the shipping BetaApp in a browser with simulated Host
+        # responses. The peer-recovery job exercises the real Host protocol.
         run: node node_modules/@playwright/test/cli.js test --config tests/visual/playwright.sync-demo.config.ts
       - name: Check read-only patch intake
         run: node --test --test-concurrency=1 tests/unit/scripts/beta-patch-preflight.test.mjs tests/unit/scripts/beta-apk-identity.test.mjs

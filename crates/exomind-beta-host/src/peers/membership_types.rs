@@ -206,8 +206,7 @@ pub struct PeerPairingRepair {
     /// The device on the other side of this pairing, as recorded in the
     /// evidence: the joiner when this Host was the issuer, the issuer otherwise.
     pub peer_device_id: DeviceId,
-    /// True when the completed receipt is present. Only then can the row be
-    /// rebuilt without the peer being online, because the issuer signed the
-    /// binding the row has to match.
+    /// The signed completion is valid and the surviving authorization selects
+    /// it unambiguously. A completed but superseded receipt is not sufficient.
     pub can_rebuild: bool,
 }

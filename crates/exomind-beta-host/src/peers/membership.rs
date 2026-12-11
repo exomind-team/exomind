@@ -623,6 +623,15 @@ fn pairing_repair_members(
         if !has_local && !has_peer {
             return Err(HostError::PeerMembershipRecoveryRequired);
         }
+        if !has_peer && local.claim_id.is_none()
+            && store::pending_pairing_targets(db, profile, local_device)?.iter()
+                .any(|(other, device)| *device == peer.record.device_id && *other != id)
+        {
+            // An independent self row supports several peers. Its unchanged
+            // generation cannot select which of this peer's old receipts is
+            // current; only the owner's explicit reset is safe here.
+            return Err(HostError::PeerMembershipRecoveryRequired);
+        }
         return Ok(((!has_local).then_some(local), peer));
     }
 
@@ -1349,7 +1358,8 @@ impl BetaHost {
     /// database by hand.
     ///
     /// This drops evidence for a pairing the user has already deleted, plus its
-    /// topology. Membership rows, sync watermarks and fact data are untouched.
+    /// unshared topology and any orphaned local binding. Remote membership
+    /// rows, sync watermarks and fact data are untouched.
     pub fn forget_peer_pairing(
         &self,
         owner: &Session,
