@@ -94,4 +94,37 @@ describe('peer stage timeline', () => {
     const stages = peerStages(peer({ member_state: 'pending' }));
     expect(stages.find(stage => stage.id === 'membership')?.next).toContain('对方设备');
   });
+
+  // The Host distinguishes why a membership is unusable. Flattening those into
+  // one "denied" leaves the user with the wrong next step, so each must survive
+  // to the stage the user reads.
+  it.each([
+    ['member_missing', '没有这台设备的成员记录', '重建'],
+    ['member_revoked', '授权已撤销', '删除配对'],
+    ['member_pin_mismatch', '指纹不一致', '核对地址'],
+    ['member_not_ready', '还没有双方确认完成', '对方设备'],
+    ['member_generation_stale', '授权在连接期间发生了变化', '刷新'],
+  ] as const)('names %s on the membership stage instead of a generic failure', (issue, detail, next) => {
+    const membership = peerStages(peer({ member_issue: issue }))
+      .find(stage => stage.id === 'membership');
+    expect(membership?.status).toBe('failed');
+    expect(membership?.detail).toContain(detail);
+    expect(membership?.next).toContain(next);
+  });
+
+  it('an issue wins over the coarse member_state so it cannot be hidden', () => {
+    // A row can read `ready` and still have a pin mismatch recorded against it;
+    // showing "双方已接受" there would contradict the recorded reason.
+    const membership = peerStages(peer({ member_state: 'ready', member_issue: 'member_pin_mismatch' }))
+      .find(stage => stage.id === 'membership');
+    expect(membership?.status).toBe('failed');
+  });
+
+  it('the client accepts a peer view that carries member_issue and one that does not', () => {
+    // Older hosts omit the field entirely; a strict shape check must not reject
+    // them, or every upgraded page would fail against an unupgraded Host.
+    const withoutIssue: BetaPeer = { ...base };
+    delete (withoutIssue as { member_issue?: unknown }).member_issue;
+    expect(peerStages(withoutIssue).find(stage => stage.id === 'membership')?.status).toBe('ok');
+  });
 });

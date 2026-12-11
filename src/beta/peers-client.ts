@@ -3,6 +3,9 @@ import { BetaApiError } from './api-error';
 
 export type BetaEnvironmentAliasSource = 'custom' | 'os_default' | 'stable_id';
 export type BetaAliasVerification = 'none' | 'signed' | 'confirmed';
+/** Every reason the Host can give for a membership row being unusable. Kept as
+ * one list so the wire check and the stage timeline cannot drift apart. */
+export const MEMBER_ISSUES = ['member_missing', 'member_revoked', 'member_pin_mismatch', 'member_not_ready', 'member_generation_stale'] as const;
 export interface BetaEnvironmentAlias {
   device_id: string;
   effective_alias: string;
@@ -19,6 +22,10 @@ export interface BetaPeer {
   alias_confirmed_at_ms: number | null;
   member_generation: number;
   member_state: 'pending' | 'ready' | 'revoked';
+  /** Set when this device's membership row is not usable, so a stage can name
+   * the actual reason instead of showing a generic failure. Absent on older
+   * hosts and on pairings that are fine. */
+  member_issue?: 'member_missing' | 'member_revoked' | 'member_pin_mismatch' | 'member_not_ready' | 'member_generation_stale' | null;
   connection_state: 'idle' | 'connecting' | 'syncing' | 'waiting' | 'error';
   endpoints: string[];
   last_sync_at_ms: number | null;
@@ -153,6 +160,20 @@ export interface BetaPeersClient {
    * otherwise refuses every fresh join with `network_recovery_required` while
    * the page has no row left to act on. Optional: older hosts cannot do it. */
   forgetPairing?(profileId: string, peerDeviceId: string): Promise<void>;
+  /** Pairings whose signed evidence survives but whose member row is gone.
+   * Read-only, so the page can offer both outcomes before anything changes.
+   * Optional: older hosts do not check for this state. */
+  pairingCheck?(profileId: string): Promise<BetaPairingRepair[]>;
+  /** Rebuild a member row from the signed receipt already on disk. Does not
+   * re-authorize anything: the next handshake still checks the peer's pin. */
+  repairPairing?(profileId: string, claimId: string): Promise<void>;
+}
+/** One pairing that needs repair: the receipt proves the join, the row is gone. */
+export interface BetaPairingRepair {
+  claim_id: string;
+  profile_id: string;
+  peer_device_id: string;
+  can_rebuild: boolean;
 }
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 const invalid = (): never => { throw new BetaApiError('invalid_peer_response', '设备同步响应无效，请查证后重试'); };
@@ -376,15 +397,20 @@ function receivedInvitation(value: unknown): BetaReceivedInvitation {
 }
 function peer(value: unknown): BetaPeer {
   const extra=!!value&&typeof value==='object'&&'history_gaps'in value;
-  const item = object(value, ['device_id','fingerprint_sha256','effective_alias','alias_source','alias_verification','alias_confirmed_at_ms','member_generation','member_state','connection_state','endpoints','last_sync_at_ms','last_error_code','event_sync','originals_sync',...(extra?['history_gaps']:[])]);
+  const hasIssue=!!value&&typeof value==='object'&&'member_issue'in value;
+  const item = object(value, ['device_id','fingerprint_sha256','effective_alias','alias_source','alias_verification','alias_confirmed_at_ms','member_generation','member_state','connection_state','endpoints','last_sync_at_ms','last_error_code','event_sync','originals_sync',...(extra?['history_gaps']:[]),...(hasIssue?['member_issue']:[])]);
   const gaps=item.history_gaps;if(gaps!==undefined&&(!Array.isArray(gaps)||gaps.length>256))return invalid();
   const alias_source=choice(item.alias_source,ALIAS_SOURCES);
   const aliasState=aliasVerificationState(item);
   if(aliasState.alias_verification==='none'&&alias_source!=='stable_id')return invalid();
+  // Narrowed here rather than inline so the union survives: `choice` returns a
+  // bare string, and letting that through would widen `member_issue` back to
+  // `string` in the returned object.
+  const member_issue:BetaPeer['member_issue']=!hasIssue||item.member_issue===null||item.member_issue===undefined?undefined:choice(item.member_issue,MEMBER_ISSUES) as NonNullable<BetaPeer['member_issue']>;
   return { device_id:uuid(item.device_id),fingerprint_sha256:hash(item.fingerprint_sha256),effective_alias:aliasText(item.effective_alias),alias_source,...aliasState,member_generation:integer(item.member_generation,1),
     member_state:choice(item.member_state,['pending','ready','revoked']),connection_state:choice(item.connection_state,['idle','connecting','syncing','waiting','error']),
     endpoints:strings(item.endpoints),last_sync_at_ms:item.last_sync_at_ms===null?null:integer(item.last_sync_at_ms),last_error_code:item.last_error_code===null?null:text(item.last_error_code,128),
-    event_sync:choice(item.event_sync,['pending','complete']),originals_sync:choice(item.originals_sync,['unknown','pending','complete']),...(extra?{history_gaps:(gaps as unknown[]).map(value=>{const gap=object(value,['direction','origin_device_id','materialized_seq','available_seq']),materialized=integer(gap.materialized_seq),available=gap.available_seq===null?null:integer(gap.available_seq);if(available!==null&&available>materialized)return invalid();return{direction:choice(gap.direction,['from_peer','to_peer']),origin_device_id:uuid(gap.origin_device_id),materialized_seq:materialized,available_seq:available};})}:{}) };
+    event_sync:choice(item.event_sync,['pending','complete']),originals_sync:choice(item.originals_sync,['unknown','pending','complete']),...(hasIssue?{member_issue}:{}),...(extra?{history_gaps:(gaps as unknown[]).map(value=>{const gap=object(value,['direction','origin_device_id','materialized_seq','available_seq']),materialized=integer(gap.materialized_seq),available=gap.available_seq===null?null:integer(gap.available_seq);if(available!==null&&available>materialized)return invalid();return{direction:choice(gap.direction,['from_peer','to_peer']),origin_device_id:uuid(gap.origin_device_id),materialized_seq:materialized,available_seq:available};})}:{}) };
 }
 export function nativeBetaPeersClient(call: Call = (command, args) => invoke(command, args)): BetaPeersClient {
   return {
@@ -487,6 +513,23 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     },
     async forgetPairing(profileId, peerDeviceId) {
       await call('beta_peer_forget_pairing', { profileId, peerDeviceId });
+    },
+    async pairingCheck(profileId) {
+      const value = await call('beta_peer_pairing_check', { profileId });
+      if (!Array.isArray(value) || value.length > 64) return invalid();
+      return value.map(entry => {
+        const item = object(entry, ['claim_id','profile_id','peer_device_id','can_rebuild']);
+        if (typeof item.can_rebuild !== 'boolean') return invalid();
+        return {
+          claim_id: uuid(item.claim_id),
+          profile_id: uuid(item.profile_id),
+          peer_device_id: uuid(item.peer_device_id),
+          can_rebuild: item.can_rebuild,
+        };
+      });
+    },
+    async repairPairing(profileId, claimId) {
+      await call('beta_peer_repair_pairing', { profileId, claimId });
     },
     async greetAddress(address) {
       const raw = object(await call('beta_peer_greet_address', { address }), ['address','device_id','fingerprint_sha256','service_version','schema']);

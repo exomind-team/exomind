@@ -2,8 +2,8 @@
 use super::{Failure, NativeState, trusted_window, work};
 use exomind_beta_host::{
     EnvironmentAliasView, HostError, NearbyPeerCandidate, NetworkScanResult,
-    OriginalTransferResult, PEER_CORE_SCHEMA, PEER_PROTOCOL, PeerInvitation, PeerNetworkStatus,
-    PeerOriginalStatus, PeerSyncResult, ScanScope,
+    OriginalTransferResult, PEER_CORE_SCHEMA, PEER_PROTOCOL, PeerInvitation, PeerMember,
+    PeerNetworkStatus, PeerOriginalStatus, PeerPairingRepair, PeerSyncResult, ScanScope,
 };
 use exomind_core::{DeviceId, OriginalId, ProfileId};
 use serde::Serialize;
@@ -563,8 +563,7 @@ pub(super) struct GreetingView {
 /// `member_has_history` finds the old claim. That left no way out except
 /// editing the database by hand, so this command exposes the same cleanup.
 #[tauri::command]
-pub(super) async fn beta_peer_forget_pairing(
-    window: WebviewWindow,
+pub(super) async fn beta_peer_forget_pairing(    window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
     profile_id: ProfileId,
     peer_device_id: DeviceId,
@@ -579,10 +578,47 @@ pub(super) async fn beta_peer_forget_pairing(
     .await
 }
 
+/// List pairings whose signed evidence survives but whose member row does not.
+///
+/// Read-only. A page can therefore show "this pairing needs repair" with both
+/// outcomes before anything is changed.
+#[tauri::command]
+pub(super) async fn beta_peer_pairing_check(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+) -> Result<Vec<PeerPairingRepair>, Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state.host.peer_pairing_check(&state.owner, profile_id)
+    })
+    .await
+}
+
+/// Rebuild a member row from the signed receipt already on disk.
+///
+/// The receipt was accepted once and the peer signed it; rebuilding only
+/// restores the row that recorded it. The next handshake still re-checks the
+/// peer's key against the pin.
+#[tauri::command]
+pub(super) async fn beta_peer_repair_pairing(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    claim_id: Uuid,
+) -> Result<PeerMember, Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state
+            .host
+            .repair_peer_pairing(&state.owner, profile_id, claim_id)
+    })
+    .await
+}
+
 /// Hand one signed invitation to one already-discovered device.
 ///
-/// The user's click is the authorization for the send. The address is dialed
-/// with the candidate's own fingerprint as the pin, so the secret only reaches
+/// The user's click is the authorization for the send. The address is dialed/// with the candidate's own fingerprint as the pin, so the secret only reaches
 /// the device the user picked. Delivery is not acceptance: the recipient still
 /// decides on its own side.
 #[tauri::command]

@@ -143,6 +143,11 @@ pub enum PeerJoinState {
     Accepted,
     Ready,
     Revoked,
+    /// The join left verified evidence behind but the member row it refers to
+    /// is gone. Nothing was revoked — the row simply is not there — and a command
+    /// can rebuild it from the signed receipt. Reporting this as `Revoked` told
+    /// the user a pairing they could repair was permanently dead.
+    NeedsRepair,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +167,9 @@ pub enum PeerInvitationState {
     Ready,
     Expired,
     Revoked,
+    /// Its claim still holds a signed ready receipt, but the member row that
+    /// receipt points at is gone. Recoverable, unlike `Revoked`.
+    NeedsRepair,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -181,4 +189,25 @@ pub struct PeerMember {
     pub generation: u64,
     pub revoked: bool,
     pub state: PeerJoinState,
+}
+
+/// One pairing whose evidence is on disk but whose member row is gone.
+///
+/// This is the state a real device reached after a delete that predates the
+/// history fix: `peer_pending` still holds a signed `ready` receipt, so the join
+/// is provable, but `peer_members` has no row and every sync is refused. The page
+/// needs to show it as repairable and offer both outcomes — rebuild from the
+/// receipt, or clear it for good.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerPairingRepair {
+    pub claim_id: Uuid,
+    pub profile_id: ProfileId,
+    /// The device on the other side of this pairing, as recorded in the
+    /// evidence: the joiner when this Host was the issuer, the issuer otherwise.
+    pub peer_device_id: DeviceId,
+    /// True when the completed receipt is present. Only then can the row be
+    /// rebuilt without the peer being online, because the issuer signed the
+    /// binding the row has to match.
+    pub can_rebuild: bool,
 }

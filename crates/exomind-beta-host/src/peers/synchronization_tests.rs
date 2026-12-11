@@ -347,7 +347,7 @@ async fn relayed_source_requires_current_carrier_endorsement_fixed_key_and_no_re
         .unwrap();
     assert!(matches!(
         r.a.peer_source_cursor(&s, &sender, reverse),
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     assert_eq!(facts(&r.a, r.p).len(), 3);
     let a = third
@@ -361,7 +361,7 @@ async fn relayed_source_requires_current_carrier_endorsement_fixed_key_and_no_re
         .unwrap();
     assert!(matches!(
         third.peer_import_source_page(&c, &receiver, offer, &page),
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     drop((c, s, listening));
     stop(third).await;
@@ -613,7 +613,7 @@ async fn signed_origin_export_requalifies_its_live_channel_and_revocation_before
         .unwrap();
     assert!(matches!(
         r.a.peer_export_signed_origin_page(&s, &scope, &OriginPageQuery::default()),
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     assert_eq!(receipt_count(&r.a), 3);
     drop((c, s, listening));
@@ -703,7 +703,7 @@ async fn signed_origin_import_authenticates_before_atomic_admission_and_rechecks
         .unwrap();
     assert!(matches!(
         r.b.peer_import_signed_origin_page(&c, &scope, &rest),
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     assert_eq!(facts(&r.b, r.p).len(), 1);
     assert_eq!(receipt_count(&r.b), 0);
@@ -1287,11 +1287,11 @@ async fn revocation_after_hello_blocks_the_in_flight_page_before_any_core_commit
     io.send(&Message::SourceOfferPage { signed }).await.unwrap();
     assert!(matches!(
         io.read().await,
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     assert!(matches!(
         serving.await.unwrap(),
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     assert!(facts(&r.b, r.p).is_empty());
     assert_eq!(receipt_count(&r.b), 0);

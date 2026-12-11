@@ -630,8 +630,7 @@ pub(super) fn routes(connection: &Connection) -> Result<Vec<Route>, HostError> {
     }
     Ok(output)
 }
-pub(super) fn save_route(connection: &Connection, route: &Route) -> Result<(), HostError> {
-    validate(connection)?;
+pub(super) fn save_route(connection: &Connection, route: &Route) -> Result<(), HostError> {    validate(connection)?;
     validate_endpoints(&route.endpoints)?;
     let exists: bool = connection
         .query_row(
@@ -663,5 +662,38 @@ pub(super) fn save_route(connection: &Connection, route: &Route) -> Result<(), H
         return Err(HostError::InvalidRequest);
     }
     connection.execute("INSERT INTO peer_network_routes VALUES(?1,?2,?3) ON CONFLICT(profile_id,device_id) DO UPDATE SET endpoints=excluded.endpoints",params![route.profile.to_string(),route.device.to_string(),encoded]).map_err(unavailable)?;
+    Ok(())
+}
+/// Drops the saved routes for one device and keeps the stored budget in step.
+///
+/// `peer_network_settings.route_count` carries a CHECK tying it to the real row
+/// count, so a delete that skips it leaves a database that fails every later
+/// validation. The caller may also call [`recount_routes`]; doing it here keeps
+/// each caller from having to remember.
+pub(super) fn delete_route(
+    connection: &Connection,
+    profile: ProfileId,
+    device: DeviceId,
+) -> Result<(), HostError> {
+    connection
+        .execute(
+            "DELETE FROM peer_network_routes WHERE profile_id=?1 AND device_id=?2",
+            params![profile.to_string(), device.to_string()],
+        )
+        .map_err(unavailable)?;
+    recount_routes(connection)
+}
+/// Recomputes `route_count` from the route table itself. A delete that misses a
+/// row, or a crash between the two writes, then still converges on a state the
+/// validation accepts.
+pub(super) fn recount_routes(connection: &Connection) -> Result<(), HostError> {
+    connection
+        .execute(
+            "UPDATE peer_network_settings
+                SET route_count=(SELECT count(*) FROM peer_network_routes)
+              WHERE singleton=1",
+            [],
+        )
+        .map_err(unavailable)?;
     Ok(())
 }

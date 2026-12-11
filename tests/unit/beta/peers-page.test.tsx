@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { BetaPeersPage } from '@/beta/BetaPeersPage';
 import { BetaApiError } from '@/beta/api-error';
@@ -25,7 +25,10 @@ function peers(){return{
   inspectInvitation:vi.fn(async()=>({profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),expires_at_ms:Date.now()+20_000,compatible:true,endpoints:[]})),
   joinInvitation:vi.fn<BetaPeersClient['joinInvitation']>(async()=>({profile_id:P,peer_device_id:B,state:'pending'})),
   sync:vi.fn(async()=>{}),revoke:vi.fn(async()=>{}),
+  forgetPairing:vi.fn<NonNullable<BetaPeersClient['forgetPairing']>>(async()=>{}),
   greetAddress:vi.fn<NonNullable<BetaPeersClient['greetAddress']>>(async(address)=>({address,device_id:B,fingerprint_sha256:'b'.repeat(64),service_version:'v2',schema:11})),
+  pairingCheck:vi.fn<NonNullable<BetaPeersClient['pairingCheck']>>(async()=>[]),
+  repairPairing:vi.fn<NonNullable<BetaPeersClient['repairPairing']>>(async()=>{}),
 } satisfies BetaPeersClient;}
 const props={profileId:Q,profileName:'原档案Q',runtimeId:R,deviceId:D};
 
@@ -843,5 +846,51 @@ describe('A typed address reaches devices that broadcast cannot',()=>{
     delete legacy.greetAddress;
     render(<BetaPeersPage {...props} peers={legacy as BetaPeersClient} onJoined={vi.fn(async()=>{})}/>);
     expect(screen.queryByTestId('beta-greet-address')).not.toBeInTheDocument();
+  });
+});
+
+describe('A pairing that is provable but incomplete',()=>{
+  it('offers to rebuild the member row from the receipt already on disk',async()=>{
+    const client=peers();
+    const claim='c1a1a1a1-1111-4111-8111-111111111111';
+    client.pairingCheck!.mockResolvedValue([{claim_id:claim,profile_id:Q,peer_device_id:B,can_rebuild:true}]);
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    const card=await screen.findByTestId('beta-pairing-repairs');
+    // The label shortens the id on purpose; what matters is that the card names
+    // the peer at all rather than showing an anonymous "a pairing".
+    expect(card).toHaveTextContent('对方设备');
+    expect(card).toHaveTextContent(B.slice(0,8));
+    // The explanation has to say why rebuilding is safe, or the button reads as
+    // an unexplained authorization grant.
+    expect(card).toHaveTextContent('仍会核对身份指纹');
+    fireEvent.click(within(card).getByTestId(`beta-repair-${claim}`));
+    await waitFor(()=>expect(client.repairPairing).toHaveBeenCalledWith(Q,claim));
+    await waitFor(()=>expect(client.status).toHaveBeenCalledTimes(2));
+  });
+  it('offers only the clear action when the receipt cannot rebuild the row',async()=>{
+    const client=peers();
+    const claim='c2a2a2a2-2222-4222-8222-222222222222';
+    client.pairingCheck!.mockResolvedValue([{claim_id:claim,profile_id:Q,peer_device_id:B,can_rebuild:false}]);
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    const card=await screen.findByTestId('beta-pairing-repairs');
+    // Promising a rebuild the Host refused would strand the user on a button
+    // that always fails.
+    expect(within(card).queryByTestId(`beta-repair-${claim}`)).not.toBeInTheDocument();
+    fireEvent.click(within(card).getByTestId(`beta-clear-${claim}`));
+    await waitFor(()=>expect(client.forgetPairing).toHaveBeenCalledWith(Q,B));
+  });
+  it('shows nothing when every pairing is whole',async()=>{
+    const client=peers();
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    await waitFor(()=>expect(client.pairingCheck).toHaveBeenCalled());
+    expect(screen.queryByTestId('beta-pairing-repairs')).not.toBeInTheDocument();
+  });
+  it('hides the section when the host cannot report repairs',async()=>{
+    const client=peers();
+    const legacy={...client} as Partial<BetaPeersClient>;
+    delete legacy.pairingCheck;
+    render(<BetaPeersPage {...props} peers={legacy as BetaPeersClient} onJoined={vi.fn(async()=>{})}/>);
+    await waitFor(()=>expect(client.status).toHaveBeenCalled());
+    expect(screen.queryByTestId('beta-pairing-repairs')).not.toBeInTheDocument();
   });
 });

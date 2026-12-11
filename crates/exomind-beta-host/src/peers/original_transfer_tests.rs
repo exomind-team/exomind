@@ -1694,11 +1694,11 @@ async fn source_revocation_between_chunks_prevents_any_verified_receipt() {
     .unwrap();
     assert!(matches!(
         io.read().await,
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     assert!(matches!(
         serving.await.unwrap(),
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     drop(io);
     drop(listener);

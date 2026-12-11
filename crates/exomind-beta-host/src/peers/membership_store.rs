@@ -374,12 +374,81 @@ pub(super) fn member(
     }
     Ok(member)
 }
+/// What a pending row knows about the member it should be backed by.
+///
+/// Read by the pairing check so a page can tell "this pairing is complete" from
+/// "the receipt is here but its member row is gone". `ready` is true only when the
+/// completed receipt (`$.ready.claim_receipt`) is present — an in-flight row has
+/// nothing to rebuild from yet.
+pub(super) struct PendingLink {
+    pub claim_id: Uuid,
+    pub ready: bool,
+    pub joiner_device_id: exomind_core::DeviceId,
+    pub issuer_device_id: exomind_core::DeviceId,
+}
+pub(super) fn member_pending_link(
+    connection: &Connection,
+    profile: exomind_core::ProfileId,
+    joiner: exomind_core::DeviceId,
+) -> Result<Option<PendingLink>, HostError> {
+    // One bounded read. The JSON paths are the same two the evidence readers
+    // use; keeping them here in SQL avoids loading every pending body just to
+    // answer a yes/no question.
+    let mut statement = connection
+        .prepare(
+            "SELECT CASE WHEN length(id)=36 THEN id END,
+                    json_extract(body,'$.ready.claim_receipt.evidence.profile_id'),
+                    json_extract(body,'$.receipt.evidence.joiner_device_id'),
+                    json_extract(body,'$.receipt.evidence.issuer.device_id'),
+                    json_extract(body,'$.ready') IS NOT NULL
+               FROM peer_pending
+              WHERE json_extract(body,'$.receipt.evidence.profile_id')=?1
+                AND json_extract(body,'$.receipt.evidence.joiner_device_id')=?2
+              LIMIT 2",
+        )
+        .map_err(unavailable)?;
+    let mut rows = statement
+        .query(params![profile.to_string(), joiner.to_string()])
+        .map_err(unavailable)?;
+    let mut found: Option<PendingLink> = None;
+    while let Some(row) = rows.next().map_err(unavailable)? {
+        if found.is_some() {
+            // Two completed joins for one profile+joiner is a state the join
+            // paths never write; do not guess which one governs.
+            return Err(HostError::PeerMembershipRecoveryRequired);
+        }
+        let id: Option<String> = row.get(0).map_err(corrupt)?;
+        let ready: bool = row.get(4).map_err(corrupt)?;
+        let joiner_text: Option<String> = row.get(2).map_err(corrupt)?;
+        let issuer_text: Option<String> = row.get(3).map_err(corrupt)?;
+        found = Some(PendingLink {
+            claim_id: id
+                .ok_or(HostError::PeerMembershipRecoveryRequired)?
+                .parse()
+                .map_err(|_| HostError::PeerMembershipRecoveryRequired)?,
+            ready,
+            joiner_device_id: joiner_text
+                .ok_or(HostError::PeerMembershipRecoveryRequired)?
+                .parse()
+                .map_err(|_| HostError::PeerMembershipRecoveryRequired)?,
+            issuer_device_id: issuer_text
+                .ok_or(HostError::PeerMembershipRecoveryRequired)?
+                .parse()
+                .map_err(|_| HostError::PeerMembershipRecoveryRequired)?,
+        });
+    }
+    Ok(found)
+}
 pub(super) fn validate_member(member: &PeerMember) -> Result<(), HostError> {
     // `Revoked` must be accepted here: `revoke_peer_member` writes
     // `revoked = true` and stores the row, so rejecting it on read turned a
     // revoke into an unreadable member table (`PeerMembershipRecoveryRequired`)
     // for every subsequent status/join call. The revoked flag, not the enum,
     // is what gates re-joining today; deleting the row is `remove_peer_member`.
+    //
+    // `NeedsRepair` is deliberately NOT storable: it describes a *missing* row
+    // whose evidence still exists, so a row claiming it would contradict
+    // itself. It is computed by `peer_join_status` and never written.
     if super::transport::PeerPin::from_sha256(&member.pin).is_err()
         || member.generation == 0
         || member.generation > i64::MAX as u64
@@ -594,8 +663,28 @@ pub(super) fn save_invitation(
 /// rows refuses every later join with "recovery required" and offers the user
 /// no control, so they have to be reachable from a real command.
 ///
-/// Membership, sync watermarks, routes and fact data are untouched.
+/// This clears join evidence, the device's topology (connections, endpoints,
+/// its environment and routes) and nothing else. Membership rows, sync
+/// watermarks (`peer_sync_ack`) and fact data are untouched: the watermarks say
+/// how much of each origin has been received, which a re-pairing must not
+/// forget or it would replay history the peer already sent.
 pub(super) fn forget_join_history(
+    connection: &Connection,
+    local_device: exomind_core::DeviceId,
+    profile: exomind_core::ProfileId,
+    device: exomind_core::DeviceId,
+) -> Result<(), HostError> {
+    delete_join_evidence(connection, profile, device)?;
+    super::connection_store::forget_device_topology_in_tx(
+        connection,
+        local_device,
+        profile,
+        device,
+    )
+}
+/// Removes the claim, pending and orphaned-invitation rows for one pairing.
+/// Split out so the two delete paths share exactly one definition of "history".
+fn delete_join_evidence(
     connection: &Connection,
     profile: exomind_core::ProfileId,
     device: exomind_core::DeviceId,
@@ -632,47 +721,32 @@ pub(super) fn forget_join_history(
         .map_err(unavailable)?;
     Ok(())
 }
-/// Removes the current member row so the device may pair again. Immutable join
-/// history is left intact on purpose; see `remove_peer_member`.
+/// Removes the current member row so the device may pair again, along with the
+/// join evidence and topology that would otherwise outlive it.
 pub(super) fn delete_member(
     connection: &Connection,
+    local_device: exomind_core::DeviceId,
     profile: exomind_core::ProfileId,
     device: exomind_core::DeviceId,
 ) -> Result<(), HostError> {
-    // Deleting a pairing has to mean the pairing is gone. The member row is
-    // what the page draws, but claim and pending rows are what the Host reads
-    // when deciding whether history blocks a fresh pairing — leaving them
-    // behind would refuse the next attempt while the page shows nothing to
-    // remove, which is a dead end with no control that could clear it.
-    let profile_text = profile.to_string();
-    let device_text = device.to_string();
-    // Evidence lives at two different paths depending on how far the join got:
-    // a claim that received its receipt stores it under `$.ready.claim_receipt`,
-    // an in-flight one under `$.receipt`. Matching only one path silently
-    // leaves rows behind — the same dead end in a different disguise — so both
-    // are checked, and `member_has_history` in this module must stay in step.
-    for table in ["peer_claims", "peer_pending"] {
-        for path in EVIDENCE_PATHS {
-            connection
-                .execute(
-                    &format!(
-                        "DELETE FROM {table}
-                          WHERE json_extract(body,'{path}.profile_id')=?1
-                            AND (json_extract(body,'{path}.joiner_device_id')=?2
-                              OR json_extract(body,'{path}.issuer.device_id')=?2)"
-                    ),
-                    params![profile_text, device_text],
-                )
-                .map_err(unavailable)?;
-        }
-    }
+    // Deleting a pairing has to mean the pairing is gone. The member row is what
+    // the page draws, but claim and pending rows are what the Host reads when
+    // deciding whether history blocks a fresh pairing, and the topology rows are
+    // what it still offers to dial. Leaving any of them behind shows the user
+    // something to act on that cannot work — a dead end with no control.
+    //
+    // Evidence lives at two different paths depending on how far the join got: a
+    // claim that received its receipt stores it under `$.ready.claim_receipt`, an
+    // in-flight one under `$.receipt`. Matching only one path silently leaves
+    // rows behind, so both are checked and `member_has_history` stays in step.
+    delete_join_evidence(connection, profile, device)?;
     connection
         .execute(
             "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
-            params![profile_text, device_text],
+            params![profile.to_string(), device.to_string()],
         )
         .map_err(unavailable)?;
-    Ok(())
+    super::connection_store::forget_device_topology_in_tx(connection, local_device, profile, device)
 }
 pub(super) fn save_claim(connection: &Connection, row: &StoredClaim) -> Result<(), HostError> {
     connection.execute("INSERT INTO peer_claims VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![row.binding.claim_id.to_string(),row.binding.invitation_id.to_string(),encode(row)?]).map_err(unavailable)?;

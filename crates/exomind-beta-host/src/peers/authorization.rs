@@ -77,11 +77,22 @@ fn ready_member(
     device: DeviceId,
     pin: PeerPin,
 ) -> Result<PeerMember, HostError> {
+    // Each refusal gets its own error so a failed sync can say which one it hit.
+    // They all still *mean* denied — the wire mappings group them — but the
+    // local status has to distinguish "someone deleted this pairing here" from
+    // "the peer was revoked" or "a different key answered at that address",
+    // because each needs a different next step from the user.
     let member = store::member(&resources.persistence.auth, profile, device)?
-        .ok_or(HostError::PeerMembershipDenied)?
+        .ok_or(HostError::PeerMemberMissing)?
         .record;
-    if member.revoked || member.state != PeerJoinState::Ready || member.pin != pin.as_sha256() {
-        return Err(HostError::PeerMembershipDenied);
+    if member.revoked {
+        return Err(HostError::PeerMemberRevoked);
+    }
+    if member.state != PeerJoinState::Ready {
+        return Err(HostError::PeerMemberNotReady);
+    }
+    if member.pin != pin.as_sha256() {
+        return Err(HostError::PeerMemberPinMismatch);
     }
     Ok(member)
 }
@@ -226,7 +237,7 @@ impl BetaHost {
         if qualified.remote.generation != scope.member_generation
             || qualified.local_generation != scope.local_generation
         {
-            return Err(HostError::PeerMembershipDenied);
+            return Err(HostError::PeerMemberGenerationStale);
         }
         Ok(qualified)
     }
@@ -344,6 +355,16 @@ impl BetaHost {
             },
         )
     }
+}
+
+#[cfg(test)]
+pub(super) fn ready_member_for_test(
+    resources: &Resources,
+    profile: ProfileId,
+    device: DeviceId,
+    pin: PeerPin,
+) -> Result<PeerMember, HostError> {
+    ready_member(resources, profile, device, pin)
 }
 
 #[cfg(test)]

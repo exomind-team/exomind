@@ -398,6 +398,80 @@ pub(super) fn list_environments(
     Ok(load_validated_state(connection)?.0)
 }
 
+/// Removes every topology projection of one device: its endpoint rows, its
+/// connections, its environment when nothing else references it, and its saved
+/// routes.
+///
+/// This exists because those rows cannot be refreshed once the pairing is gone.
+/// `save_authenticated_peer_routes` refuses to write without a Ready member, so a
+/// route that outlives its membership is a frozen address the page keeps
+/// offering and every dial fails against — the "pairing that cannot be deleted"
+/// users hit. Deleting a pairing has to take them, or the delete is cosmetic.
+///
+/// `local_device` is accepted for symmetry with the reconciler and to reject a
+/// caller that asks to wipe its own topology; no row is written for it.
+pub(super) fn forget_device_topology(
+    connection: &mut Connection,
+    local_device: DeviceId,
+    profile: exomind_core::ProfileId,
+    device: DeviceId,
+) -> Result<(), HostError> {
+    if device == local_device || device.to_string().len() != 36 {
+        return Err(HostError::InvalidRequest);
+    }
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(unavailable)?;
+    forget_device_topology_in_tx(&tx, local_device, profile, device)?;
+    tx.commit().map_err(unavailable)
+}
+
+/// The transactional half of [`forget_device_topology`], so a membership delete
+/// and its topology cleanup commit together or not at all.
+pub(super) fn forget_device_topology_in_tx(
+    connection: &Connection,
+    local_device: DeviceId,
+    profile: exomind_core::ProfileId,
+    device: DeviceId,
+) -> Result<(), HostError> {
+    if device == local_device {
+        return Err(HostError::InvalidRequest);
+    }
+    let device_text = device.to_string();
+    // Endpoints first: they carry the foreign key to the connection rows that
+    // are about to go. `peer_connection_endpoints.connection_id` has no
+    // ON DELETE action, so deleting the parent first would trip the constraint.
+    connection
+        .execute(
+            "DELETE FROM peer_connection_endpoints
+              WHERE connection_id IN (SELECT connection_id FROM peer_connections WHERE remote_device_id=?1)",
+            [&device_text],
+        )
+        .map_err(unavailable)?;
+    connection
+        .execute(
+            "DELETE FROM peer_connections WHERE remote_device_id=?1",
+            [&device_text],
+        )
+        .map_err(unavailable)?;
+    // A device can hold several connections sharing one environment row. The
+    // row may only go when the last reference does, or the survivors point at
+    // nothing and every topology read fails validation.
+    connection
+        .execute(
+            "DELETE FROM peer_environments
+              WHERE device_id=?1
+                AND NOT EXISTS (SELECT 1 FROM peer_connections WHERE remote_device_id=?1)",
+            [&device_text],
+        )
+        .map_err(unavailable)?;
+    super::network_store::delete_route(connection, profile, device)?;
+    // `delete_route` recounts the budget itself: `route_count` carries a CHECK
+    // tying it to the real row count, so leaving it stale would make every later
+    // validation fail.
+    Ok(())
+}
+
 pub(super) fn list_connections(connection: &Connection) -> Result<Vec<PeerConnection>, HostError> {
     Ok(load_validated_state(connection)?.1)
 }

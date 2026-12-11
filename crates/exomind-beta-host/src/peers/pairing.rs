@@ -46,9 +46,14 @@ enum Rejection {
 impl Rejection {
     fn of(error: &HostError) -> Self {
         match error {
-            HostError::PeerMembershipDenied | HostError::Unauthorized | HostError::Forbidden => {
-                Self::Denied
-            }
+            HostError::PeerMembershipDenied
+            | HostError::Unauthorized
+            | HostError::Forbidden
+            | HostError::PeerMemberMissing
+            | HostError::PeerMemberRevoked
+            | HostError::PeerMemberPinMismatch
+            | HostError::PeerMemberNotReady
+            | HostError::PeerMemberGenerationStale => Self::Denied,
             HostError::PeerMembershipConflict => Self::Conflict,
             HostError::PeerInvitationExpired => Self::Expired,
             HostError::PeerInvitationRevoked => Self::Revoked,

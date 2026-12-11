@@ -72,6 +72,32 @@ function failureNextStep(code: string): string {
   }
 }
 
+/** What a membership issue means for the user, in actionable words. The Host
+ * distinguishes these so the page does not have to guess: each one has a
+ * different way out, and showing a generic "denied" would hide the only one that
+ * applies. */
+function memberIssueDetail(issue: string): string {
+  switch (issue) {
+    case 'member_missing': return '本机没有这台设备的成员记录';
+    case 'member_revoked': return '这台设备的授权已撤销';
+    case 'member_pin_mismatch': return '对方出示的身份与记录的指纹不一致';
+    case 'member_not_ready': return '这次配对还没有双方确认完成';
+    case 'member_generation_stale': return '授权在连接期间发生了变化';
+    default: return '成员资格当前不可用';
+  }
+}
+
+function memberIssueNextStep(issue: string): string {
+  switch (issue) {
+    case 'member_missing': return '用已有收据重建这台设备的成员记录；做不到就删除配对后重新配对。';
+    case 'member_revoked': return '要恢复同步，先删除配对，再用对方的新邀请加入。';
+    case 'member_pin_mismatch': return '核对地址是否指向了别的设备；对方重装过就先删除配对再重新加入。';
+    case 'member_not_ready': return '在对方设备上确认这次配对；一直没确认可以取消后重发。';
+    case 'member_generation_stale': return '刷新后重试；仍然失败就重新配对。';
+    default: return '先刷新；仍然失败就删除配对后重新配对。';
+  }
+}
+
 /** Derive the stage timeline from what the Host actually reported.
  *
  * This is deliberately conservative. A stage only reads `ok` when the Host's
@@ -85,6 +111,7 @@ export function peerStages(peer: BetaPeer): StageRow[] {
   const synced = peer.event_sync === 'complete';
   const hasRoute = peer.endpoints.length > 0;
   const failedCode = peer.last_error_code ?? null;
+  const issue = peer.member_issue ?? null;
 
   const discovery: StageRow = {
     id: 'discovery', status: 'ok', at: null,
@@ -98,11 +125,16 @@ export function peerStages(peer: BetaPeer): StageRow[] {
   const identity: StageRow = revoked
     ? { id: 'identity', status: 'ok', detail: '指纹已核对', at: null }
     : { id: 'identity', status: pending ? 'not_started' : 'ok', detail: '指纹与本机记录一致', at: peer.alias_confirmed_at_ms ?? null };
-  const membership: StageRow = revoked
-    ? { id: 'membership', status: 'failed', detail: '已撤销：同步停止，记录仍在', next: '要重新配对，先删除这条记录，再用对方的邀请加入。', at: null }
-    : ready
-      ? { id: 'membership', status: 'ok', detail: '双方已接受', at: null }
-      : { id: 'membership', status: 'running', detail: '等待对方接受', next: '在对方设备上确认这次配对；一直没确认可以取消后重发。', at: null };
+  // The membership stage names the Host's own reason when it reports one. Only
+  // falling back to the coarse `member_state` when it does not keeps a future
+  // issue from being silently flattened into "pending".
+  const membership: StageRow = issue
+    ? { id: 'membership', status: 'failed', detail: memberIssueDetail(issue), at: null, next: memberIssueNextStep(issue) }
+    : revoked
+      ? { id: 'membership', status: 'failed', detail: '已撤销：同步停止，记录仍在', next: '要重新配对，先删除这条记录，再用对方的邀请加入。', at: null }
+      : ready
+        ? { id: 'membership', status: 'ok', detail: '双方已接受', at: null }
+        : { id: 'membership', status: 'running', detail: '等待对方接受', next: '在对方设备上确认这次配对；一直没确认可以取消后重发。', at: null };
   const route: StageRow = hasRoute
     ? { id: 'route', status: 'ok', detail: '已保存可拨号地址', at: null }
     : { id: 'route', status: 'not_started', detail: '尚未保存路由', at: null };

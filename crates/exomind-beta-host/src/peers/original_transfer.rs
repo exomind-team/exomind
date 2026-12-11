@@ -132,6 +132,11 @@ impl Rejection {
             HostError::Unauthorized
             | HostError::Forbidden
             | HostError::PeerMembershipDenied
+            | HostError::PeerMemberMissing
+            | HostError::PeerMemberRevoked
+            | HostError::PeerMemberPinMismatch
+            | HostError::PeerMemberNotReady
+            | HostError::PeerMemberGenerationStale
             | HostError::Core(CoreError::ScopeMismatch | CoreError::OriginalAccessDenied) => {
                 Self::Denied
             }

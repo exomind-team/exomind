@@ -326,6 +326,16 @@ fn live_invitation_status(
         }
         match current_member(connection, &claim.receipt.evidence) {
             Ok(_) => {}
+            Err(HostError::PeerMembershipRecoveryRequired) if claim.ready.is_some() => {
+                // Same distinction the join status makes: the evidence is still
+                // signed and complete, only the row is gone. Reporting the
+                // invitation as revoked would tell the user it can never be used
+                // again, when one command restores it.
+                result.state = PeerInvitationState::NeedsRepair;
+                result.remote_ready_observed = false;
+            }
+            // `current_member` reports a missing row as recovery-required, but a
+            // denial for every other mismatch; both keep the old meaning here.
             Err(HostError::PeerMembershipDenied) => {
                 result.state = PeerInvitationState::Revoked;
                 result.remote_ready_observed = false;
@@ -1017,6 +1027,15 @@ impl BetaHost {
                             PeerJoinState::Accepted
                         }
                     }
+                    // A missing row whose evidence is still signed by the issuer
+                    // is repairable, not revoked: nothing was taken away, the row
+                    // simply is not there. Saying `Revoked` told the user a
+                    // pairing they could rebuild was permanently dead.
+                    Err(HostError::PeerMembershipRecoveryRequired)
+                        if pending.ready.is_some() =>
+                    {
+                        PeerJoinState::NeedsRepair
+                    }
                     Err(HostError::PeerMembershipDenied) => PeerJoinState::Revoked,
                     Err(error) => return Err(error),
                 }
@@ -1041,10 +1060,158 @@ impl BetaHost {
                     PeerJoinState::Claimed
                 }
             }
+            Err(HostError::PeerMembershipRecoveryRequired) if claim.ready.is_some() => {
+                PeerJoinState::NeedsRepair
+            }
             Err(HostError::PeerMembershipDenied) => PeerJoinState::Revoked,
             Err(error) => return Err(error),
         };
         Ok(status(&claim.receipt.evidence, state))
+    }
+    /// Lists pairings whose signed evidence survives but whose member row does
+    /// not. Read-only: it changes nothing, so a page can offer the repair
+    /// without having already performed it.
+    pub fn peer_pairing_check(
+        &self,
+        owner: &Session,
+        profile: ProfileId,
+    ) -> Result<Vec<PeerPairingRepair>, HostError> {
+        let state = self.active_state()?;
+        self.owner(owner)?;
+        let r = crate::resources(&state)?;
+        r.core.local_human(profile)?;
+        store::validate(&r.persistence.auth)?;
+        let mut output = Vec::new();
+        // The joiner side: this Host joined someone else's profile. That is the
+        // shape the desktop was left in, so it is the one that must be reported.
+        let Some(link) = store::member_pending_link(&r.persistence.auth, profile, self.device_id)?
+        else {
+            return Ok(output);
+        };
+        if store::member(&r.persistence.auth, profile, link.issuer_device_id)?.is_some() {
+            return Ok(output);
+        }
+        output.push(PeerPairingRepair {
+            claim_id: link.claim_id,
+            profile_id: profile,
+            peer_device_id: link.issuer_device_id,
+            can_rebuild: link.ready,
+        });
+        Ok(output)
+    }
+    /// Rebuilds a member row from the signed receipt already on disk.
+    ///
+    /// This is not a new authorization: the evidence is the issuer's signature
+    /// over the joiner's pin, capabilities and generation, and it was accepted
+    /// once already. Rebuilding only restores the row that recorded it. The next
+    /// real handshake still re-checks the peer's key against the pin, so a
+    /// mistyped or replaced device cannot ride on a stale row.
+    pub fn repair_peer_pairing(
+        &self,
+        owner: &Session,
+        profile: ProfileId,
+        claim_id: Uuid,
+    ) -> Result<PeerMember, HostError> {
+        let mut state = self.active_state()?;
+        self.owner(owner)?;
+        let r = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        r.core.local_human(profile)?;
+        let wall_ms = self.clock.sample()?.wall_ms;
+        let tx = store::transaction(&mut r.persistence.auth)?;
+        let pending = store::pending(&tx, claim_id)?.ok_or(HostError::NotFound)?;
+        validate_pending(&pending, claim_id)?;
+        let receipt = pending
+            .receipt
+            .clone()
+            .ok_or(HostError::PeerMembershipRecoveryRequired)?;
+        // A row is only rebuildable once the join completed. An in-flight join
+        // has a claim but no signed ready receipt, so there is nothing to prove
+        // the peer ever accepted the terms.
+        let ready = pending
+            .ready
+            .as_ref()
+            .ok_or(HostError::PeerMembershipRecoveryRequired)?;
+        if ready.claim_receipt != receipt
+            || receipt.evidence.profile_id != profile
+            || pending.binding.joiner_device_id != self.device_id
+        {
+            return Err(HostError::PeerMembershipDenied);
+        }
+        let evidence = &receipt.evidence;
+        // A row that is still there governs the pairing. Repair must never be a
+        // way to overwrite a live authorization with an older receipt. A row that
+        // already *is* what this receipt describes is not a conflict: the repair
+        // is simply already done, and answering with an error would make the
+        // page report a failure for a state that is exactly what was asked for.
+        let already = |device| -> Result<bool, HostError> {
+            match store::member(&tx, profile, device)? {
+                None => Ok(false),
+                Some(existing)
+                    if existing.claim_id == Some(claim_id)
+                        && !existing.record.revoked
+                        && existing.record.state == PeerJoinState::Ready =>
+                {
+                    Ok(true)
+                }
+                Some(_) => Err(HostError::PeerMembershipConflict),
+            }
+        };
+        let local_present = already(evidence.joiner_device_id)?;
+        let issuer_present = already(evidence.issuer.device_id)?;
+        if local_present && issuer_present {
+            let existing = store::member(&tx, profile, evidence.issuer.device_id)?
+                .ok_or(HostError::PeerMembershipRecoveryRequired)?;
+            let restored = existing.record;
+            tx.commit().map_err(store::unavailable)?;
+            return Ok(restored);
+        }
+        let local = StoredMember {
+            record: PeerMember {
+                profile_id: profile,
+                device_id: evidence.joiner_device_id,
+                pin: evidence.joiner_pin.clone(),
+                capabilities: evidence.capabilities,
+                generation: pending
+                    .local_generation
+                    .unwrap_or(evidence.generation),
+                revoked: false,
+                state: PeerJoinState::Ready,
+            },
+            claim_id: Some(claim_id),
+        };
+        let issuer = StoredMember {
+            record: PeerMember {
+                profile_id: profile,
+                device_id: evidence.issuer.device_id,
+                pin: evidence.issuer.fingerprint_sha256.clone(),
+                // The issuer granted the joiner the offer's capabilities. It is
+                // the issuer's own side of the record, and `pending_members`
+                // requires it to hold full rights, so rebuilding anything less
+                // would make the rebuilt state fail its own reader. This matches
+                // what `finish_peer_join_verified` writes.
+                capabilities: PeerCapabilities::FULL,
+                generation: pending
+                    .issuer_generation
+                    .ok_or(HostError::PeerMembershipRecoveryRequired)?,
+                revoked: false,
+                state: PeerJoinState::Ready,
+            },
+            claim_id: Some(claim_id),
+        };
+        store::save_member_for_device(&tx, &local, self.device_id)?;
+        store::save_member_for_device(&tx, &issuer, self.device_id)?;
+        // Routes only ever get written while a Ready member exists, so a
+        // repaired pairing needs its topology re-projected before the page can
+        // show what it can dial. This also restores the environment row that a
+        // delete took with it.
+        super::connection_store::reconcile_current_topology_in_tx(
+            &tx,
+            self.device_id,
+            wall_ms,
+        )?;
+        let restored = issuer.record;
+        tx.commit().map_err(store::unavailable)?;
+        Ok(restored)
     }
     pub fn peer_members(
         &self,
@@ -1101,11 +1268,10 @@ impl BetaHost {
     ///
     /// This is deliberately different from `revoke_peer_member`: revoke keeps
     /// the row (and its history) so sync stops without erasing evidence, while
-    /// delete drops the current record so the Host's `local_member` guard no
-    /// longer sees a revoked row and refuses the next join. Immutable join
-    /// history (`peer_claims` / `peer_pending`) is untouched, which is why the
-    /// guard still maps a leftover-history case to recovery rather than a
-    /// silent fresh join.
+    /// delete drops the current record, its join evidence and its topology. That
+    /// last part matters: routes are only written while a Ready member exists, so
+    /// anything left behind is a frozen address the page keeps offering and every
+    /// dial fails against — a pairing that looks present and cannot be removed.
     pub fn remove_peer_member(
         &self,
         owner: &Session,
@@ -1124,18 +1290,18 @@ impl BetaHost {
         if member.record.generation != expected_generation {
             return Err(HostError::PeerMembershipConflict);
         }
-        store::delete_member(&tx, profile, device)?;
+        store::delete_member(&tx, self.device_id, profile, device)?;
         tx.commit().map_err(store::unavailable)?;
         Ok(())
     }
-    /// Clears the join history that a deleted pairing left behind, so the device
-    /// can pair from scratch. `remove_peer_member` needs a member row to delete;
-    /// once that row is gone the page has nothing to act on, while
-    /// `member_has_history` still refuses a fresh join. Without this the only
-    /// way out is editing the database by hand.
+    /// Clears what a deleted pairing left behind, so the device can pair from
+    /// scratch. `remove_peer_member` needs a member row to delete; once that row
+    /// is gone the page has nothing to act on, while `member_has_history` still
+    /// refuses a fresh join. Without this the only way out is editing the
+    /// database by hand.
     ///
-    /// This drops audit rows for a pairing the user has already deleted. It
-    /// does not touch membership, sync watermarks, routes or any fact data.
+    /// This drops evidence for a pairing the user has already deleted, plus its
+    /// topology. Membership rows, sync watermarks and fact data are untouched.
     pub fn forget_peer_pairing(
         &self,
         owner: &Session,
@@ -1154,7 +1320,7 @@ impl BetaHost {
             // would leave the row pointing at rows that no longer exist.
             return Err(HostError::InvalidRequest);
         }
-        store::forget_join_history(&tx, profile, device)?;
+        store::forget_join_history(&tx, self.device_id, profile, device)?;
         tx.commit().map_err(store::unavailable)?;
         Ok(())
     }

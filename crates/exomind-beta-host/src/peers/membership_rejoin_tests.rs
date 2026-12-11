@@ -973,3 +973,298 @@ async fn a_completed_pairing_left_no_history_after_deletion() {
 
     pair.close().await;
 }
+
+/// Deleting a pairing must not leave a route the Host can never refresh.
+///
+/// `save_authenticated_peer_routes` requires a Ready member, so once the row is
+/// gone the route is frozen: the page keeps listing the deleted device's
+/// addresses and every dial fails. The delete has to take the topology with it,
+/// and leave every other device alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_pairing_removes_that_devices_topology_only() {
+    let pair = Pair::new().await;
+    let generation = Pair::member(&pair.a, &pair.oa, pair.profile, pair.b.device_id).generation;
+    // A second peer on the same profile must survive the first one's delete.
+    let other = exomind_core::DeviceId::new();
+    let other_endpoint: std::net::SocketAddr = "192.0.2.99:43344".parse().unwrap();
+    {
+        let mut state = pair.a.active_state().unwrap();
+        let resources = state.resources.as_mut().unwrap();
+        let tx = crate::peers::membership_store::transaction(&mut resources.persistence.auth)
+            .unwrap();
+        crate::peers::membership_store::save_member_for_device(
+            &tx,
+            &crate::peers::membership::StoredMember {
+                record: PeerMember {
+                    profile_id: pair.profile,
+                    device_id: other,
+                    pin: "b".repeat(64),
+                    capabilities: PeerCapabilities::FULL,
+                    generation: 1,
+                    revoked: false,
+                    state: PeerJoinState::Ready,
+                },
+                claim_id: None,
+            },
+            pair.a.device_id,
+        )
+        .unwrap();
+        crate::peers::network_store::save_route(
+            &tx,
+            &crate::peers::network_store::Route {
+                profile: pair.profile,
+                device: other,
+                endpoints: vec![other_endpoint],
+            },
+        )
+        .unwrap();
+        crate::peers::connection_store::reconcile_current_topology_in_tx(
+            &tx,
+            pair.a.device_id,
+            1_000,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    pair.a
+        .remove_peer_member(&pair.oa, pair.profile, pair.b.device_id, generation)
+        .unwrap();
+
+    let state = pair.a.active_state().unwrap();
+    let auth = &state.resources.as_ref().unwrap().persistence.auth;
+    let count = |sql: &str| -> i64 { auth.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_network_routes WHERE profile_id='{}' AND device_id='{}'",
+            pair.profile,
+            pair.b.device_id
+        )),
+        0,
+        "a route left behind a deleted member is a frozen address no one can refresh"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_connections WHERE remote_device_id='{}'",
+            pair.b.device_id
+        )),
+        0
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_environments WHERE device_id='{}'",
+            pair.b.device_id
+        )),
+        0
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_connections WHERE remote_device_id='{other}'"
+        )),
+        1,
+        "the other peer's topology is not part of this delete"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_network_routes WHERE device_id='{other}'"
+        )),
+        1
+    );
+    drop(state);
+
+    // The whole point: the surviving topology still validates.
+    {
+        let state = pair.a.active_state().unwrap();
+        crate::peers::membership_store::validate(&state.resources.as_ref().unwrap().persistence.auth)
+            .expect("the remaining topology is still consistent");
+    }
+
+    pair.close().await;
+}
+
+/// The state a real device reached: a completed join left its `ready` receipt
+/// in `peer_pending`, the member row is gone, and nothing in the UI can act on
+/// it. That is repairable — the receipt is signed by the issuer — so it must
+/// report as repairable rather than as a revocation the user cannot undo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_pending_without_a_member_is_repairable() {
+    let mut pair = Pair::new().await;
+    // The desktop was the joiner here: it holds `peer_pending`, and the member
+    // row it lost is the issuer's (the tablet's). Reproduce that exactly.
+    let issuer = pair.a.device_id;
+    let claim_id = {
+        let state = pair.b.active_state().unwrap();
+        let auth = &state.resources.as_ref().unwrap().persistence.auth;
+        let link = crate::peers::membership_store::member_pending_link(auth, pair.profile, pair.b.device_id)
+            .unwrap()
+            .expect("the completed join left a pending row");
+        assert!(link.ready, "the fixture must have reached Ready");
+        link.claim_id
+    };
+    {
+        let mut state = pair.b.active_state().unwrap();
+        let resources = state.resources.as_mut().unwrap();
+        let tx = crate::peers::membership_store::transaction(&mut resources.persistence.auth)
+            .unwrap();
+        tx.execute(
+            "DELETE FROM peer_members WHERE profile_id=?1 AND device_id=?2",
+            rusqlite::params![pair.profile.to_string(), issuer.to_string()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    // The page must not show "revoked" for something a command can repair.
+    let status = pair
+        .b
+        .peer_join_status(&pair.ob, claim_id)
+        .expect("a repairable pending row is not an error");
+    assert_eq!(
+        status.state,
+        PeerJoinState::NeedsRepair,
+        "a missing member row with valid evidence is repair, not revocation"
+    );
+
+    let repairs = pair
+        .b
+        .peer_pairing_check(&pair.ob, pair.profile)
+        .expect("the check is read-only and owner-scoped");
+    assert_eq!(repairs.len(), 1, "exactly one pairing needs repair");
+    assert_eq!(repairs[0].claim_id, claim_id);
+    assert_eq!(repairs[0].peer_device_id, issuer);
+    assert!(
+        repairs[0].can_rebuild,
+        "a verified receipt is enough to rebuild without the peer being online"
+    );
+
+    pair.b
+        .repair_peer_pairing(&pair.ob, pair.profile, claim_id)
+        .expect("repair uses the evidence already on disk");
+    let restored = Pair::member(&pair.b, &pair.ob, pair.profile, issuer);
+    assert_eq!(restored.state, PeerJoinState::Ready);
+    {
+        // `claim_id` lives on the stored row, not the projection the page reads.
+        let state = pair.b.active_state().unwrap();
+        let stored = crate::peers::membership_store::member(
+            &state.resources.as_ref().unwrap().persistence.auth,
+            pair.profile,
+            issuer,
+        )
+        .unwrap()
+        .expect("the rebuilt row is on disk");
+        assert_eq!(
+            stored.claim_id,
+            Some(claim_id),
+            "the rebuilt row must point at the receipt that justifies it"
+        );
+    }
+    assert_eq!(
+        pair.b
+            .peer_pairing_check(&pair.ob, pair.profile)
+            .unwrap()
+            .len(),
+        0,
+        "a repaired pairing has nothing left to report"
+    );
+
+    pair.close().await;
+}
+
+/// Repair must never be a way to overwrite a live authorization.
+///
+/// A row that is already exactly what the receipt describes is not a conflict:
+/// the repair is simply already done, so the command answers with the row it
+/// would have written. Anything *else* on that `(profile, device)` is a
+/// conflict, because a stale receipt must not replace a newer authorization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repair_refuses_to_overwrite_a_live_member() {
+    let pair = Pair::new().await;
+    let claim_id = {
+        let state = pair.b.active_state().unwrap();
+        let auth = &state.resources.as_ref().unwrap().persistence.auth;
+        crate::peers::membership_store::member_pending_link(auth, pair.profile, pair.b.device_id)
+            .unwrap()
+            .expect("the completed join left a pending row")
+            .claim_id
+    };
+    // The live row is the one this receipt produced: repairing it is a no-op,
+    // not an overwrite.
+    let unchanged = pair
+        .b
+        .repair_peer_pairing(&pair.ob, pair.profile, claim_id)
+        .expect("repairing an already-live pairing reports the row, it does not fail");
+    assert_eq!(unchanged.device_id, pair.a.device_id);
+    assert_eq!(unchanged.state, PeerJoinState::Ready);
+
+    // Now make a *different* row govern the pairing: a later generation is a
+    // newer authorization, and the older receipt must not replace it.
+    {
+        let mut state = pair.b.active_state().unwrap();
+        let resources = state.resources.as_mut().unwrap();
+        let tx = crate::peers::membership_store::transaction(&mut resources.persistence.auth)
+            .unwrap();
+        crate::peers::membership_store::save_member(
+            &tx,
+            &crate::peers::membership::StoredMember {
+                record: PeerMember {
+                    profile_id: pair.profile,
+                    device_id: pair.a.device_id,
+                    // A replaced key: this is what a re-pair with a new device
+                    // certificate looks like.
+                    pin: "c".repeat(64),
+                    capabilities: PeerCapabilities::FULL,
+                    generation: unchanged.generation + 1,
+                    revoked: false,
+                    state: PeerJoinState::Ready,
+                },
+                claim_id: Some(examined_other_claim(claim_id)),
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    assert!(
+        matches!(
+            pair.b
+                .repair_peer_pairing(&pair.ob, pair.profile, claim_id),
+            Err(HostError::PeerMembershipConflict)
+        ),
+        "a stale receipt must not replace the authorization now in force"
+    );
+    pair.close().await;
+}
+
+fn examined_other_claim(current: uuid::Uuid) -> uuid::Uuid {
+    let mut bytes = *current.as_bytes();
+    bytes[15] ^= 0xff;
+    uuid::Uuid::from_bytes(bytes)
+}
+
+/// A missing member row must say so. Folding it into the same
+/// `PeerMembershipDenied` as a revocation leaves the user with no way to tell
+/// "deleted here" from "revoked there".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_member_reports_a_distinct_error_from_a_revocation() {
+    let (a_root, a, oa) = host();
+    let (_b_root, _b, _ob) = host();
+    let profile = {
+        let invitation = issue(&a, &oa);
+        invitation.offer.profile_id
+    };
+    let absent = exomind_core::DeviceId::new();
+    let state = a.active_state().unwrap();
+    let resources = state.resources.as_ref().unwrap();
+    let missing = crate::peers::authorization::ready_member_for_test(
+        resources,
+        profile,
+        absent,
+        crate::peers::PeerPin::from_sha256(&"a".repeat(64)).unwrap(),
+    );
+    assert!(
+        matches!(missing, Err(HostError::PeerMemberMissing)),
+        "an absent row is not a denial of an existing one, got {missing:?}"
+    );
+    drop(state);
+    stop(a).await;
+    drop(a_root);
+}

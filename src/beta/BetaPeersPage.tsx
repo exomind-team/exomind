@@ -14,7 +14,7 @@ import { useBetaViewActive } from './view-activity';
 import { errorMessage } from './drafts';
 import { useBetaDateDisplayMode } from './preferences';
 import { BetaPeerJoinError, joinFailureEndpointReports } from './peers-client';
-import type { BetaNearbyCandidate, BetaInvitation, BetaInvitationEndpointReport, BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPeer, BetaPeerGreeting, BetaPeerStatus, BetaPeersClient, BetaReceivedInvitation, BetaScanScope } from './peers-client';
+import type { BetaNearbyCandidate, BetaInvitation, BetaInvitationEndpointReport, BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPairingRepair, BetaPeer, BetaPeerGreeting, BetaPeerStatus, BetaPeersClient, BetaReceivedInvitation, BetaScanScope } from './peers-client';
 import { BetaNearbyDevices } from './NearbyDeviceCandidates';
 import { BetaDeviceName } from './BetaDeviceName';
 import { BetaEnvironmentAliasSetting } from './BetaEnvironmentAliasSetting';
@@ -219,6 +219,10 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   const [greeting, setGreeting] = useState<BetaPeerGreeting | null>(null);
   const [greetingError, setGreetingError] = useState('');
   const [greetingBusy, setGreetingBusy] = useState(false);
+  /** Pairings the Host reports as provable-but-unrowded. Loaded with the status
+   * read so the page can offer the repair without the user first hitting a
+   * failure whose message names no control at all. */
+  const [repairs, setRepairs] = useState<BetaPairingRepair[]>([]);
   const [networkEnabled, setNetworkEnabled] = useState<boolean | null>(null);
   const [networkEnabledError, setNetworkEnabledError] = useState('');
   const [scan, setScan] = useState<BetaNetworkScan | null>(null);
@@ -241,6 +245,17 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
     setStatus(result);
     setStatusReadAt(Date.now());
     setStatusError('');
+    // A pairing can be provable and still have no member row. Reading that here
+    // keeps the page honest even when the user never pressed sync: the row they
+    // expect to see is simply not there, and the fix belongs next to that fact.
+    if (peers.pairingCheck) {
+      try {
+        const found = await peers.pairingCheck(profileId);
+        if (isCurrent(life) && sequence === readSequence.current) setRepairs(found);
+      } catch {
+        if (isCurrent(life) && sequence === readSequence.current) setRepairs([]);
+      }
+    }
     const confirmed = result.peers.filter(peer => peer.event_sync === 'complete' && peer.last_sync_at_ms !== null)
       .map(peer => `${peer.device_id}:${peer.last_sync_at_ms}`).sort().join('|');
     if (confirmed && confirmed !== observedSync.current) eventsChanged.current?.(profileId);
@@ -1012,6 +1027,35 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         </div>}
       </div>}
       {notice && <p role="status" className="text-sm text-secondary">{notice}</p>}
+      {repairs.length > 0 && <div className="space-y-2 rounded-lg border border-border-card p-3" data-testid="beta-pairing-repairs">
+        <p className="text-sm font-medium text-foreground">有一组配对只完成了一半</p>
+        <p className="text-xs leading-relaxed text-secondary">
+          本机还留着完成配对时对方签发的收据，但它对应的成员记录不在了。下面的设备因此同步不了；
+          可以用这份收据把记录补回来，也可以清掉重新配对。收据本身不能伪造别的设备，补回来之后第一次连接仍会核对身份指纹。
+        </p>
+        <ul role="list" className="space-y-2">
+          {repairs.map(repair => <li key={repair.claim_id} className="space-y-2 rounded-lg bg-surface p-2" data-testid={`beta-pairing-repair-${repair.claim_id}`}>
+            <p className="text-sm text-foreground">对方设备 {names.label(repair.peer_device_id)}</p>
+            <p className="text-xs text-secondary">{repair.can_rebuild
+              ? '收据完整，可以在不联系对方的情况补回成员记录。'
+              : '收据不完整，只能清除这条配对后重新配对。'}</p>
+            <div className="flex flex-wrap gap-2">
+              {repair.can_rebuild && peers.repairPairing && <Button variant="outline" size="sm" data-testid={`beta-repair-${repair.claim_id}`} disabled={!!operation} onClick={() => void perform('repair', async life => {
+                await peers.repairPairing?.(profileId, repair.claim_id);
+                if (!isCurrent(life)) return;
+                await refresh(life);
+                if (isCurrent(life)) setNotice('已用收据补回这台设备的成员记录；可以立即同步。');
+              })}><RefreshCw size={14}/>补回成员记录</Button>}
+              {peers.forgetPairing && <Button variant="destructive" size="sm" data-testid={`beta-clear-${repair.claim_id}`} disabled={!!operation} onClick={() => void perform('forget', async life => {
+                await peers.forgetPairing?.(profileId, repair.peer_device_id);
+                if (!isCurrent(life)) return;
+                await refresh(life);
+                if (isCurrent(life)) setNotice('已清除这条不完整的配对，可以重新配对。');
+              })}><Trash2 size={14}/>清除这条配对</Button>}
+            </div>
+          </li>)}
+        </ul>
+      </div>}
       {profileId && <SettingsSection title="邀请另一设备">
         <SettingRow icon={<Plus className="size-4 text-muted"/>} label="生成完整邀请" right={<Button variant="outline" size="sm" disabled={!!operation || !!copyingInvitationId} onClick={() => void perform('create', async life => {
           const result = await peers.createInvitation(profileId); if (isCurrent(life)) publishInvitation(life,result);

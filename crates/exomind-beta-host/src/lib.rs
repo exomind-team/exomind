@@ -61,7 +61,7 @@ pub use peers::{
     PeerInvitation, PeerInvitationOffer, PeerInvitationState, PeerInvitationStatus, PeerJoinClaim,
     PeerJoinConfirmation, PeerJoinState, PeerJoinStatus, PeerMember, PeerMembershipEvidence,
     PeerNetwork, PeerNetworkConnection, PeerNetworkSettings, PeerNetworkStatus,
-    PeerOriginalStatus, PeerPin, PeerProbe,
+    PeerOriginalStatus, PeerPairingRepair, PeerPin, PeerProbe,
     PeerReadyAcknowledgement, PeerReadyReceipt, PeerRejoinExpectation, PeerServiceKind,
     PeerServiceOutcome, PeerSyncOptions, PeerSyncResult, PeerTransportListener,
     PeerTransportOptions, ReceivedInvitation, ScanScope,
@@ -203,6 +203,21 @@ pub enum HostError {
     PeerMembershipConflict,
     #[error("peer profile membership does not permit this operation")]
     PeerMembershipDenied,
+    /// The four membership refusals used to share `PeerMembershipDenied`, which
+    /// left the user unable to tell "deleted here" from "revoked there" from "a
+    /// different device answered". They stay a denial on the wire — every
+    /// `Rejection` mapping groups them — and differ only in what this Host
+    /// records about its own state.
+    #[error("peer has no membership row for this profile")]
+    PeerMemberMissing,
+    #[error("peer membership was revoked")]
+    PeerMemberRevoked,
+    #[error("peer membership is held by a different device key")]
+    PeerMemberPinMismatch,
+    #[error("peer membership is not in the ready state")]
+    PeerMemberNotReady,
+    #[error("peer membership changed since this session qualified")]
+    PeerMemberGenerationStale,
     #[error("peer invitation has expired")]
     PeerInvitationExpired,
     #[error("peer invitation was revoked")]
@@ -251,6 +266,24 @@ impl HostError {
             Self::PeerTls => Some(PeerTransportFailureKind::TlsHandshakeFailed),
             _ => None,
         }
+    }
+
+    /// True for every refusal that means "this membership does not authorize the
+    /// operation". The specific variants describe *why* so a page can name the
+    /// next step, but they are one family: callers that only care that access was
+    /// refused should ask this rather than enumerate the variants.
+    pub fn is_membership_denial(&self) -> bool {
+        matches!(
+            self,
+            Self::PeerMembershipDenied
+                | Self::Forbidden
+                | Self::Unauthorized
+                | Self::PeerMemberMissing
+                | Self::PeerMemberRevoked
+                | Self::PeerMemberPinMismatch
+                | Self::PeerMemberNotReady
+                | Self::PeerMemberGenerationStale
+        )
     }
 }
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     BetaHost, GrantKind, GrantRequest, HostError,
+    peers::network_store::save_route,
     peers::sync_store::{OutgoingAckKey, confirm, register},
     peers::{PeerCapabilities, PeerJoinState},
 };
@@ -14,6 +15,12 @@ use uuid::Uuid;
 fn store() -> Connection {
     let connection = Connection::open_in_memory().expect("in-memory SQLite");
     create_v7_schema(&connection).expect("v7 schema");
+    // The topology projection and the route table are written together, so a
+    // test that starts from one without the other cannot reach the real state.
+    // The alias tables come too: `network_store::validate` checks all four, and
+    // a partial fixture would fail on the schema rather than on the behaviour.
+    crate::peers::network_store::create(&connection).expect("network tables");
+    crate::peers::network_store::create_alias(&connection).expect("alias tables");
     connection
 }
 
@@ -919,4 +926,140 @@ fn ordinary_connections_are_limited_to_eight_endpoints() {
     transaction.commit().expect("commit");
 
     expect_recovery(validate_v7_schema(&connection));
+}
+
+/// Inserts one environment + connection + endpoint triple for `device`.
+fn add_connection(connection: &Connection, device: DeviceId, kind: &str, endpoint: &str) {
+    connection
+        .execute(
+            "INSERT INTO peer_environments(device_id,created_at_ms,updated_at_ms) VALUES(?1,0,0) ON CONFLICT(device_id) DO NOTHING",
+            [device.to_string()],
+        )
+        .expect("environment");
+    let id = Uuid::new_v4();
+    connection
+        .execute(
+            "INSERT INTO peer_connections(connection_id,remote_device_id,kind,local_enabled,remote_enabled_observed,remote_state_observed_at_ms,preferred_endpoint,last_success_endpoint,last_test_state,last_test_error_code,last_tested_at_ms,last_success_at_ms,revision,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,1,NULL,NULL,NULL,NULL,'untested',NULL,NULL,NULL,0,0,0)",
+            params![id.to_string(), device.to_string(), kind],
+        )
+        .expect("connection");
+    connection
+        .execute(
+            "INSERT INTO peer_connection_endpoints(connection_id,ordinal,endpoint) VALUES(?1,0,?2)",
+            params![id.to_string(), endpoint],
+        )
+        .expect("endpoint");
+}
+
+/// Deleting a pairing has to mean the topology is gone, not just the row the
+/// page draws. `save_authenticated_peer_routes` only writes while a Ready
+/// member exists, so a route kept past deletion can never be refreshed: it is a
+/// frozen snapshot that keeps a deleted device looking dialable forever.
+#[test]
+fn forgetting_a_device_clears_its_endpoints_connections_environment_and_route() {
+    let mut connection = store();
+    let local = DeviceId::new();
+    let profile = "11111111-1111-4111-8111-111111111111"
+        .parse::<ProfileId>()
+        .unwrap();
+    let remote = DeviceId::new();
+    let keep = DeviceId::new();
+    add_connection(&connection, remote, "legacy", "192.0.2.10:43344");
+    add_connection(&connection, remote, "manual", "192.0.2.11:43344");
+    add_connection(&connection, keep, "legacy", "192.0.2.12:43344");
+    save_route(&connection, &route(profile, remote, &["192.0.2.10:43344"])).unwrap();
+    save_route(&connection, &route(profile, keep, &["192.0.2.12:43344"])).unwrap();
+
+    forget_device_topology(&mut connection, local, profile, remote).unwrap();
+
+    let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_connection_endpoints WHERE connection_id IN (SELECT connection_id FROM peer_connections WHERE remote_device_id='{remote}')"
+        )),
+        0,
+        "no endpoint may outlive the connection it belongs to"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_connections WHERE remote_device_id='{remote}'"
+        )),
+        0,
+        "every connection to the device goes, not just the legacy one"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_environments WHERE device_id='{remote}'"
+        )),
+        0,
+        "an environment no connection references is a dangling projection"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_network_routes WHERE device_id='{remote}'"
+        )),
+        0,
+        "a frozen route is exactly what keeps a deleted device looking dialable"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_connections WHERE remote_device_id='{keep}'"
+        )),
+        1,
+        "another device's topology must be untouched"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_environments WHERE device_id='{keep}'"
+        )),
+        1
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM peer_network_routes WHERE device_id='{keep}'"
+        )),
+        1
+    );
+    let remaining: i64 = connection
+        .query_row(
+            "SELECT route_count FROM peer_network_settings WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        remaining, 1,
+        "the route budget must follow the deletions; a stale count refuses new routes early"
+    );
+    validate_v7_schema(&connection).expect("the remaining state is still valid");
+}
+
+/// A device can hold several connections. Its environment row is shared by all
+/// of them, so it may only go once the last one does — otherwise the rest point
+/// at nothing and every topology read fails validation.
+#[test]
+fn forgetting_a_device_removes_an_environment_no_connection_references() {
+    let mut connection = store();
+    let local = DeviceId::new();
+    let profile = "11111111-1111-4111-8111-111111111111"
+        .parse::<ProfileId>()
+        .unwrap();
+    let remote = DeviceId::new();
+    add_connection(&connection, remote, "legacy", "192.0.2.20:43344");
+    add_connection(&connection, remote, "manual", "192.0.2.21:43344");
+
+    forget_device_topology(&mut connection, local, profile, remote).unwrap();
+
+    let environments: i64 = connection
+        .query_row(
+            &format!("SELECT count(*) FROM peer_environments WHERE device_id='{remote}'"),
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        environments, 0,
+        "the delete covers every connection to the device, so nothing references it"
+    );
+    validate_v7_schema(&connection).expect("no dangling references remain");
 }

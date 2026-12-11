@@ -196,6 +196,26 @@ impl From<HostError> for Failure {
             HostError::PeerMembershipDenied => {
                 ("membership_denied", "当前档案的设备授权已变化或被撤销")
             }
+            // Each of these says what actually happened, because the next step
+            // differs: a missing row can be repaired from its receipt, a revoked
+            // one cannot, and a pin mismatch means a different device answered.
+            HostError::PeerMemberMissing => (
+                "member_missing",
+                "这份配对在本机没有成员记录；可在设备页用已有收据重建，或清除后重新配对",
+            ),
+            HostError::PeerMemberRevoked => ("member_revoked", "此设备的授权已撤销，恢复需重新配对"),
+            HostError::PeerMemberPinMismatch => (
+                "member_pin_mismatch",
+                "对方出示的身份与记录的指纹不一致；请核对地址，对方重装过则需重新配对",
+            ),
+            HostError::PeerMemberNotReady => (
+                "member_not_ready",
+                "这次配对还没有双方确认完成，暂不能同步",
+            ),
+            HostError::PeerMemberGenerationStale => (
+                "member_generation_stale",
+                "授权在连接期间发生了变化；请刷新后重试",
+            ),
             HostError::PeerMembershipConflict => {
                 ("membership_conflict", "已有连接需要双方明确确认后重新授权")
             }
@@ -1466,6 +1486,8 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             peer_commands::beta_peer_revoke,
             peer_commands::beta_peer_remove_member,
             peer_commands::beta_peer_forget_pairing,
+            peer_commands::beta_peer_pairing_check,
+            peer_commands::beta_peer_repair_pairing,
             peer_commands::beta_peer_greet_address,
             peer_commands::beta_peer_send_invitation,
             peer_commands::beta_peer_received_invitations,

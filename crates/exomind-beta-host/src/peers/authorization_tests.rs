@@ -395,7 +395,7 @@ async fn a_queued_peer_operation_rechecks_revocation_and_never_escalates_read_on
     release_tx.send(()).unwrap();
     assert!(matches!(
         worker.join().unwrap(),
-        Err(HostError::PeerMembershipDenied)
+        Err(error) if error.is_membership_denial()
     ));
     assert!(!ran.load(Ordering::SeqCst));
     assert!(

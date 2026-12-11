@@ -59,6 +59,10 @@ pub struct PeerConnectionView {
     pub alias_confirmed_at_ms: Option<i64>,
     pub member_generation: u64,
     pub member_state: &'static str,
+    /// Why this pairing's membership is not usable, when it is not. The page's
+    /// stage timeline names this instead of waiting for a sync to fail; `None`
+    /// means the row is Ready and nothing is wrong with it.
+    pub member_issue: Option<&'static str>,
     pub connection_state: &'static str,
     pub endpoints: Vec<String>,
     pub last_sync_at_ms: Option<i64>,
@@ -1192,9 +1196,17 @@ fn error_code(error: &HostError) -> &'static str {
         HostError::PeerTimeout => "peer_timeout",
         HostError::PeerBusy => "peer_busy",
         HostError::PeerNetworkDisabled => "peer_network_disabled",
-        HostError::PeerMembershipDenied | HostError::Forbidden | HostError::Unauthorized => {
-            "membership_denied"
-        }
+        HostError::PeerMembershipDenied
+        | HostError::Forbidden
+        | HostError::Unauthorized => "membership_denied",
+        // The split membership refusals are still denials on the wire; they only
+        // exist so this Host can tell its own state apart when it reports why a
+        // sync failed. Collapsing them here keeps every peer-facing code stable.
+        HostError::PeerMemberMissing => "member_missing",
+        HostError::PeerMemberRevoked => "member_revoked",
+        HostError::PeerMemberPinMismatch => "member_pin_mismatch",
+        HostError::PeerMemberNotReady => "member_not_ready",
+        HostError::PeerMemberGenerationStale => "member_generation_stale",
         HostError::PeerSyncResetRequired => "peer_reset_required",
         HostError::Core(exomind_core::CoreError::OriginEpochChanged) => "origin_epoch_changed",
         HostError::PeerSyncRecoveryRequired | HostError::PeerMembershipRecoveryRequired => {
@@ -1728,6 +1740,18 @@ impl PeerNetwork {
                     "ready"
                 } else {
                     "pending"
+                },
+                // Everything this view lists comes from a member row, so a
+                // missing one never reaches here — the page learns about that
+                // case from the pairing check. What it can still be is revoked or
+                // not yet ready, which is exactly what the stage timeline needs
+                // to name instead of showing a generic failure.
+                member_issue: if revoked {
+                    Some("member_revoked")
+                } else if member.state != PeerJoinState::Ready {
+                    Some("member_not_ready")
+                } else {
+                    None
                 },
                 connection_state: if revoked || !settings.enabled {
                     "idle"

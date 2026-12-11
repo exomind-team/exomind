@@ -382,7 +382,7 @@ mod tests {
         assert!(matches!(
             pair.a
                 .peer_confirm_ack(&incoming, &pair.scope, &baseline, &two),
-            Err(HostError::PeerMembershipDenied)
+            Err(error) if error.is_membership_denial()
         ));
         assert_eq!(pair.stored(&baseline), Some(one.clone()));
         let member = pair
@@ -398,7 +398,7 @@ mod tests {
         assert!(matches!(
             pair.a
                 .peer_confirm_ack(&pair.incoming, &pair.scope, &baseline, &two),
-            Err(HostError::PeerMembershipDenied)
+            Err(error) if error.is_membership_denial()
         ));
         assert_eq!(pair.stored(&baseline), Some(one));
         pair.stop().await;
