@@ -2102,6 +2102,10 @@ impl PeerNetwork {
         let Some(listener) = self.local_addresses()?.first().copied() else {
             return Ok(Vec::new());
         };
+        #[cfg(test)]
+        if self.host.peers.dial_table.get().is_some() {
+            return Ok(shareable_endpoints(listener, vec![listener.ip()]));
+        }
         Ok(shareable_endpoints(listener, interface_ips(listener)))
     }
 

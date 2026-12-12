@@ -2,7 +2,7 @@ use super::*;
 use crate::{CreatePeerInvitation, PeerCapabilities};
 use exomind_core::{CaptureCommand, CommandId, EventId, EventQuery};
 use std::collections::BTreeMap;
-use tempfile::{TempDir, tempdir};
+use tempfile::{TempDir, tempdir_in};
 
 fn transport_options() -> PeerTransportOptions {
     PeerTransportOptions {
@@ -266,7 +266,7 @@ async fn worker_join_failure_is_reported_before_a_drained_generation_can_restart
 }
 
 fn host() -> (TempDir, Arc<BetaHost>, Session) {
-    let root = tempdir().unwrap();
+    let root = tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let host = Arc::new(BetaHost::open(root.path()).unwrap());
     let owner = host.owner_session().unwrap();
     host.save_peer_network_settings(

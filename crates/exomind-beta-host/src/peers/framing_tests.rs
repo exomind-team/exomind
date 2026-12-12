@@ -1,7 +1,7 @@
 use super::*;
 use crate::{BetaHost, PeerCancellation, PeerPin, PeerTransportListener, PeerTransportOptions};
 use std::{future::pending, sync::Arc};
-use tempfile::{TempDir, tempdir};
+use tempfile::{TempDir, tempdir_in};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 struct Link {
@@ -13,8 +13,9 @@ struct Link {
 }
 impl Link {
     async fn new() -> (Self, PeerChannel, PeerChannel) {
-        let a_root = tempdir().unwrap();
-        let b_root = tempdir().unwrap();
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let a_root = tempdir_in(&parent).unwrap();
+        let b_root = tempdir_in(&parent).unwrap();
         let a = Arc::new(BetaHost::open(a_root.path()).unwrap());
         let b = Arc::new(BetaHost::open(b_root.path()).unwrap());
         let oa = a.owner_session().unwrap();

@@ -1,4 +1,4 @@
-use super::super::super::transport::PeerServiceVersion;
+use super::super::super::transport::{PeerServiceVersion, test_transport::DialTable};
 use super::*;
 use exomind_core::{
     BeginStageCommand, CaptureCommand, CommandId, EventId, OriginPageQuery, OriginalId,
@@ -87,26 +87,16 @@ fn read_original(
         .bytes
 }
 
-// Production route hygiene no longer persists a same-host join endpoint
-// (loopback or the machine's own address). Same-host fixtures therefore seed
-// the source's advertised shareable candidates directly, without weakening the
-// production merge filter, so the controlled sync below has a dialable route.
-fn seed_shareable_peer_route(
-    host: &BetaHost,
-    owner: &Session,
-    profile: ProfileId,
-    peer: DeviceId,
-    endpoints: Vec<SocketAddr>,
-) {
-    host.save_peer_routes(owner, profile, peer, endpoints)
-        .unwrap();
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shared_profile_after_256_healthy_solo_profiles_is_fetched_by_controlled_ticks() {
-    let _discovery = crate::peers::test_discovery::lease().await;
     let (_source_root, source, source_owner) = super::host();
     let (_target_root, target, target_owner) = super::host();
+    let source_address = "192.0.2.81:43344".parse().unwrap();
+    let source_link = DialTable::install(&source, source_address);
+    let target_link = DialTable::install(&target, "192.0.2.82:43344".parse().unwrap());
+    source_link.reserve_manual_dials();
+    target_link.reserve_manual_dials();
+    target_link.serve(source_address, &source, &source_owner);
 
     let profile: ProfileId = "ffffffff-ffff-4fff-bfff-ffffffffffff".parse().unwrap();
     source
@@ -156,6 +146,7 @@ async fn shared_profile_after_256_healthy_solo_profiles_is_fetched_by_controlled
         .unwrap()
         .invitation
         .unwrap();
+    assert_eq!(invitation.offer.candidates, [source_address]);
     let joined = target_network
         .join(&invitation, Uuid::new_v4())
         .await
@@ -174,13 +165,12 @@ async fn shared_profile_after_256_healthy_solo_profiles_is_fetched_by_controlled
             .unwrap();
         core.import_origin_page(&context, &origin_page).unwrap();
     }
-    seed_shareable_peer_route(
-        &target,
-        &target_owner,
-        profile,
-        source.device_id,
-        invitation.offer.candidates.clone(),
-    );
+    let routes = target.peer_routes(&target_owner).unwrap();
+    assert!(routes.iter().any(|route| {
+        route.profile == profile
+            && route.device == source.device_id
+            && route.endpoints.first() == Some(&source_address)
+    }));
     target_network
         .sync_now(profile, source.device_id)
         .await
@@ -266,6 +256,8 @@ async fn shared_profile_after_256_healthy_solo_profiles_is_fetched_by_controlled
 
     target_network.stop().await.unwrap();
     source_network.stop().await.unwrap();
+    target_link.drain().await;
+    source_link.drain().await;
     super::stopped(target).await;
     super::stopped(source).await;
 
