@@ -245,9 +245,31 @@ impl From<HostError> for Failure {
                 "invalid_scan_scope",
                 "该扫描范围不安全或不可用；请选择物理局域网或 EasyTier 网段，并检查手动 CIDR",
             ),
-            HostError::PeerTransportUnavailable | HostError::PeerSyncUnavailable => {
-                ("unreachable", "暂时无法连接对端，本机记录可继续使用")
+            HostError::PeerTransportUnavailable => {
+                ("unreachable", "无法继续这次连接，请查看连接详情后重试")
             }
+            HostError::PeerJoinConfirmationLost => (
+                "join_confirmation_lost",
+                "本机已保存配对，但最后一次确认中断。可保留配对，打开目标档案继续同步。",
+            ),
+            HostError::PeerConnectionLost => (
+                "connection_lost", "身份核验已通过，同步期间连接中断",
+            ),
+            HostError::PeerRouteMissing => (
+                "peer_route_missing", "这台设备没有可拨号地址，可在设备卡填写地址后同步",
+            ),
+            HostError::PeerRemoteUnavailable => (
+                "peer_remote_unavailable",
+                "对方外心已应答，但暂时无法提供服务。请在对方设备核对同步状态。",
+            ),
+            HostError::PeerSyncUnavailable => (
+                "sync_storage_unavailable",
+                "本机同步状态暂时无法读取或保存，请先复制诊断再重试",
+            ),
+            HostError::PeerMembershipUnavailable => (
+                "membership_storage_unavailable",
+                "配对状态暂不能持久读取或写入；没有确认同步，请保留现状并复制诊断",
+            ),
             HostError::Core(CoreError::ReplicationConflict { .. }) => {
                 ("data_conflict", "资料存在冲突，原记录已保留，请核对后继续")
             }
@@ -1817,9 +1839,21 @@ mod tests {
             "conflict"
         );
         assert_eq!(Failure::from(HostError::Stopped).code, "stopped");
+        assert_eq!(
+            Failure::from(HostError::PeerTransportUnavailable).code,
+            "unreachable"
+        );
+        assert_eq!(
+            Failure::from(HostError::PeerSyncUnavailable).code,
+            "sync_storage_unavailable"
+        );
         for (error, code) in [
             (HostError::PeerPinMismatch, "pin_mismatch"),
             (HostError::PeerTls, "tls_handshake_failed"),
+            (HostError::PeerRemoteUnavailable, "peer_remote_unavailable"),
+            (HostError::PeerJoinConfirmationLost, "join_confirmation_lost"),
+            (HostError::PeerRouteMissing, "peer_route_missing"),
+            (HostError::PeerConnectionLost, "connection_lost"),
             (
                 HostError::Core(CoreError::CorrectionRequiresHuman),
                 "forbidden",

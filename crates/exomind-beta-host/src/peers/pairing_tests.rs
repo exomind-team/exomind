@@ -214,6 +214,201 @@ async fn real_tls_claim_ready_and_final_ack_loss_recover_after_both_hosts_restar
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_join_completion_keeps_the_dialed_route_with_ready_membership() {
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    let root_a = tempfile::tempdir_in(&parent).unwrap();
+    let root_b = tempfile::tempdir_in(&parent).unwrap();
+    let (issuer, issuer_owner) = host_at(&root_a);
+    let (joiner, joiner_owner) = host_at(&root_b);
+    let profile = ProfileId::new();
+    issuer
+        .provision_profile(&issuer_owner, profile, "Interrupted join")
+        .unwrap();
+    let signed_address = "192.0.2.21:43344".parse().unwrap();
+    let issuer_address = "198.51.100.21:43345".parse().unwrap();
+    let joiner_address = "198.51.100.22:43346".parse().unwrap();
+    let offer = invitation(&issuer, &issuer_owner, profile, signed_address);
+    let claim_id = Uuid::new_v4();
+    let pin = PeerPin::from_sha256(&offer.offer.issuer.fingerprint_sha256).unwrap();
+    let joining_host = joiner.clone();
+    let joining_owner = joiner_owner.clone();
+    let (client, server, link) = super::super::transport::test_transport::connect_until(
+        (&joiner, &joiner_owner, joiner_address),
+        (&issuer, &issuer_owner, issuer_address),
+        Some(pin),
+        move || {
+            // The client commits Ready before sending Finished. Drop that
+            // direction's next bytes without replacing either Host service.
+            joining_host
+                .peer_join_status(&joining_owner, claim_id)
+                .is_ok_and(|status| status.state == PeerJoinState::Ready)
+        },
+    )
+    .await
+    .unwrap();
+
+    let joining = async {
+        joiner
+            .select_peer_service(
+                &joiner_owner,
+                &client,
+                crate::PeerServiceKind::Join,
+                None,
+                None,
+                joiner_address.port(),
+            )
+            .await
+            .unwrap();
+        joiner
+            .join_peer_profile_over_transport(&joiner_owner, &offer, claim_id, client)
+            .await
+    };
+    let (result, served) = tokio::join!(joining, issuer.accept_peer_service(&issuer_owner, server));
+    assert!(matches!(result, Err(HostError::PeerJoinConfirmationLost)));
+    assert!(matches!(served, Err(HostError::PeerTransportUnavailable)));
+    link.disconnect().await;
+    assert!(
+        !issuer
+            .peer_join_status(&issuer_owner, claim_id)
+            .unwrap()
+            .remote_ready_observed
+    );
+    assert_ready(&issuer, &issuer_owner, &joiner, &joiner_owner, profile);
+    assert_ready(&joiner, &joiner_owner, &issuer, &issuer_owner, profile);
+    let return_route = issuer
+        .peer_routes(&issuer_owner)
+        .unwrap()
+        .into_iter()
+        .find(|route| route.profile == profile && route.device == joiner.device_id)
+        .expect("the issuer must keep a return route even when Finished is lost");
+    assert_eq!(return_route.endpoints, [joiner_address]);
+    for (host, owner, evidence) in [
+        (&issuer, &issuer_owner, "awaiting_finished"),
+        (&joiner, &joiner_owner, "ready_receipt"),
+    ] {
+        let network = crate::PeerNetwork::new(host.clone(), owner.clone()).unwrap();
+        let peer = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+        assert_eq!(peer["join_evidence"], evidence);
+        assert!(peer["last_exchange"].is_null());
+        assert!(!peer.to_string().contains(&claim_id.to_string()));
+    }
+    let issuer_id = issuer.device_id;
+    stop(joiner).await;
+    let (joiner, joiner_owner) = host_at(&root_b);
+    let route = joiner
+        .peer_routes(&joiner_owner)
+        .unwrap()
+        .into_iter()
+        .find(|route| route.profile == profile && route.device == issuer_id)
+        .expect("Ready and its dialed route must survive together");
+    assert_eq!(route.endpoints, [issuer_address, signed_address]);
+
+    let record = |host: &BetaHost, owner: &Session, text: &str| {
+        let event_id = exomind_core::EventId::new();
+        let human = host.native_human_session(owner, profile).unwrap();
+        host.capture(
+            &human,
+            &exomind_core::CaptureCommand {
+                command_id: exomind_core::CommandId::new(),
+                event_id,
+                profile_id: profile,
+                occurred_at_ms: 1000,
+                text: text.into(),
+                tags: vec![],
+                originals: vec![],
+            },
+        )
+        .unwrap();
+        event_id
+    };
+    let first = record(&issuer, &issuer_owner, "Before the join finished");
+    let second = record(&joiner, &joiner_owner, "While disconnected");
+    let (client, server, link) = super::super::transport::test_transport::connect(
+        (&joiner, &joiner_owner, joiner_address),
+        (&issuer, &issuer_owner, route.endpoints[0]),
+        Some(pin),
+    )
+    .await
+    .unwrap();
+    let issuer_scope = issuer
+        .peer_profile_scope(&server, profile, joiner.device_id)
+        .unwrap();
+    let joiner_scope = joiner
+        .peer_profile_scope(&client, profile, issuer_id)
+        .unwrap();
+    assert_eq!(
+        issuer.missing_ready_ack(&server, &issuer_scope).unwrap(),
+        Some(claim_id)
+    );
+    assert!(matches!(
+        joiner.ready_ack_for_sync(&client, &joiner_scope, Uuid::new_v4()),
+        Err(HostError::PeerMembershipDenied)
+    ));
+    let mut wrong = joiner
+        .ready_ack_for_sync(&client, &joiner_scope, claim_id)
+        .unwrap();
+    wrong.ready_sha256 = "00".repeat(32);
+    assert!(matches!(
+        issuer.accept_sync_ready_ack(&server, &issuer_scope, &wrong),
+        Err(HostError::PeerMembershipConflict)
+    ));
+    assert!(
+        !issuer
+            .peer_join_status(&issuer_owner, claim_id)
+            .unwrap()
+            .remote_ready_observed
+    );
+    let exchange = async {
+        joiner
+            .select_peer_service(
+                &joiner_owner,
+                &client,
+                crate::PeerServiceKind::Sync,
+                Some(profile),
+                Some(issuer_id),
+                0,
+            )
+            .await
+            .unwrap();
+        joiner
+            .synchronize_peer_profile_over_transport(
+                &joiner_owner,
+                profile,
+                issuer_id,
+                client,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+    };
+    let (local, remote) = tokio::join!(exchange, issuer.accept_peer_service(&issuer_owner, server));
+    assert!(local.events_complete);
+    assert!(
+        issuer
+            .peer_join_status(&issuer_owner, claim_id)
+            .unwrap()
+            .remote_ready_observed
+    );
+    assert!(matches!(
+        remote.unwrap(),
+        crate::PeerServiceOutcome::Synchronized { result, .. } if result.events_complete
+    ));
+    for (host, owner) in [(&issuer, &issuer_owner), (&joiner, &joiner_owner)] {
+        let human = host.native_human_session(owner, profile).unwrap();
+        let events = host
+            .events_page(&human, profile, &Default::default())
+            .unwrap()
+            .items;
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().any(|event| event.event_id == first));
+        assert!(events.iter().any(|event| event.event_id == second));
+    }
+    link.disconnect().await;
+    stop(issuer).await;
+    stop(joiner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invitation_secret_is_not_sent_to_a_different_valid_tls_peer() {
     let root_a = tempdir().unwrap();
     let root_b = tempdir().unwrap();

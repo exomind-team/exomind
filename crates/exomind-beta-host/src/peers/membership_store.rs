@@ -488,8 +488,18 @@ pub(super) fn member_has_history(
 }
 pub(super) fn members(
     connection: &Connection,
-    profile: exomind_core::ProfileId,
+    profile: ProfileId,
 ) -> Result<Vec<PeerMember>, HostError> {
+    Ok(profile_members(connection, profile)?
+        .into_iter()
+        .map(|member| member.record)
+        .collect())
+}
+
+pub(super) fn profile_members(
+    connection: &Connection,
+    profile: ProfileId,
+) -> Result<Vec<StoredMember>, HostError> {
     let mut statement=connection.prepare("SELECT CASE WHEN length(device_id)=36 THEN device_id END,CASE WHEN length(body)<=16384 THEN body END FROM peer_members WHERE profile_id=?1 ORDER BY device_id LIMIT 257").map_err(unavailable)?;
     let mut rows = statement
         .query([profile.to_string()])
@@ -505,7 +515,7 @@ pub(super) fn members(
         if member.record.profile_id != profile || member.record.device_id.to_string() != id {
             return Err(HostError::PeerMembershipRecoveryRequired);
         }
-        output.push(member.record);
+        output.push(member);
     }
     Ok(output)
 }

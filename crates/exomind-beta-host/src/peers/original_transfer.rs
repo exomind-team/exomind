@@ -173,7 +173,7 @@ impl Rejection {
             Self::NotReady => HostError::Core(CoreError::OriginalNotReady),
             Self::Conflict => HostError::Core(CoreError::OriginalConflict),
             Self::Integrity => HostError::Core(CoreError::OriginalIntegrityMismatch),
-            Self::Unavailable => HostError::PeerTransportUnavailable,
+            Self::Unavailable => HostError::PeerRemoteUnavailable,
             Self::Invalid => HostError::InvalidRequest,
             Self::Incompatible => HostError::PeerProtocolMismatch,
         }
@@ -355,11 +355,11 @@ impl Io {
     }
     async fn send_bytes(&mut self, bytes: Vec<u8>) -> Result<(), HostError> {
         let timeout = self.remaining()?;
-        tokio::select! {biased;_=self.cancel.cancelled()=>Err(HostError::PeerCancelled),result=tokio::time::timeout(timeout,self.channel.send_frame(bytes))=>result.map_err(|_|HostError::PeerTimeout)?}
+        tokio::select! {biased;_=self.cancel.cancelled()=>Err(HostError::PeerCancelled),result=tokio::time::timeout(timeout,self.channel.send_frame_with_timeout(bytes, timeout))=>result.map_err(|_|HostError::PeerTimeout)?}
     }
     async fn raw(&mut self) -> Result<Vec<u8>, HostError> {
         let timeout = self.remaining()?;
-        tokio::select! {biased;_=self.cancel.cancelled()=>Err(HostError::PeerCancelled),result=tokio::time::timeout(timeout,self.channel.read_frame())=>result.map_err(|_|HostError::PeerTimeout)?}
+        tokio::select! {biased;_=self.cancel.cancelled()=>Err(HostError::PeerCancelled),result=tokio::time::timeout(timeout,self.channel.read_frame_with_timeout(timeout))=>result.map_err(|_|HostError::PeerTimeout)?}
     }
     async fn read(&mut self) -> Result<Control, HostError> {
         let bytes = self.raw().await?;

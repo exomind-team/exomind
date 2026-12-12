@@ -57,7 +57,38 @@ pub(super) struct PeerProfileScope {
     member_claim: Option<Uuid>,
     local_claim: Option<Uuid>,
 }
+/// The two local ledger bindings that authorized an exchange. Generation alone
+/// can be reused after deletion. This value stays in the Host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PairingVersion {
+    pub local_generation: u64,
+    pub local_claim: Option<Uuid>,
+    pub remote_generation: u64,
+    pub remote_claim: Option<Uuid>,
+}
+impl PairingVersion {
+    pub(super) fn from_members(
+        local: &super::membership::StoredMember,
+        remote: &super::membership::StoredMember,
+    ) -> Self {
+        Self {
+            local_generation: local.record.generation,
+            local_claim: local.claim_id,
+            remote_generation: remote.record.generation,
+            remote_claim: remote.claim_id,
+        }
+    }
+}
+
 impl PeerProfileScope {
+    pub(super) fn pairing_version(&self) -> PairingVersion {
+        PairingVersion {
+            local_generation: self.local_generation,
+            local_claim: self.local_claim,
+            remote_generation: self.member_generation,
+            remote_claim: self.member_claim,
+        }
+    }
     pub(super) fn member_generation(&self) -> u64 {
         self.member_generation
     }

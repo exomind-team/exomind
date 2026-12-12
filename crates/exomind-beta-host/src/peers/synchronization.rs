@@ -1,7 +1,7 @@
 //! One finite, bidirectional metadata session. Every data operation requalifies
 //! its channel/member scope; byte framing and reachability grant no authority.
 use super::{
-    PeerCancellation, PeerChannel,
+    PeerCancellation, PeerChannel, PeerReadyAcknowledgement,
     authorization::{PeerOriginState, PeerProfileScope, PeerSyncPermissions},
     framing::{FramedPeerChannel, MAX_MESSAGE_BYTES},
     origin_proof::SignedOriginPage,
@@ -78,6 +78,8 @@ pub struct PeerSyncResult {
     pub sent_history_fingerprint: Option<String>,
     #[serde(default)]
     pub received_history_fingerprint: Option<String>,
+    #[serde(skip)]
+    pub(super) pairing_version: Option<super::authorization::PairingVersion>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +99,8 @@ pub struct PeerSnapshot {
 enum Message {
     Inventory {
         catalog: SourceCatalog,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ready_ack: Option<PeerReadyAcknowledgement>,
     },
     SourceCursor {
         origin: exomind_core::OriginIdentity,
@@ -137,11 +141,15 @@ enum Message {
         device_id: DeviceId,
         origin: Option<PeerOriginState>,
         permissions: PeerSyncPermissions,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ready_request: Option<uuid::Uuid>,
     },
     Welcome {
         runtime_id: uuid::Uuid,
         origin: Option<PeerOriginState>,
         permissions: PeerSyncPermissions,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ready_request: Option<uuid::Uuid>,
     },
     Budget {
         required_bytes: usize,
@@ -203,7 +211,7 @@ impl Rejection {
             Self::ResetRequired => HostError::PeerSyncResetRequired,
             Self::Recovery => HostError::PeerSyncRecoveryRequired,
             Self::Invalid => HostError::InvalidRequest,
-            Self::Unavailable => HostError::PeerSyncUnavailable,
+            Self::Unavailable => HostError::PeerRemoteUnavailable,
         }
     }
 }

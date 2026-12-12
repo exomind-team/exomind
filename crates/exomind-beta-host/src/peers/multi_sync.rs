@@ -130,6 +130,43 @@ fn count_sent(result: &mut PeerSyncResult, ack: &ImportAck) {
     result.replayed_facts += ack.duplicates;
 }
 
+impl SessionIo {
+    async fn send_inventory(
+        &mut self,
+        host: &BetaHost,
+        scope: &PeerProfileScope,
+        catalog: &SourceCatalog,
+        request: Option<uuid::Uuid>,
+    ) -> Result<(), HostError> {
+        let ready_ack = request
+            .map(|id| self.domain(|channel| host.ready_ack_for_sync(channel, scope, id)))
+            .transpose()?;
+        self.send(&Message::Inventory {
+            catalog: catalog.clone(),
+            ready_ack,
+        })
+        .await
+    }
+
+    async fn receive_inventory(
+        &mut self,
+        host: &BetaHost,
+        scope: &PeerProfileScope,
+        requested: Option<uuid::Uuid>,
+    ) -> Result<SourceCatalog, HostError> {
+        let Message::Inventory { catalog, ready_ack } = self.read().await? else {
+            return Err(HostError::InvalidRequest);
+        };
+        if ready_ack.as_ref().map(|ack| ack.claim_id) != requested {
+            return Err(HostError::PeerMembershipConflict);
+        }
+        if let Some(ack) = ready_ack {
+            self.domain(|channel| host.accept_sync_ready_ack(channel, scope, &ack))?;
+        }
+        Ok(catalog)
+    }
+}
+
 pub(super) async fn client(
     host: &BetaHost,
     io: &mut SessionIo,
@@ -143,6 +180,7 @@ pub(super) async fn client(
     } else {
         None
     };
+    let ready_request = io.domain(|channel| host.missing_ready_ack(channel, &scope))?;
     io.send(&Message::Hello {
         runtime_id: host.runtime_id,
         protocol: PROTOCOL.into(),
@@ -151,14 +189,16 @@ pub(super) async fn client(
         device_id: host.device_id,
         origin: own,
         permissions,
+        ready_request,
     })
     .await?;
-    let (remote, allowed, peer_runtime) = match io.read().await? {
+    let (remote, allowed, peer_runtime, peer_request) = match io.read().await? {
         Message::Welcome {
             runtime_id,
             origin,
             permissions,
-        } if !runtime_id.is_nil() => (origin, permissions, runtime_id),
+            ready_request,
+        } if !runtime_id.is_nil() => (origin, permissions, runtime_id, ready_request),
         _ => return Err(HostError::InvalidRequest),
     };
     if allowed.send && (!permissions.receive || remote.is_none())
@@ -174,18 +214,13 @@ pub(super) async fn client(
     } else {
         SourceCatalog::default()
     };
-    io.send(&Message::Inventory {
-        catalog: own.clone(),
-    })
-    .await?;
-    let remote = match io.read().await? {
-        Message::Inventory { catalog } => catalog,
-        _ => return Err(HostError::InvalidRequest),
-    };
+    io.send_inventory(host, &scope, &own, peer_request).await?;
+    let remote = io.receive_inventory(host, &scope, ready_request).await?;
     validate_catalog(&remote, profile, peer, host.device_id, allowed.send)?;
     let mut result = PeerSyncResult {
         local_member_generation: scope.local_generation(),
         peer_member_generation: scope.member_generation(),
+        pairing_version: Some(scope.pairing_version()),
         peer_runtime_id: Some(peer_runtime),
         sent_snapshot: own_snapshot(&own, host.device_id),
         received_snapshot: own_snapshot(&remote, peer),
@@ -378,7 +413,7 @@ pub(super) async fn server(
     io: &mut SessionIo,
     expected_scope: Option<PeerProfileScope>,
 ) -> Result<PeerSyncResult, HostError> {
-    let (profile, peer, remote, offered, peer_runtime) = match io.read().await? {
+    let (profile, peer, remote, offered, peer_runtime, peer_request) = match io.read().await? {
         Message::Hello {
             runtime_id,
             protocol,
@@ -387,11 +422,19 @@ pub(super) async fn server(
             device_id,
             origin,
             permissions,
+            ready_request,
         } => {
             if protocol != PROTOCOL || schema != CORE_SCHEMA_VERSION || runtime_id.is_nil() {
                 return Err(HostError::PeerProtocolMismatch);
             }
-            (profile_id, device_id, origin, permissions, runtime_id)
+            (
+                profile_id,
+                device_id,
+                origin,
+                permissions,
+                runtime_id,
+                ready_request,
+            )
         }
         _ => return Err(HostError::InvalidRequest),
     };
@@ -419,16 +462,15 @@ pub(super) async fn server(
     } else {
         None
     };
+    let ready_request = io.domain(|channel| host.missing_ready_ack(channel, &scope))?;
     io.send(&Message::Welcome {
         runtime_id: host.runtime_id,
         origin: own_origin,
         permissions: allowed,
+        ready_request,
     })
     .await?;
-    let remote = match io.read().await? {
-        Message::Inventory { catalog } => catalog,
-        _ => return Err(HostError::InvalidRequest),
-    };
+    let remote = io.receive_inventory(host, &scope, ready_request).await?;
     validate_catalog(&remote, profile, peer, host.device_id, allowed.receive)?;
     let own = if allowed.send {
         io.domain(|c| host.peer_source_catalog(c, &scope))?
@@ -446,13 +488,11 @@ pub(super) async fn server(
             io.domain(|c| host.peer_source_ack_baseline(c, &scope, source))?,
         );
     }
-    io.send(&Message::Inventory {
-        catalog: own.clone(),
-    })
-    .await?;
+    io.send_inventory(host, &scope, &own, peer_request).await?;
     let mut result = PeerSyncResult {
         local_member_generation: scope.local_generation(),
         peer_member_generation: scope.member_generation(),
+        pairing_version: Some(scope.pairing_version()),
         peer_runtime_id: Some(peer_runtime),
         sent_snapshot: own_snapshot(&own, host.device_id),
         received_snapshot: own_snapshot(&remote, peer),

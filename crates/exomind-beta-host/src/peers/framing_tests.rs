@@ -69,6 +69,24 @@ fn raw_piece(id: Uuid, total: usize, offset: usize, sha: &[u8; 32], length: usiz
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn message_budget_is_not_cut_short_by_the_tls_handshake_budget() {
+    let (link, outgoing, incoming) = Link::new().await;
+    let mut tx = FramedPeerChannel::new(outgoing);
+    let mut rx = FramedPeerChannel::new(incoming);
+    // Delay only the bytes. The TLS handshake has already completed and the
+    // message is still inside its own deadline.
+    let delayed = async {
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        tx.send(b"after handshake", TEST_TIMEOUT, pending()).await
+    };
+    let (received, sent) = tokio::join!(rx.receive(TEST_TIMEOUT, pending()), delayed);
+    drop((tx, rx));
+    link.stop().await;
+    assert_eq!(received.unwrap(), b"after handshake");
+    sent.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logical_frame_real_tls_two_mib_and_limit_round_trip_without_json_byte_expansion() {
     let (link, outgoing, incoming) = Link::new().await;
     let mut tx = FramedPeerChannel::new(outgoing);

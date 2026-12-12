@@ -181,6 +181,14 @@ pub enum HostError {
     PeerIdentityUnavailable,
     #[error("peer transport is unavailable")]
     PeerTransportUnavailable,
+    #[error("Ready was committed but the last join confirmation was interrupted")]
+    PeerJoinConfirmationLost,
+    #[error("an established peer channel was interrupted")]
+    PeerConnectionLost,
+    #[error("the paired device has no dialable address")]
+    PeerRouteMissing,
+    #[error("the remote peer reported its service unavailable")]
+    PeerRemoteUnavailable,
     #[error("device synchronization is disabled")]
     PeerNetworkDisabled,
     #[error("peer TLS authentication failed")]

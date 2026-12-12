@@ -1,12 +1,13 @@
 //! Native-owned discovery, routing and finite sync attempts. No UI polling,
 //! browser timer or development HTTP server owns this lifecycle.
+use super::authorization::PairingVersion;
+use super::transport::{PeerTransportScanProbe, probe_peer_transport};
 use super::{
     EnvironmentAliasSource, PeerCancellation, PeerInvitation, PeerJoinState, PeerPin,
     PeerServiceKind, PeerServiceOutcome, PeerSnapshot, PeerSyncOptions, PeerSyncResult,
     PeerTransportOptions,
-    network_store::{PeerAliasClaim, PeerNetworkSettings, Route},
+    network_store::{MAX_ROUTE_ENDPOINTS, PeerAliasClaim, PeerNetworkSettings, Route},
 };
-use super::transport::{PeerTransportScanProbe, probe_peer_transport};
 use crate::{BetaHost, HostError, Session};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use exomind_core::{DeviceId, ProfileId};
@@ -63,6 +64,7 @@ pub struct PeerConnectionView {
     /// stage timeline names this instead of waiting for a sync to fail; `None`
     /// means the row is Ready and nothing is wrong with it.
     pub member_issue: Option<&'static str>,
+    pub join_evidence: Option<&'static str>,
     pub connection_state: &'static str,
     pub endpoints: Vec<String>,
     pub last_sync_at_ms: Option<i64>,
@@ -70,7 +72,106 @@ pub struct PeerConnectionView {
     pub event_sync: &'static str,
     pub originals_sync: &'static str,
     pub history_gaps: Vec<PeerHistoryGap>,
+    pub last_outbound_attempt: Option<PeerSyncAttempt>,
+    /// Retain the last user-initiated result even after the next automatic tick.
+    pub last_manual_attempt: Option<PeerSyncAttempt>,
+    pub last_exchange: Option<PeerExchangeView>,
 }
+
+#[derive(Clone, Copy)]
+enum SyncTrigger {
+    Automatic { force: bool },
+    Manual,
+}
+
+impl SyncTrigger {
+    fn skips_probe(self) -> bool {
+        !matches!(self, Self::Automatic { force: false })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SyncStage {
+    Dial,
+    Tls,
+    Probe,
+    Sync,
+    SaveRoute,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SyncOutcome {
+    Running,
+    Confirmed,
+    Partial,
+    Unchanged,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SyncEndpointAttempt {
+    address: SocketAddr,
+    stage: SyncStage,
+    authenticated: bool,
+    outcome: SyncOutcome,
+    elapsed_ms: u64,
+    error_code: Option<&'static str>,
+}
+
+/// Memory of one bounded outbound attempt. The address is visible to the
+/// trusted local UI; diagnostic exports select only non-address fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct PeerSyncAttempt {
+    started_at_ms: i64,
+    finished_at_ms: Option<i64>,
+    manual: bool,
+    outcome: SyncOutcome,
+    error_code: Option<&'static str>,
+    current_address: Option<SocketAddr>,
+    current_stage: Option<SyncStage>,
+    endpoints: Vec<SyncEndpointAttempt>,
+}
+
+impl PeerSyncAttempt {
+    fn new(manual: bool) -> Self {
+        Self {
+            started_at_ms: now(),
+            finished_at_ms: None,
+            manual,
+            outcome: SyncOutcome::Running,
+            error_code: None,
+            current_address: None,
+            current_stage: None,
+            endpoints: Vec::new(),
+        }
+    }
+
+    fn finish(&mut self, outcome: SyncOutcome, error_code: Option<&'static str>) {
+        if self.finished_at_ms.is_none() {
+            self.finished_at_ms = Some(now());
+            self.outcome = outcome;
+            self.error_code = error_code;
+            self.current_address = None;
+            self.current_stage = None;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PeerExchangeView {
+    observed_at_ms: i64,
+    sent_facts: u64,
+    received_facts: u64,
+    events_complete: bool,
+    local_projection_complete: Option<bool>,
+    peer_projection_complete: Option<bool>,
+    local_missing_originals: bool,
+    peer_missing_originals: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PeerHistoryGap {
     pub direction: &'static str,
@@ -84,6 +185,7 @@ pub struct PeerNetworkStatus {
     pub device_id: DeviceId,
     pub profile_id: ProfileId,
     pub network_enabled: bool,
+    pub supports_address_sync: bool,
     pub local_addresses: Vec<String>,
     pub peers: Vec<PeerConnectionView>,
 }
@@ -108,7 +210,9 @@ struct Progress {
     last_sync: Option<i64>,
     error: Option<&'static str>,
     memo: Option<PeerSyncResult>,
-    member_generation: u64,
+    pairing: Option<PairingVersion>,
+    last_outbound_attempt: Option<PeerSyncAttempt>,
+    last_manual_attempt: Option<PeerSyncAttempt>,
     failures: u32,
     retry: Option<Instant>,
     busy_id: Option<Uuid>,
@@ -116,6 +220,16 @@ struct Progress {
     observed_runtime: Option<Uuid>,
     observed_snapshot: Option<PeerSnapshot>,
     observed_history_fingerprint: Option<String>,
+}
+impl Progress {
+    fn record_exchange(&mut self, value: &PeerSyncResult) {
+        self.memo = Some(value.clone());
+        self.observed_runtime = value.peer_runtime_id;
+        self.observed_snapshot = value.received_snapshot.clone();
+        self.observed_history_fingerprint = value.received_history_fingerprint.clone();
+        self.last_sync = Some(now());
+        self.last_seen = self.last_sync;
+    }
 }
 struct Candidate {
     endpoint: SocketAddr,
@@ -290,12 +404,55 @@ struct Worker {
     originals: Arc<original_network::OriginalJobs>,
     restore_wake: Arc<tokio::sync::Notify>,
 }
+struct RouteSnapshot {
+    available: Vec<Route>,
+    missing: Vec<(ProfileId, DeviceId)>,
+}
 struct Busy {
     shared: Arc<Mutex<Shared>>,
     key: (ProfileId, DeviceId),
     generation: u64,
     id: Uuid,
 }
+impl Busy {
+    fn update(&self, update: impl FnOnce(&mut Progress)) -> Result<(), HostError> {
+        let mut state = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
+        if state.generation != self.generation {
+            return Err(HostError::PeerCancelled);
+        }
+        let progress = state
+            .progress
+            .get_mut(&self.key)
+            .filter(|progress| progress.busy_id == Some(self.id))
+            .ok_or(HostError::PeerCancelled)?;
+        update(progress);
+        Ok(())
+    }
+
+    fn endpoint(&self, address: SocketAddr, stage: SyncStage) -> Result<(), HostError> {
+        self.update(|progress| {
+            progress.connection = match stage {
+                SyncStage::Dial | SyncStage::Tls | SyncStage::Probe => "connecting",
+                SyncStage::Sync | SyncStage::SaveRoute => "syncing",
+            };
+            if let Some(attempt) = progress.last_outbound_attempt.as_mut() {
+                attempt.current_address = Some(address);
+                attempt.current_stage = Some(stage);
+            }
+        })
+    }
+
+    fn record(&self, endpoint: SyncEndpointAttempt) -> Result<(), HostError> {
+        self.update(|progress| {
+            if let Some(attempt) = progress.last_outbound_attempt.as_mut()
+                && attempt.endpoints.len() < MAX_ROUTE_ENDPOINTS
+            {
+                attempt.endpoints.push(endpoint);
+            }
+        })
+    }
+}
+
 impl Drop for Busy {
     fn drop(&mut self) {
         if let Ok(mut state) = self.shared.lock() {
@@ -308,6 +465,9 @@ impl Drop for Busy {
                     p.busy_id = None;
                     if matches!(p.connection, "connecting" | "syncing") {
                         p.connection = "waiting";
+                    }
+                    if let Some(attempt) = p.last_outbound_attempt.as_mut() {
+                        attempt.finish(SyncOutcome::Interrupted, Some("cancelled"));
                     }
                 }
             }
@@ -1212,12 +1372,22 @@ fn error_code(error: &HostError) -> &'static str {
         HostError::PeerSyncRecoveryRequired | HostError::PeerMembershipRecoveryRequired => {
             "network_recovery_required"
         }
+        HostError::PeerTransportUnavailable => "unreachable",
+        HostError::PeerConnectionLost => "connection_lost",
+        HostError::PeerJoinConfirmationLost => "join_confirmation_lost",
+        HostError::PeerRouteMissing => "peer_route_missing",
+        HostError::PeerRemoteUnavailable => "peer_remote_unavailable",
+        HostError::PeerMembershipUnavailable => "membership_storage_unavailable",
+        HostError::PeerSyncUnavailable => "sync_storage_unavailable",
+        HostError::Database(_) | HostError::Filesystem(_) | HostError::Serialization(_) => {
+            "storage_error"
+        }
         HostError::Core(
             exomind_core::CoreError::EventConflict
             | exomind_core::CoreError::ReplicationConflict { .. },
         ) => "data_conflict",
         HostError::Stopped | HostError::PeerCancelled => "stopped",
-        _ => "unreachable",
+        _ => "sync_failed",
     }
 }
 fn join_route_error_priority(error: &HostError) -> u8 {
@@ -1230,7 +1400,13 @@ fn join_route_error_priority(error: &HostError) -> u8 {
 }
 const MAX_SHAREABLE_ENDPOINTS: usize = 7;
 const MAX_INVITATION_ENDPOINT_REPORTS: usize = 8;
-const JOIN_ROUTE_TIMEOUT: Duration = Duration::from_secs(10);
+fn listener_endpoints(_host: &BetaHost, listener: SocketAddr) -> Vec<SocketAddr> {
+    #[cfg(test)]
+    if _host.peers.dial_table.get().is_some() {
+        return vec![listener];
+    }
+    endpoints(listener)
+}
 
 fn interface_ips(listener: SocketAddr) -> Vec<IpAddr> {
     let mut ips: Vec<IpAddr> = if_addrs::get_if_addrs()
@@ -1423,9 +1599,10 @@ fn classify_service_error(
             Some("pin_mismatch"),
         ),
         HostError::PeerTls => classify_probe_error(error),
-        HostError::PeerTimeout | HostError::PeerTransportUnavailable => {
-            (InvitationEndpointDisposition::Attempted, Some(error_code(error)))
-        }
+        HostError::PeerTransportUnavailable => (
+            InvitationEndpointDisposition::Attempted,
+            Some("connection_lost"),
+        ),
         HostError::Stopped | HostError::PeerCancelled | HostError::PeerBusy => {
             classify_probe_error(error)
         }
@@ -1559,6 +1736,7 @@ impl PeerNetwork {
         }
         *running = None;
         let settings = self.host.peer_network_settings(&self.owner)?;
+        self.host.restore_missing_join_routes(&self.owner, None)?;
         let options = PeerTransportOptions {
             handshake_timeout: Duration::from_secs(3),
             channel_lifetime: Duration::from_secs(120),
@@ -1593,7 +1771,7 @@ impl PeerNetwork {
         let generation = {
             let mut state = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
             state.generation = state.generation.checked_add(1).ok_or(HostError::PeerBusy)?;
-            state.addresses = endpoints(listener.addr());
+            state.addresses = listener_endpoints(&self.host, listener.addr());
             state.progress.clear();
             state.candidates.clear();
             state.nearby.clear();
@@ -1669,6 +1847,9 @@ impl PeerNetwork {
                 value.busy = false;
                 value.busy_id = None;
                 value.connection = "idle";
+                if let Some(attempt) = value.last_outbound_attempt.as_mut() {
+                    attempt.finish(SyncOutcome::Interrupted, Some("cancelled"));
+                }
             }
             if let Some(run) = running.as_ref() {
                 run.cancel.cancel();
@@ -1684,15 +1865,20 @@ impl PeerNetwork {
     }
     pub fn status(&self, profile: ProfileId) -> Result<PeerNetworkStatus, HostError> {
         let settings = self.host.peer_network_settings(&self.owner)?;
-        let members = self.host.peer_members(&self.owner, profile)?;
+        let members = self.host.peer_members_with_claims(&self.owner, profile)?;
         let routes = self.host.peer_routes(&self.owner)?;
         let own = self.host.local_history_fingerprint(&self.owner, profile)?;
-        let local_generation = members
+        let local_member = members
             .iter()
-            .find(|m| {
-                m.device_id == self.host.device_id && !m.revoked && m.state == PeerJoinState::Ready
+            .find(|member| member.record.device_id == self.host.device_id);
+        let peers_with_evidence = members
+            .iter()
+            .filter(|member| member.record.device_id != self.host.device_id)
+            .map(|member| {
+                let evidence = self.host.peer_join_evidence(&self.owner, member)?;
+                Ok((member, evidence))
             })
-            .map(|m| m.generation);
+            .collect::<Result<Vec<_>, HostError>>()?;
         let alias_claims = self.host.peer_alias_claims(&self.owner)?;
         let mut state = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
         let at = Instant::now();
@@ -1700,26 +1886,32 @@ impl PeerNetwork {
             .observed_aliases
             .retain(|_, alias| alias.expires > at);
         let mut peers = Vec::new();
-        for member in members
-            .into_iter()
-            .filter(|m| m.device_id != self.host.device_id)
-        {
-            let progress = state.progress.get(&(profile, member.device_id));
-            let complete = progress.is_some_and(|p| {
-                p.member_generation == member.generation
-                    && p.memo.as_ref().is_some_and(|m| {
-                        m.events_complete
-                            && Some(m.local_member_generation) == local_generation
-                            && (!m.can_send
-                                || m.sent_history_fingerprint
-                                    .as_ref()
-                                    .is_some_and(|s| s == &own))
-                            && (!m.can_receive
-                                || (m.peer_runtime_id == p.observed_runtime
-                                    && m.received_history_fingerprint.as_ref().is_some_and(|s| {
-                                        Some(s) == p.observed_history_fingerprint.as_ref()
-                                    })))
-                    })
+        for (stored, join_evidence) in peers_with_evidence {
+            let member = &stored.record;
+            let pairing = local_member
+                .filter(|local| !local.record.revoked && local.record.state == PeerJoinState::Ready)
+                .map(|local| PairingVersion::from_members(local, stored));
+            let progress = state
+                .progress
+                .get(&(profile, member.device_id))
+                .filter(|progress| {
+                    !member.revoked
+                        && member.state == PeerJoinState::Ready
+                        && pairing.is_some()
+                        && progress.pairing == pairing
+                });
+            let memo = progress.and_then(|p| p.memo.as_ref());
+            let complete = progress.zip(memo).is_some_and(|(p, m)| {
+                m.events_complete
+                    && (!m.can_send
+                        || m.sent_history_fingerprint
+                            .as_ref()
+                            .is_some_and(|s| s == &own))
+                    && (!m.can_receive
+                        || (m.peer_runtime_id == p.observed_runtime
+                            && m.received_history_fingerprint.as_ref().is_some_and(|s| {
+                                Some(s) == p.observed_history_fingerprint.as_ref()
+                            })))
             });
             let revoked = member.revoked;
             let key = (member.device_id, member.pin.clone());
@@ -1728,7 +1920,7 @@ impl PeerNetwork {
                 alias_projection(member.device_id, observed, alias_claims.get(&key));
             peers.push(PeerConnectionView {
                 device_id: member.device_id,
-                fingerprint_sha256: member.pin,
+                fingerprint_sha256: member.pin.clone(),
                 effective_alias,
                 alias_source,
                 alias_verification,
@@ -1741,14 +1933,12 @@ impl PeerNetwork {
                 } else {
                     "pending"
                 },
-                // Everything this view lists comes from a member row, so a
-                // missing one never reaches here — the page learns about that
-                // case from the pairing check. What it can still be is revoked or
-                // not yet ready, which is exactly what the stage timeline needs
-                // to name instead of showing a generic failure.
-                member_issue: if revoked {
+                join_evidence,
+                member_issue: if revoked || local_member.is_some_and(|local| local.record.revoked) {
                     Some("member_revoked")
-                } else if member.state != PeerJoinState::Ready {
+                } else if local_member.is_none() {
+                    Some("member_missing")
+                } else if member.state != PeerJoinState::Ready || pairing.is_none() {
                     Some("member_not_ready")
                 } else {
                     None
@@ -1781,35 +1971,46 @@ impl PeerNetwork {
                 } else {
                     "unknown"
                 },
-                history_gaps: if revoked {
-                    vec![]
-                } else {
-                    progress
-                        .filter(|p| p.member_generation == member.generation)
-                        .and_then(|p| p.memo.as_ref())
-                        .map(|memo| {
-                            memo.received_sources
-                                .iter()
-                                .map(|source| ("from_peer", source))
-                                .chain(memo.sent_sources.iter().map(|source| ("to_peer", source)))
-                                .filter(|(_, source)| {
-                                    source.available_head.as_ref().is_none_or(|available| {
-                                        available.seq < source.materialized_head.seq
-                                    })
+                last_outbound_attempt: progress.and_then(|p| p.last_outbound_attempt.clone()),
+                last_manual_attempt: progress.and_then(|p| {
+                    p.last_outbound_attempt
+                        .as_ref()
+                        .filter(|attempt| attempt.manual)
+                        .or(p.last_manual_attempt.as_ref())
+                        .cloned()
+                }),
+                last_exchange: memo.zip(progress.and_then(|p| p.last_sync)).map(
+                    |(memo, observed_at_ms)| PeerExchangeView {
+                        observed_at_ms,
+                        sent_facts: memo.sent_facts,
+                        received_facts: memo.received_facts,
+                        events_complete: memo.events_complete,
+                        local_projection_complete: memo.local_projection_complete,
+                        peer_projection_complete: memo.peer_projection_complete,
+                        local_missing_originals: memo.local_missing_originals,
+                        peer_missing_originals: memo.peer_missing_originals,
+                    },
+                ),
+                history_gaps: memo
+                    .map(|memo| {
+                        memo.received_sources
+                            .iter()
+                            .map(|source| ("from_peer", source))
+                            .chain(memo.sent_sources.iter().map(|source| ("to_peer", source)))
+                            .filter(|(_, source)| {
+                                source.available_head.as_ref().is_none_or(|available| {
+                                    available.seq < source.materialized_head.seq
                                 })
-                                .map(|(direction, source)| PeerHistoryGap {
-                                    direction,
-                                    origin_device_id: source.origin.device_id,
-                                    materialized_seq: source.materialized_head.seq,
-                                    available_seq: source
-                                        .available_head
-                                        .as_ref()
-                                        .map(|head| head.seq),
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                },
+                            })
+                            .map(|(direction, source)| PeerHistoryGap {
+                                direction,
+                                origin_device_id: source.origin.device_id,
+                                materialized_seq: source.materialized_head.seq,
+                                available_seq: source.available_head.as_ref().map(|head| head.seq),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             });
         }
         Ok(PeerNetworkStatus {
@@ -1817,6 +2018,7 @@ impl PeerNetwork {
             device_id: self.host.device_id,
             profile_id: profile,
             network_enabled: settings.enabled,
+            supports_address_sync: true,
             local_addresses: state.addresses.iter().map(ToString::to_string).collect(),
             peers,
         })
@@ -2336,20 +2538,15 @@ impl PeerNetwork {
                     continue;
                 }
             }
-            let joined = tokio::time::timeout(
-                JOIN_ROUTE_TIMEOUT,
-                self.host.join_peer_profile_over_transport_with_candidates(
+            let joined = self
+                .host
+                .join_peer_profile_over_transport_with_candidates(
                     &self.owner,
                     invitation,
                     claim,
                     channel,
-                ),
-            )
-            .await;
-            let joined = match joined {
-                Ok(result) => result,
-                Err(_) => Err(HostError::PeerTimeout),
-            };
+                )
+                .await;
             match joined {
                 Ok((status, negotiation)) => {
                     if self
@@ -2367,19 +2564,14 @@ impl PeerNetwork {
                     {
                         return Err((HostError::PeerMembershipDenied, reports));
                     }
-                    let member = self
-                        .host
-                        .peer_members(&self.owner, status.profile_id)
-                        .map_err(|error| (error, reports.clone()))?
-                        .into_iter()
-                        .find(|member| {
-                            member.device_id == offer.issuer.device_id
-                                && !member.revoked
-                                && member.state == PeerJoinState::Ready
-                                && member.pin == offer.issuer.fingerprint_sha256
-                        })
-                        .ok_or(HostError::PeerMembershipDenied)
+                    let key = (status.profile_id, status.issuer_device_id);
+                    let (current_pin, pairing) = self
+                        .worker()
+                        .sync_members(key)
                         .map_err(|error| (error, reports.clone()))?;
+                    if current_pin != pin || pairing.remote_claim != Some(status.claim_id) {
+                        return Err((HostError::PeerMemberGenerationStale, reports));
+                    }
                     let route_candidate_allowed = |candidate: SocketAddr| {
                         is_shareable_endpoint(candidate)
                             && !local_addresses
@@ -2411,15 +2603,12 @@ impl PeerNetwork {
                             status.profile_id,
                             offer.issuer.device_id,
                             pin,
-                            member.generation,
+                            pairing,
                             &route_candidates,
                             Some(*endpoint),
                             Some(&cancel),
                         )
                         .map_err(|error| (error, reports.clone()))?;
-                    if !saved && cancel.is_cancelled() {
-                        return Err((HostError::PeerCancelled, reports));
-                    }
                     let mut shared = self
                         .shared
                         .lock()
@@ -2431,9 +2620,18 @@ impl PeerNetwork {
                     shared
                         .nearby
                         .retain(|key, _| key.device_id != offer.issuer.device_id);
-                    shared
-                        .forced
-                        .insert((status.profile_id, offer.issuer.device_id));
+                    if saved {
+                        shared.forced.insert(key);
+                    } else {
+                        let progress = shared.progress.entry(key).or_default();
+                        if !progress.busy
+                            && progress.pairing.is_none_or(|previous| previous == pairing)
+                        {
+                            progress.pairing = Some(pairing);
+                            progress.connection = "error";
+                            progress.error = Some(error_code(&HostError::PeerRouteMissing));
+                        }
+                    }
                     push_endpoint_report(
                         &mut reports,
                         InvitationEndpointReport {
@@ -2592,14 +2790,26 @@ impl PeerNetwork {
         profile: ProfileId,
         peer: DeviceId,
     ) -> Result<PeerSyncResult, HostError> {
-        self.ensure_started().await?;
-        let worker = self.worker();
-        let route = worker
-            .routes()?
-            .into_iter()
-            .find(|r| r.profile == profile && r.device == peer)
-            .ok_or(HostError::NotFound)?;
+        self.sync_now_at(profile, peer, None).await
+    }
+
+    /// An explicit address is tried for this attempt. A completed, qualified
+    /// exchange may promote it to the saved route for the existing member.
+    pub async fn sync_now_at(
+        self: &Arc<Self>,
+        profile: ProfileId,
+        peer: DeviceId,
+        address: Option<SocketAddr>,
+    ) -> Result<PeerSyncResult, HostError> {
+        if address.is_some_and(|address| !is_shareable_endpoint(address)) {
+            return Err(HostError::InvalidRequest);
+        }
         let (generation, cancel) = {
+            let _control = self.control.lock().await;
+            if !self.network_enabled()? {
+                return Err(HostError::PeerNetworkDisabled);
+            }
+            self.start().await?;
             let run = self.lifecycle.lock().await;
             let cancel = run
                 .as_ref()
@@ -2614,8 +2824,26 @@ impl PeerNetwork {
                 cancel,
             )
         };
+        let worker = self.worker();
+        let route = if let Some(address) = address {
+            Route {
+                profile,
+                device: peer,
+                endpoints: vec![address],
+            }
+        } else {
+            worker
+                .routes()?
+                .into_iter()
+                .find(|route| route.profile == profile && route.device == peer)
+                .unwrap_or_else(|| Route {
+                    profile,
+                    device: peer,
+                    endpoints: vec![],
+                })
+        };
         worker
-            .attempt(route, cancel, generation, true)
+            .attempt(route, cancel, generation, SyncTrigger::Manual)
             .await?
             .ok_or(HostError::PeerBusy)
     }
@@ -2648,6 +2876,10 @@ impl Worker {
             .unwrap_or(false)
     }
     fn routes(&self) -> Result<Vec<Route>, HostError> {
+        Ok(self.route_snapshot()?.available)
+    }
+
+    fn route_snapshot(&self) -> Result<RouteSnapshot, HostError> {
         let saved = self.host.peer_routes(&self.owner)?;
         let ready = self
             .memberships()?
@@ -2676,22 +2908,33 @@ impl Worker {
                 continue;
             };
             routed.insert(key);
-            let mut endpoints = vec![];
+            let mut saved_endpoints = route
+                .endpoints
+                .iter()
+                .copied()
+                .filter(|address| !state.addresses.contains(address));
+            // Keep the saved preference first and reserve room for fresh hints
+            // so a full route cache cannot strand a peer after it moves.
+            let mut endpoints = Vec::with_capacity(MAX_ROUTE_ENDPOINTS);
+            endpoints.extend(saved_endpoints.next());
             if let Some(values) = state.candidates.get(&route.device) {
-                endpoints.extend(
-                    values
-                        .iter()
-                        .filter(|candidate| candidate.pin == member.pin)
-                        .map(|candidate| candidate.endpoint),
-                );
-            }
-            for address in &route.endpoints {
-                if !endpoints.contains(address) {
-                    endpoints.push(*address);
+                for candidate in values
+                    .iter()
+                    .filter(|candidate| candidate.pin == member.pin)
+                {
+                    if !state.addresses.contains(&candidate.endpoint)
+                        && !endpoints.contains(&candidate.endpoint)
+                    {
+                        endpoints.push(candidate.endpoint);
+                    }
                 }
             }
-            endpoints.retain(|a| !state.addresses.contains(a));
-            endpoints.truncate(8);
+            for address in saved_endpoints {
+                if !endpoints.contains(&address) {
+                    endpoints.push(address);
+                }
+            }
+            endpoints.truncate(MAX_ROUTE_ENDPOINTS);
             if !endpoints.is_empty() {
                 output.push(Route {
                     profile: route.profile,
@@ -2700,11 +2943,13 @@ impl Worker {
                 });
             }
         }
+        let mut missing = Vec::new();
         for member in &ready {
             let key = (member.profile_id, member.device_id);
             if routed.contains(&key) {
                 continue;
             }
+            missing.push(key);
             let Some(values) = state.candidates.get(&member.device_id) else {
                 continue;
             };
@@ -2714,7 +2959,7 @@ impl Worker {
                 .map(|candidate| candidate.endpoint)
                 .collect::<Vec<_>>();
             endpoints.retain(|address| !state.addresses.contains(address));
-            endpoints.truncate(8);
+            endpoints.truncate(MAX_ROUTE_ENDPOINTS);
             if !endpoints.is_empty() {
                 output.push(Route {
                     profile: member.profile_id,
@@ -2724,7 +2969,50 @@ impl Worker {
             }
         }
         output.sort_by_key(|route| (route.profile.to_string(), route.device.to_string()));
-        Ok(output)
+        Ok(RouteSnapshot {
+            available: output,
+            missing,
+        })
+    }
+
+    fn automatic_routes(
+        &self,
+        cancel: &PeerCancellation,
+        generation: u64,
+        next_recovery: &mut Instant,
+    ) -> Result<Vec<Route>, HostError> {
+        let snapshot = self.route_snapshot()?;
+        let now = Instant::now();
+        if snapshot.missing.is_empty() {
+            *next_recovery = now;
+        } else if now >= *next_recovery {
+            *next_recovery = now + Duration::from_secs(30);
+            match self
+                .host
+                .restore_missing_join_routes(&self.owner, Some(cancel))
+            {
+                Ok(true) => return self.routes(),
+                Ok(false) => {}
+                Err(HostError::PeerCancelled) => return Err(HostError::PeerCancelled),
+                Err(error) => {
+                    for key in snapshot.missing {
+                        let Ok((_, pairing)) = self.sync_members(key) else {
+                            continue;
+                        };
+                        let mut state = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
+                        if state.generation != generation {
+                            return Err(HostError::PeerCancelled);
+                        }
+                        let progress = state.progress.entry(key).or_default();
+                        if !progress.busy && progress.pairing.is_none_or(|value| value == pairing) {
+                            progress.pairing = Some(pairing);
+                            progress.error = Some(error_code(&error));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(snapshot.available)
     }
     fn remember_announcement(
         &self,
@@ -2901,11 +3189,16 @@ impl Worker {
                 result,
             } => {
                 let key = (profile_id, device_id);
-                if self.valid_result(key, member_generation, &result).is_ok() {
+                if let Some(pairing) = result.pairing_version
+                    && pairing.remote_generation == member_generation
+                    && self
+                        .sync_members(key)
+                        .is_ok_and(|(_, current)| current == pairing)
+                {
                     if alias_confirmation_eligible(&result) {
                         self.confirm_aliases(device_id, generation);
                     }
-                    self.publish(key, generation, member_generation, None, &Ok(Some(result)));
+                    self.publish(key, generation, pairing, None, &Ok(Some(result)));
                 }
             }
             PeerServiceOutcome::OriginalTransferred {
@@ -2953,7 +3246,7 @@ impl Worker {
         &self,
         key: (ProfileId, DeviceId),
         generation: u64,
-        member: u64,
+        pairing: PairingVersion,
         attempt: Option<Uuid>,
         result: &Result<Option<PeerSyncResult>, HostError>,
     ) {
@@ -2968,16 +3261,25 @@ impl Worker {
                 }
                 p.busy = false;
                 p.busy_id = None;
+                if let Some(evidence) = p.last_outbound_attempt.as_mut() {
+                    let (outcome, code) = match result {
+                        Ok(Some(value)) if value.events_complete => (SyncOutcome::Confirmed, None),
+                        Ok(Some(_)) => (SyncOutcome::Partial, None),
+                        Ok(None) => (SyncOutcome::Unchanged, None),
+                        Err(HostError::PeerCancelled | HostError::Stopped) => {
+                            (SyncOutcome::Interrupted, Some("cancelled"))
+                        }
+                        Err(error) => (SyncOutcome::Failed, Some(error_code(error))),
+                    };
+                    evidence.finish(outcome, code);
+                }
+            } else if p.pairing != Some(pairing) {
+                *p = Progress::default();
             }
-            p.member_generation = member;
+            p.pairing = Some(pairing);
             match result {
                 Ok(Some(value)) => {
-                    p.memo = Some(value.clone());
-                    p.observed_runtime = value.peer_runtime_id;
-                    p.observed_snapshot = value.received_snapshot.clone();
-                    p.observed_history_fingerprint = value.received_history_fingerprint.clone();
-                    p.last_sync = Some(now());
-                    p.last_seen = p.last_sync;
+                    p.record_exchange(value);
                     p.error = None;
                     p.failures = 0;
                     p.retry = None;
@@ -3009,27 +3311,33 @@ impl Worker {
             }
         }
     }
-    fn valid_result(
+    fn sync_members(
         &self,
-        key: (ProfileId, DeviceId),
-        member: u64,
-        result: &PeerSyncResult,
-    ) -> Result<(), HostError> {
-        let members = self.host.peer_members(&self.owner, key.0)?;
-        let ready = |device| {
-            members
-                .iter()
-                .find(|m| m.device_id == device && !m.revoked && m.state == PeerJoinState::Ready)
-        };
-        let local = ready(self.host.device_id).ok_or(HostError::PeerMembershipDenied)?;
-        let remote = ready(key.1).ok_or(HostError::PeerMembershipDenied)?;
-        if member != result.peer_member_generation
-            || remote.generation != result.peer_member_generation
-            || local.generation != result.local_member_generation
-        {
-            return Err(HostError::PeerMembershipDenied);
+        (profile, device): (ProfileId, DeviceId),
+    ) -> Result<(PeerPin, PairingVersion), HostError> {
+        if device == self.host.device_id {
+            return Err(HostError::InvalidRequest);
         }
-        Ok(())
+        let members = self.host.peer_members_with_claims(&self.owner, profile)?;
+        let ready = |device| {
+            let member = members
+                .iter()
+                .find(|m| m.record.device_id == device)
+                .ok_or(HostError::PeerMemberMissing)?;
+            if member.record.revoked {
+                Err(HostError::PeerMemberRevoked)
+            } else if member.record.state != PeerJoinState::Ready {
+                Err(HostError::PeerMemberNotReady)
+            } else {
+                Ok(member)
+            }
+        };
+        let local = ready(self.host.device_id)?;
+        let remote = ready(device)?;
+        Ok((
+            PeerPin::from_sha256(&remote.record.pin)?,
+            PairingVersion::from_members(local, remote),
+        ))
     }
     fn touch(&self, key: (ProfileId, DeviceId), generation: u64) {
         if let Ok(mut shared) = self.shared.lock() {
@@ -3091,76 +3399,15 @@ impl Worker {
             );
         }
     }
-    fn observed_probe(
-        &self,
-        key: (ProfileId, DeviceId),
-        generation: u64,
-        probe: &super::PeerProbe,
-    ) {
-        if let Ok(mut shared) = self.shared.lock() {
-            if shared.generation == generation {
-                let p = shared.progress.entry(key).or_default();
-                p.observed_runtime = Some(probe.runtime_id);
-                p.observed_history_fingerprint = probe.history_fingerprint.clone();
-                p.observed_snapshot =
-                    probe
-                        .origin
-                        .as_ref()
-                        .zip(probe.head.as_ref())
-                        .map(|(origin, head)| PeerSnapshot {
-                            origin: origin.clone(),
-                            head: head.clone(),
-                        });
-                p.last_seen = Some(now());
-            }
-        }
-    }
-    fn promote(
-        &self,
-        profile: ProfileId,
-        device: DeviceId,
-        endpoint: SocketAddr,
-        pin: PeerPin,
-        member_generation: u64,
-        cancel: &PeerCancellation,
-    ) -> Result<(), HostError> {
-        let _ = self.host.save_authenticated_peer_routes(
-            &self.owner,
-            profile,
-            device,
-            pin,
-            member_generation,
-            &[],
-            Some(endpoint),
-            Some(cancel),
-        )?;
-        Ok(())
-    }
     async fn attempt(
         &self,
         route: Route,
         cancel: PeerCancellation,
         generation: u64,
-        force: bool,
+        trigger: SyncTrigger,
     ) -> Result<Option<PeerSyncResult>, HostError> {
-        let members = self.host.peer_members(&self.owner, route.profile)?;
-        let local = members
-            .iter()
-            .find(|m| {
-                m.device_id == self.host.device_id && !m.revoked && m.state == PeerJoinState::Ready
-            })
-            .ok_or(HostError::PeerMembershipDenied)?;
-        let member = members
-            .iter()
-            .find(|m| m.device_id == route.device)
-            .ok_or(HostError::NotFound)?;
-        if member.revoked || member.state != PeerJoinState::Ready {
-            return Err(HostError::PeerMembershipDenied);
-        }
         let key = (route.profile, route.device);
-        let own = self
-            .host
-            .local_history_fingerprint(&self.owner, route.profile)?;
+        let (pin, pairing) = self.sync_members(key)?;
         let id = Uuid::new_v4();
         let memo = {
             let mut shared = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
@@ -3171,15 +3418,24 @@ impl Worker {
             if p.busy {
                 return Err(HostError::PeerBusy);
             }
+            if p.pairing != Some(pairing) {
+                *p = Progress::default();
+                p.pairing = Some(pairing);
+            }
             p.busy = true;
             p.busy_id = Some(id);
             p.connection = "connecting";
-            p.memo.clone().filter(|memo| {
-                p.member_generation == member.generation
-                    && memo.local_member_generation == local.generation
-            })
+            if p.last_outbound_attempt
+                .as_ref()
+                .is_some_and(|attempt| attempt.manual)
+            {
+                p.last_manual_attempt = p.last_outbound_attempt.take();
+            }
+            p.last_outbound_attempt =
+                Some(PeerSyncAttempt::new(matches!(trigger, SyncTrigger::Manual)));
+            p.memo.clone()
         };
-        let _busy = Busy {
+        let busy = Busy {
             shared: self.shared.clone(),
             key,
             generation,
@@ -3188,169 +3444,233 @@ impl Worker {
         let result = self
             .transfer_attempt(
                 &route,
-                &member.pin,
-                member.generation,
+                pin,
+                pairing,
                 cancel,
-                generation,
-                own,
                 memo,
-                force,
+                trigger.skips_probe(),
+                Some(&busy),
             )
             .await;
-        let result = match result {
-            Ok(Some(value)) => self
-                .valid_result(key, member.generation, &value)
-                .map(|_| Some(value)),
-            other => other,
-        };
         if matches!(&result, Ok(Some(value)) if alias_confirmation_eligible(value)) {
             self.confirm_aliases(route.device, generation);
         }
-        self.publish(key, generation, member.generation, Some(id), &result);
+        self.publish(key, generation, pairing, Some(id), &result);
         result
     }
     async fn transfer_attempt(
         &self,
         route: &Route,
-        pin: &str,
-        member_generation: u64,
+        pin: PeerPin,
+        pairing: PairingVersion,
         cancel: PeerCancellation,
-        generation: u64,
-        own: String,
         memo: Option<PeerSyncResult>,
         force: bool,
+        busy: Option<&Busy>,
     ) -> Result<Option<PeerSyncResult>, HostError> {
-        let pin = PeerPin::from_sha256(pin)?;
-        let mut last = HostError::PeerTransportUnavailable;
+        let key = (route.profile, route.device);
+        let mut failure = None;
         let port = self
             .local_addresses()?
             .first()
             .ok_or(HostError::PeerTransportUnavailable)?
             .port();
-        for endpoint in &route.endpoints {
-            let options = PeerTransportOptions {
-                handshake_timeout: Duration::from_secs(2),
-                channel_lifetime: Duration::from_secs(120),
+        let own = self
+            .host
+            .local_history_fingerprint(&self.owner, route.profile)?;
+        let probe = memo.as_ref().filter(|saved| {
+            !force
+                && saved.events_complete
+                && (!saved.can_send || saved.sent_history_fingerprint.as_ref() == Some(&own))
+        });
+        let options = PeerTransportOptions {
+            handshake_timeout: Duration::from_secs(2),
+            channel_lifetime: Duration::from_secs(120),
+        };
+        for &address in &route.endpoints {
+            let started = Instant::now();
+            let mut stage = SyncStage::Dial;
+            let mut at = |next| {
+                stage = next;
+                if let Some(busy) = busy {
+                    busy.endpoint(address, stage)?;
+                }
+                Ok::<_, HostError>(())
             };
-            if !force {
-                if let Some(saved) = &memo {
-                    if saved.events_complete
-                        && (!saved.can_send
-                            || saved
-                                .sent_history_fingerprint
-                                .as_ref()
-                                .is_some_and(|s| s == &own))
+            let result = async {
+                at(SyncStage::Dial)?;
+                let mut channel = self
+                    .host
+                    .connect_peer_transport_pinned(
+                        &self.owner,
+                        address,
+                        Some(pin),
+                        options,
+                        cancel.clone(),
+                        || at(SyncStage::Tls),
+                    )
+                    .await?;
+                if let Some(saved) = probe {
+                    at(SyncStage::Probe)?;
+                    let observed = self
+                        .host
+                        .probe_peer_over_transport(
+                            &self.owner,
+                            route.profile,
+                            route.device,
+                            channel,
+                            port,
+                        )
+                        .await?;
+                    if let Some(busy) = busy {
+                        busy.update(|p| {
+                            p.observed_runtime = Some(observed.runtime_id);
+                            p.observed_history_fingerprint = observed.history_fingerprint.clone();
+                            p.observed_snapshot =
+                                observed.origin.as_ref().zip(observed.head.as_ref()).map(
+                                    |(origin, head)| PeerSnapshot {
+                                        origin: origin.clone(),
+                                        head: head.clone(),
+                                    },
+                                );
+                            p.last_seen = Some(now());
+                        })?;
+                    }
+                    if saved.peer_runtime_id == Some(observed.runtime_id)
+                        && (!saved.can_receive
+                            || (saved.received_history_fingerprint.is_some()
+                                && saved.received_history_fingerprint
+                                    == observed.history_fingerprint))
                     {
-                        if let Ok(channel) = self
-                            .host
-                            .connect_peer_transport(
-                                &self.owner,
-                                *endpoint,
-                                pin,
-                                options,
-                                cancel.clone(),
-                            )
-                            .await
-                        {
-                            match self
-                                .host
-                                .probe_peer_over_transport(
-                                    &self.owner,
-                                    route.profile,
-                                    route.device,
-                                    channel,
-                                    port,
-                                )
-                                .await
-                            {
-                                Ok(probe) => {
-                                    self.observed_probe(
-                                        (route.profile, route.device),
-                                        generation,
-                                        &probe,
-                                    );
-                                    self.promote(
-                                        route.profile,
-                                        route.device,
-                                        *endpoint,
-                                        pin,
-                                        member_generation,
-                                        &cancel,
-                                    )?;
-                                    if saved.peer_runtime_id == Some(probe.runtime_id)
-                                        && (!saved.can_receive
-                                            || saved
-                                                .received_history_fingerprint
-                                                .as_ref()
-                                                .is_some_and(|s| {
-                                                    Some(s) == probe.history_fingerprint.as_ref()
-                                                }))
-                                    {
-                                        return Ok(None);
-                                    }
-                                }
-                                Err(error) => {
-                                    last = error;
-                                    continue;
-                                }
+                        return Ok(None);
+                    }
+                    // The legacy probe consumes its frame stream. A changed
+                    // inventory needs a fresh Sync service on this same address.
+                    at(SyncStage::Dial)?;
+                    channel = self
+                        .host
+                        .connect_peer_transport_pinned(
+                            &self.owner,
+                            address,
+                            Some(pin),
+                            options,
+                            cancel.clone(),
+                            || at(SyncStage::Tls),
+                        )
+                        .await?;
+                }
+                at(SyncStage::Sync)?;
+                self.host
+                    .select_peer_service(
+                        &self.owner,
+                        &channel,
+                        PeerServiceKind::Sync,
+                        Some(route.profile),
+                        Some(route.device),
+                        port,
+                    )
+                    .await?;
+                self.host
+                    .synchronize_peer_profile_over_transport(
+                        &self.owner,
+                        route.profile,
+                        route.device,
+                        channel,
+                        PeerSyncOptions::default(),
+                    )
+                    .await
+                    .map(Some)
+            }
+            .await;
+            // A successful probe authenticates its own channel, not the next dial.
+            let authenticated = matches!(stage, SyncStage::Probe | SyncStage::Sync);
+            let result = match result {
+                Err(HostError::PeerTransportUnavailable) if authenticated => {
+                    Err(HostError::PeerConnectionLost)
+                }
+                result => result,
+            };
+            let outcome = match &result {
+                Ok(Some(value)) if value.events_complete => SyncOutcome::Confirmed,
+                Ok(Some(_)) => SyncOutcome::Partial,
+                Ok(None) => SyncOutcome::Unchanged,
+                Err(_) => SyncOutcome::Failed,
+            };
+            let mut report = SyncEndpointAttempt {
+                address,
+                stage,
+                authenticated,
+                outcome,
+                error_code: result.as_ref().err().map(error_code),
+                elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+            };
+            match result {
+                Ok(value) => {
+                    if value
+                        .as_ref()
+                        .is_some_and(|value| value.pairing_version != Some(pairing))
+                        || self.sync_members(key)?.1 != pairing
+                    {
+                        return Err(HostError::PeerMemberGenerationStale);
+                    }
+                    if let Some(busy) = busy {
+                        busy.endpoint(address, SyncStage::SaveRoute)?;
+                    }
+                    if let Err(error) = self.host.save_peer_route_for_pairing(
+                        &self.owner,
+                        route.profile,
+                        route.device,
+                        pin,
+                        pairing,
+                        address,
+                        &cancel,
+                    ) {
+                        report.stage = SyncStage::SaveRoute;
+                        report.outcome = SyncOutcome::Failed;
+                        report.error_code = Some(error_code(&error));
+                        report.elapsed_ms =
+                            started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+                        if let Some(busy) = busy {
+                            // A route write cannot roll back an acknowledged exchange.
+                            if let Some(exchange) = value.as_ref() {
+                                busy.update(|p| p.record_exchange(exchange))?;
                             }
+                            busy.record(report)?;
                         }
+                        return Err(error);
+                    }
+                    if let Some(busy) = busy {
+                        busy.record(report)?;
+                    }
+                    return Ok(value);
+                }
+                Err(error) => {
+                    if let Some(busy) = busy {
+                        busy.record(report)?;
+                    }
+                    if !matches!(
+                        error,
+                        HostError::PeerTransportUnavailable
+                            | HostError::PeerConnectionLost
+                            | HostError::PeerTimeout
+                            | HostError::PeerTls
+                            | HostError::PeerPinMismatch
+                    ) {
+                        return Err(error);
+                    }
+                    let priority = match stage {
+                        SyncStage::Dial => 0,
+                        SyncStage::Tls if matches!(error, HostError::PeerPinMismatch) => 2,
+                        SyncStage::Tls => 1,
+                        _ => 3,
+                    };
+                    if failure.as_ref().is_none_or(|(best, _)| priority >= *best) {
+                        failure = Some((priority, error));
                     }
                 }
             }
-            let channel = match self
-                .host
-                .connect_peer_transport(&self.owner, *endpoint, pin, options, cancel.clone())
-                .await
-            {
-                Ok(channel) => channel,
-                Err(error) => {
-                    last = error;
-                    continue;
-                }
-            };
-            {
-                let mut shared = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
-                if shared.generation != generation {
-                    return Err(HostError::PeerCancelled);
-                }
-                shared
-                    .progress
-                    .entry((route.profile, route.device))
-                    .or_default()
-                    .connection = "syncing";
-            }
-            self.host
-                .select_peer_service(
-                    &self.owner,
-                    &channel,
-                    PeerServiceKind::Sync,
-                    Some(route.profile),
-                    Some(route.device),
-                    port,
-                )
-                .await?;
-            let value = self
-                .host
-                .synchronize_peer_profile_over_transport(
-                    &self.owner,
-                    route.profile,
-                    route.device,
-                    channel,
-                    PeerSyncOptions::default(),
-                )
-                .await?;
-            self.promote(
-                route.profile,
-                route.device,
-                *endpoint,
-                pin,
-                member_generation,
-                &cancel,
-            )?;
-            return Ok(Some(value));
         }
-        Err(last)
+        Err(failure.map_or(HostError::PeerRouteMissing, |(_, error)| error))
     }
     async fn run(
         self,
@@ -3361,12 +3681,23 @@ impl Worker {
     ) {
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        #[cfg(test)]
+        let udp = self
+            .host
+            .peers
+            .dial_table
+            .get()
+            .is_none()
+            .then(discovery_socket)
+            .and_then(Result::ok);
+        #[cfg(not(test))]
         let udp = discovery_socket().ok();
         let mut packet = [0u8; 1025];
         let mut jobs = JoinSet::new();
         let mut incoming_jobs = JoinSet::new();
         let mut auto_jobs = JoinSet::<AutoCompletion>::new();
         let mut auto = AutoQueue::new();
+        let mut next_recovery = Instant::now();
         loop {
             if cancel.is_cancelled() || self.host.peers.cancel.is_cancelled() {
                 break;
@@ -3389,11 +3720,39 @@ impl Worker {
                     if let Ok((n,source))=received{if n<=1024{if let Some(value)=parse_announcement(&packet[..n]){let _=self.remember_announcement(value,source,generation);}}}
                 },
                 _=interval.tick()=>{
-                    if let Ok(mut state)=self.shared.lock(){if state.generation!=generation{break;}state.addresses=endpoints(listener.addr());}
+                    #[cfg(test)]
+                    if self.host.peers.dial_table.get().is_some_and(|table| table.manual_only()) { continue; }
+                    if let Ok(mut state)=self.shared.lock(){if state.generation!=generation{break;}state.addresses=listener_endpoints(&self.host, listener.addr());}
                     if let Some(socket)=&udp {if let Ok(identity)=self.host.transport_identity(&self.owner){let alias=self.host.environment_alias_announcement(&self.owner).ok().map(|(effective_alias,source,revision)|AnnouncementAlias{effective_alias,source,revision});let (legacy,enriched)=discovery_frames(&identity,listener.addr().port(),alias);for bytes in [legacy,enriched].into_iter().flatten(){let _=socket.try_send_to(&bytes,SocketAddr::from((DISCOVERY_GROUP,discovery_port())));let _=socket.try_send_to(&bytes,SocketAddr::from((Ipv4Addr::BROADCAST,discovery_port())));}}}
-                    if jobs.len()>=2{continue;}if let Ok(mut routes)=self.routes(){if !routes.is_empty(){let mut state=match self.shared.lock(){Ok(s)=>s,Err(_)=>return};let count=routes.len();routes.rotate_left(state.route_cursor%count);state.route_cursor=state.route_cursor.wrapping_add(1);routes.sort_by_key(|r|!state.forced.contains(&(r.profile,r.device)));}for route in routes {if jobs.len()>=2{break;}let key=(route.profile,route.device);let force;{let mut state=match self.shared.lock(){Ok(s)=>s,Err(_)=>return};force=state.forced.remove(&key);if state.progress.get(&key).is_some_and(|p|p.busy||(!force&&p.retry.is_some_and(|at|at>Instant::now()))){continue;}}
-                        let network=self.clone();let cancel=cancel.clone();jobs.spawn(async move{let _=network.attempt(route,cancel,generation,force).await;});
-                    }}
+                    if jobs.len() >= 2 { continue; }
+                    if let Ok(mut routes) = self.automatic_routes(&cancel, generation, &mut next_recovery) {
+                        if !routes.is_empty() {
+                            let Ok(mut state) = self.shared.lock() else { return };
+                            let count = routes.len();
+                            routes.rotate_left(state.route_cursor % count);
+                            state.route_cursor = state.route_cursor.wrapping_add(1);
+                            routes.sort_by_key(|route| !state.forced.contains(&(route.profile, route.device)));
+                        }
+                        for route in routes {
+                            if jobs.len() >= 2 { break; }
+                            let key = (route.profile, route.device);
+                            let force = {
+                                let Ok(mut state) = self.shared.lock() else { return };
+                                let force = state.forced.remove(&key);
+                                if state.progress.get(&key).is_some_and(|progress| {
+                                    progress.busy || (!force && progress.retry.is_some_and(|at| at > Instant::now()))
+                                }) {
+                                    continue;
+                                }
+                                force
+                            };
+                            let network = self.clone();
+                            let cancel = cancel.clone();
+                            jobs.spawn(async move {
+                                let _ = network.attempt(route, cancel, generation, SyncTrigger::Automatic { force }).await;
+                            });
+                        }
+                    }
                     #[cfg(test)]
                     if !self.auto_ticks_paused_for_test() {
                         if let Err(error)=auto.tick(&self,&cancel,generation,&mut auto_jobs,false){if let Ok(mut state)=self.shared.lock(){state.auto_deferred=true;state.auto_error=Some(error_code(&error));}}
@@ -3435,6 +3794,9 @@ impl Worker {
                     progress.busy = false;
                     progress.busy_id = None;
                     progress.connection = "idle";
+                    if let Some(attempt) = progress.last_outbound_attempt.as_mut() {
+                        attempt.finish(SyncOutcome::Interrupted, Some("cancelled"));
+                    }
                 }
             }
         }

@@ -1,6 +1,7 @@
 //! Bounded service selection on the same pinned TLS endpoint. Selection is not
 //! authentication: joins still require the signed one-use invitation, and all
 //! other services seal their profile scope before reading further input.
+use super::authorization::PairingVersion;
 use super::transport::PeerServiceVersion;
 use super::{
     OriginalTransferOptions, OriginalTransferResult, PeerCancellation, PeerChannel, PeerJoinState,
@@ -66,6 +67,11 @@ struct DecodedHeader {
     listen_port: u16,
     version: PeerServiceVersion,
     candidates: Vec<SocketAddr>,
+}
+pub(super) struct JoinRoutes {
+    pub device: DeviceId,
+    pub candidates: Vec<SocketAddr>,
+    pub cancel: Option<PeerCancellation>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +161,36 @@ fn merge_route_endpoints_with_local_ips(
     }
     Ok(endpoints)
 }
+
+/// Merge addresses inside the caller's transaction after it qualifies the
+/// current membership. The caller also reconciles the topology before commit.
+pub(super) fn merge_peer_route_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    profile: ProfileId,
+    device: DeviceId,
+    candidates: &[SocketAddr],
+    successful_endpoint: Option<SocketAddr>,
+) -> Result<bool, HostError> {
+    let old = network_store::routes(tx)?
+        .into_iter()
+        .find(|route| route.profile == profile && route.device == device)
+        .map(|route| route.endpoints)
+        .unwrap_or_default();
+    let endpoints = merge_route_endpoints(&old, candidates, successful_endpoint)?;
+    if endpoints.is_empty() {
+        return Ok(false);
+    }
+    if endpoints != old {
+        let route = network_store::Route {
+            profile,
+            device,
+            endpoints,
+        };
+        network_store::save_route(tx, &route)?;
+    }
+    Ok(true)
+}
+
 fn decode_header(bytes: &[u8], negotiated: PeerServiceVersion) -> Result<DecodedHeader, HostError> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| HostError::InvalidRequest)?;
@@ -177,7 +213,10 @@ fn decode_header(bytes: &[u8], negotiated: PeerServiceVersion) -> Result<Decoded
                 serde_json::from_slice(bytes).map_err(|_| HostError::InvalidRequest)?;
             // V2 exists to carry candidate addresses for a pre-membership
             // service. Only Join and Invite run before membership exists.
-            if !matches!(header.service, PeerServiceKind::Join | PeerServiceKind::Invite) {
+            if !matches!(
+                header.service,
+                PeerServiceKind::Join | PeerServiceKind::Invite
+            ) {
                 return Err(HostError::PeerProtocolMismatch);
             }
             let candidates = super::transport::validate_service_candidates(&header.candidates)?;
@@ -213,7 +252,9 @@ pub(super) async fn send_join_service_ack(
     if bytes.len() > MAX_SERVICE_FRAME_BYTES {
         return Err(HostError::PayloadTooLarge);
     }
-    channel.send_frame(bytes).await
+    channel
+        .send_frame_with_timeout(bytes, super::pairing::JOIN_ROUTE_TIMEOUT)
+        .await
 }
 pub(super) async fn read_join_service_ack(
     channel: &PeerChannel,
@@ -222,7 +263,9 @@ pub(super) async fn read_join_service_ack(
     if !channel.service_v2_join() {
         return Ok(None);
     }
-    let bytes = channel.read_frame().await?;
+    let bytes = channel
+        .read_frame_with_timeout(super::pairing::JOIN_ROUTE_TIMEOUT)
+        .await?;
     if bytes.len() > MAX_SERVICE_FRAME_BYTES {
         return Err(HostError::PayloadTooLarge);
     }
@@ -306,95 +349,44 @@ impl BetaHost {
         profile: ProfileId,
         device: DeviceId,
         pin: PeerPin,
-        member_generation: u64,
+        pairing: PairingVersion,
         candidates: &[SocketAddr],
         successful_endpoint: Option<SocketAddr>,
         network_cancel: Option<&PeerCancellation>,
-    ) -> Result<bool, HostError> {
-        self.commit_peer_route_update(
-            owner,
-            profile,
-            device,
-            pin,
-            Some(member_generation),
-            candidates,
-            successful_endpoint,
-            network_cancel,
-            None,
-        )
-    }
-    fn commit_peer_route_update(
-        &self,
-        owner: &Session,
-        profile: ProfileId,
-        device: DeviceId,
-        pin: PeerPin,
-        member_generation: Option<u64>,
-        candidates: &[SocketAddr],
-        successful_endpoint: Option<SocketAddr>,
-        network_cancel: Option<&PeerCancellation>,
-        observed_source: Option<(IpAddr, u16)>,
     ) -> Result<bool, HostError> {
         if device == self.device_id {
-            return Ok(false);
+            return Err(HostError::PeerMembershipDenied);
         }
         let candidates = super::transport::validate_service_candidates(candidates)?;
         let mut state = self.active_state()?;
         self.owner(owner)?;
         if network_cancel.is_some_and(PeerCancellation::is_cancelled) {
-            return Ok(false);
+            return Err(HostError::PeerCancelled);
         }
-        let resources = state.resources.as_mut().ok_or(HostError::Stopped)?;
-        let connection = &mut resources.persistence.auth;
-        let tx = connection
-            .transaction()
-            .map_err(|_| HostError::PeerSyncUnavailable)?;
-        if let Some((ip, port)) = observed_source {
-            if port == 0 {
-                return Ok(false);
-            }
-            let settings = network_store::settings(&tx)?;
-            if port == settings.preferred_port
-                && (ip.is_loopback()
-                    || if_addrs::get_if_addrs()
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|interface| interface.ip() == ip))
-            {
-                // A proxy can report this host's own address. Do not route back
-                // to the local listener based only on the authenticated port.
-                return Ok(false);
-            }
-        }
-        let member = membership_store::members(&tx, profile)?
-            .into_iter()
-            .find(|member| member.device_id == device);
-        let Some(_member) = member.filter(|member| {
-            !member.revoked
-                && member.state == PeerJoinState::Ready
-                && member.pin == pin.as_sha256()
-                && member_generation.is_none_or(|generation| member.generation == generation)
-        }) else {
-            return Ok(false);
+        let db = &mut state
+            .resources
+            .as_mut()
+            .ok_or(HostError::Stopped)?
+            .persistence
+            .auth;
+        let tx = membership_store::transaction(db)?;
+        let ready = |device| {
+            membership_store::member(&tx, profile, device)?
+                .filter(|member| {
+                    !member.record.revoked && member.record.state == PeerJoinState::Ready
+                })
+                .ok_or(HostError::PeerMemberGenerationStale)
         };
-        let old = network_store::routes(&tx)?
-            .into_iter()
-            .find(|route| route.profile == profile && route.device == device)
-            .map(|route| route.endpoints)
-            .unwrap_or_default();
-        let endpoints = merge_route_endpoints(&old, &candidates, successful_endpoint)?;
-        if endpoints.is_empty() {
-            return Ok(false);
+        let local = ready(self.device_id)?;
+        let remote = ready(device)?;
+        if remote.record.pin != pin.as_sha256() {
+            return Err(HostError::PeerMemberPinMismatch);
         }
-        let route = network_store::Route {
-            profile,
-            device,
-            endpoints,
-        };
-        match network_store::save_route(&tx, &route) {
-            Ok(()) => {}
-            Err(HostError::PeerBusy) => return Ok(false),
-            Err(error) => return Err(error),
+        if PairingVersion::from_members(&local, &remote) != pairing {
+            return Err(HostError::PeerMemberGenerationStale);
+        }
+        if !merge_peer_route_in_tx(&tx, profile, device, &candidates, successful_endpoint)? {
+            return Ok(false);
         }
         super::connection_store::reconcile_current_topology_in_tx(
             &tx,
@@ -404,29 +396,30 @@ impl BetaHost {
         tx.commit().map_err(|_| HostError::PeerSyncUnavailable)?;
         Ok(true)
     }
-    fn learn_join_candidates(
+
+    pub(super) fn save_peer_route_for_pairing(
         &self,
         owner: &Session,
         profile: ProfileId,
         device: DeviceId,
         pin: PeerPin,
-        member_generation: u64,
-        candidates: &[SocketAddr],
-        network_cancel: Option<&PeerCancellation>,
+        pairing: PairingVersion,
+        address: SocketAddr,
+        cancel: &PeerCancellation,
     ) -> Result<(), HostError> {
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        let _ = self.save_authenticated_peer_routes(
+        let saved = self.save_authenticated_peer_routes(
             owner,
             profile,
             device,
             pin,
-            member_generation,
-            candidates,
-            None,
-            network_cancel,
+            pairing,
+            &[],
+            Some(address),
+            Some(cancel),
         )?;
+        if !saved && super::network::is_shareable_endpoint(address) {
+            return Err(HostError::PeerRouteMissing);
+        }
         Ok(())
     }
     fn save_observed_peer_route(
@@ -436,23 +429,24 @@ impl BetaHost {
         device: DeviceId,
         ip: IpAddr,
         port: u16,
-        member_generation: u64,
+        pairing: PairingVersion,
         pin: PeerPin,
         network_cancel: Option<&PeerCancellation>,
     ) -> Result<(), HostError> {
-        if port == 0 {
+        if !super::network::is_shareable_endpoint(SocketAddr::new(ip, port)) {
             return Ok(());
         }
-        let _ = self.commit_peer_route_update(
+        self.save_authenticated_peer_routes(
             owner,
             profile,
             device,
             pin,
-            Some(member_generation),
-            &[],
-            Some(SocketAddr::new(ip, port)),
+            pairing,
+            // A proxy's observed source may not accept connections in reverse.
+            // Retain it as a fallback, never as a successful outbound dial.
+            &[SocketAddr::new(ip, port)],
+            None,
             network_cancel,
-            Some((ip, port)),
         )?;
         Ok(())
     }
@@ -638,44 +632,19 @@ impl BetaHost {
                 if header.profile_id.is_some() || header.target_device.is_some() {
                     return Err(HostError::InvalidRequest);
                 }
-                let status = self.accept_peer_join_over_transport(channel).await?;
-                if status.joiner_device_id != header.device_id {
-                    return Err(HostError::PeerMembershipDenied);
+                let mut candidates = header.candidates;
+                let source = SocketAddr::new(observed, header.listen_port);
+                if super::network::is_shareable_endpoint(source) && !candidates.contains(&source) {
+                    candidates.insert(0, source);
                 }
-                let member_generation = self
-                    .peer_members(owner, status.profile_id)?
-                    .into_iter()
-                    .find(|member| {
-                        member.device_id == status.joiner_device_id
-                            && !member.revoked
-                            && member.state == PeerJoinState::Ready
-                            && member.pin == authenticated_pin.as_sha256()
-                    })
-                    .ok_or(HostError::PeerMembershipDenied)?
-                    .generation;
-                if header.listen_port != 0 {
-                    self.save_observed_peer_route(
-                        owner,
-                        status.profile_id,
-                        status.joiner_device_id,
-                        observed,
-                        header.listen_port,
-                        member_generation,
-                        authenticated_pin,
-                        network_cancel.as_ref(),
-                    )?;
-                }
-                if header.version == PeerServiceVersion::V2 {
-                    self.learn_join_candidates(
-                        owner,
-                        status.profile_id,
-                        status.joiner_device_id,
-                        authenticated_pin,
-                        member_generation,
-                        &header.candidates,
-                        network_cancel.as_ref(),
-                    )?;
-                }
+                let routes = JoinRoutes {
+                    device: header.device_id,
+                    candidates,
+                    cancel: network_cancel,
+                };
+                let status = self
+                    .accept_peer_join_with_routes(channel, Some(routes))
+                    .await?;
                 Ok(PeerServiceOutcome::Joined(status))
             }
             PeerServiceKind::Invite => {
@@ -726,7 +695,7 @@ impl BetaHost {
                 }
                 let profile = header.profile_id.ok_or(HostError::InvalidRequest)?;
                 let scope = self.peer_profile_scope(&channel, profile, header.device_id)?;
-                let member_generation = scope.member_generation();
+                let pairing = scope.pairing_version();
                 if matches!(header.service, PeerServiceKind::Originals) {
                     let result = match completion {
                         Some(completion) => {
@@ -753,7 +722,7 @@ impl BetaHost {
                         header.device_id,
                         observed,
                         header.listen_port,
-                        member_generation,
+                        pairing,
                         authenticated_pin,
                         network_cancel.as_ref(),
                     )?;
@@ -791,7 +760,7 @@ impl BetaHost {
                         header.device_id,
                         observed,
                         header.listen_port,
-                        member_generation,
+                        pairing,
                         authenticated_pin,
                         network_cancel.as_ref(),
                     )?;
@@ -814,7 +783,7 @@ impl BetaHost {
                             header.device_id,
                             observed,
                             header.listen_port,
-                            member_generation,
+                            pairing,
                             authenticated_pin,
                             network_cancel.as_ref(),
                         )?;

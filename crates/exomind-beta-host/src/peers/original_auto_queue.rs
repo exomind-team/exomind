@@ -440,27 +440,29 @@ impl Worker {
         local_member_generation: u64,
         routes: &[Route],
     ) -> Result<Option<Vec<DeviceId>>, HostError> {
-        let members = self.host.peer_members(&self.owner, p)?;
-        let Some(local) = members.iter().find(|m| {
-            m.device_id == self.host.device_id
-                && !m.revoked
-                && m.state == PeerJoinState::Ready
-                && m.capabilities.read_originals
+        let members = self.host.peer_members_with_claims(&self.owner, p)?;
+        let Some(local) = members.iter().find(|stored| {
+            let member = &stored.record;
+            member.device_id == self.host.device_id
+                && !member.revoked
+                && member.state == PeerJoinState::Ready
+                && member.capabilities.read_originals
         }) else {
             return Ok(None);
         };
-        if local.generation != local_member_generation {
+        if local.record.generation != local_member_generation {
             return Ok(None);
         }
         let own = self.host.local_origin_state(&self.owner, p)?;
         let state = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
         let mut peers = vec![];
         for route in routes.iter().filter(|r| r.profile == p) {
-            let Some(member) = members.iter().find(|m| {
-                m.device_id == route.device
-                    && !m.revoked
-                    && m.state == PeerJoinState::Ready
-                    && m.capabilities.read_originals
+            let Some(member) = members.iter().find(|stored| {
+                let member = &stored.record;
+                member.device_id == route.device
+                    && !member.revoked
+                    && member.state == PeerJoinState::Ready
+                    && member.capabilities.read_originals
             }) else {
                 continue;
             };
@@ -469,18 +471,18 @@ impl Worker {
                 .get(&(p, route.device))
                 .is_some_and(|progress| {
                     progress.error.is_none()
-                        && progress.member_generation == member.generation
+                        && progress.pairing
+                            == Some(super::super::PairingVersion::from_members(local, member))
                         && progress.memo.as_ref().is_some_and(|memo| {
                             // A known original is authorized and hash-bound at
                             // every admission/write/seal below. Unrelated unsigned
                             // history may keep the profile incomplete indefinitely;
                             // it must not veto independently referenced bytes.
-                            memo.local_member_generation == local.generation
-                                && (!memo.can_send
-                                    || memo
-                                        .sent_snapshot
-                                        .as_ref()
-                                        .is_some_and(|s| s.origin == own.0 && s.head == own.1))
+                            (!memo.can_send
+                                || memo
+                                    .sent_snapshot
+                                    .as_ref()
+                                    .is_some_and(|s| s.origin == own.0 && s.head == own.1))
                                 && (!memo.can_receive
                                     || (memo.peer_runtime_id == progress.observed_runtime
                                         && memo.received_snapshot == progress.observed_snapshot))

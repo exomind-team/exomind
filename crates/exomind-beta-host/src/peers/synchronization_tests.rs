@@ -11,6 +11,12 @@ use std::collections::BTreeMap;
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
 
+#[test]
+fn an_unavailable_remote_service_does_not_prove_a_local_database_error() {
+    let error = Rejection::Unavailable.error();
+    assert!(matches!(error, HostError::PeerRemoteUnavailable));
+}
+
 struct Rig {
     ra: TempDir,
     rb: TempDir,
@@ -60,13 +66,15 @@ async fn connect(
         )
         .await
         .unwrap();
-    let client_pin = PeerPin::from_sha256(&client.device_identity(owner).unwrap().fingerprint_sha256).unwrap();
+    let client_pin =
+        PeerPin::from_sha256(&client.device_identity(owner).unwrap().fingerprint_sha256).unwrap();
     let deadline = tokio::time::Instant::now() + transport_options().handshake_timeout;
     let s = loop {
         // Shared test hosts can see a rejected connection before the one they
         // just dialed. Match the admitted peer by its pinned key, not queue order.
         let incoming = tokio::time::timeout_at(deadline, listener.accept(PeerCancellation::new()))
-            .await.expect("accept the intended TLS test peer within the fixture deadline");
+            .await
+            .expect("accept the intended TLS test peer within the fixture deadline");
         match incoming {
             Ok(channel) if channel.peer_fingerprint() == client_pin => break channel,
             Ok(_) | Err(HostError::PeerTls) => continue,
@@ -1081,6 +1089,7 @@ async fn manual_session(
         options,
     };
     io.send(&Message::Hello {
+        ready_request: None,
         runtime_id: r.a.runtime_id,
         protocol: PROTOCOL.into(),
         schema: CORE_SCHEMA_VERSION,
@@ -1096,9 +1105,14 @@ async fn manual_session(
     .unwrap();
     assert!(matches!(io.read().await.unwrap(), Message::Welcome { .. }));
     let catalog = io.domain(|c| r.a.peer_source_catalog(c, &scope)).unwrap();
-    io.send(&Message::Inventory { catalog }).await.unwrap();
+    io.send(&Message::Inventory {
+        catalog,
+        ready_ack: None,
+    })
+    .await
+    .unwrap();
     let remote = match io.read().await.unwrap() {
-        Message::Inventory { catalog } => catalog,
+        Message::Inventory { catalog, .. } => catalog,
         _ => panic!("source inventory"),
     };
     (io, scope, serving, remote)
@@ -1403,6 +1417,7 @@ async fn assert_old_core_schema_hello_rejected(schema: i64) {
     // Core8 understands the existing fact variants, but not correction/1.
     // The real sync Hello schema gate must reject it before any facts can flow.
     io.send(&Message::Hello {
+        ready_request: None,
         runtime_id: r.a.runtime_id,
         protocol: PROTOCOL.into(),
         schema,

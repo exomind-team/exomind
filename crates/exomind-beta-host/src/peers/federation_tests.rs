@@ -178,6 +178,20 @@ impl Replica {
             .unwrap();
     }
 
+    fn lose_route(&self, profile: ProfileId, peer: &Self) {
+        let mut state = self.host.active_state().unwrap();
+        let auth = &mut state.resources.as_mut().unwrap().persistence.auth;
+        let tx = auth.transaction().unwrap();
+        super::connection_store::forget_device_topology_in_tx(
+            &tx,
+            self.host.device_id,
+            profile,
+            peer.host.device_id,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
     async fn dial(
         &self,
         address: SocketAddr,
@@ -307,8 +321,17 @@ async fn direct_invitation(
 }
 
 async fn sync(sender: &Replica, receiver: &Replica, profile: ProfileId) -> PeerSyncResult {
+    sync_at(sender, receiver, profile, receiver.address).await
+}
+
+async fn sync_at(
+    sender: &Replica,
+    receiver: &Replica,
+    profile: ProfileId,
+    address: SocketAddr,
+) -> PeerSyncResult {
     let (client, server, link) = sender
-        .dial(receiver.address, receiver, Some(receiver.pin()))
+        .dial(address, receiver, Some(receiver.pin()))
         .await
         .unwrap();
     let exchange = async {
@@ -346,6 +369,400 @@ async fn sync(sender: &Replica, receiver: &Replica, profile: ProfileId) -> PeerS
     assert!(result.events_complete);
     link.disconnect().await;
     result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn controller_recovers_a_lost_finished_then_moves_the_same_pairing_to_another_address() {
+    let desktop = Replica::new("192.0.2.60:43344");
+    let phone = Replica::new("192.0.2.61:43344");
+    let other = Replica::new("192.0.2.62:43344");
+    let profile = ProfileId::new();
+    desktop
+        .host
+        .provision_profile(&desktop.owner, profile, "One-way overlay")
+        .unwrap();
+    let first = desktop.record(profile, "Existing fact");
+    let invite = desktop.invite(profile);
+    let claim = Uuid::new_v4();
+    let peer = desktop.host.device_id;
+    let link = test_transport::DialTable::install(&phone.host, phone.address);
+    link.reserve_manual_dials();
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    let endpoint = desktop.address;
+    link.serve(endpoint, &desktop.host, &desktop.owner);
+    let preflight = network
+        .inspect_invitation_endpoint_reports(&invite)
+        .await
+        .unwrap();
+    assert_eq!(preflight[0]["disposition"], "reachable");
+    assert!(phone.host.profiles(&phone.owner).unwrap().is_empty());
+    assert!(phone.host.peer_routes(&phone.owner).unwrap().is_empty());
+
+    link.interrupt_after_ready(claim);
+    let (_, reports) = network
+        .join_with_route_diagnosed(&invite, claim, Some(endpoint))
+        .await
+        .expect_err("the issuer never received Finished");
+    assert_eq!(reports[0]["error_code"], "join_confirmation_lost");
+    phone.assert_ready(profile, &desktop);
+    desktop.assert_ready(profile, &phone);
+    assert!(
+        !desktop
+            .host
+            .peer_join_status(&desktop.owner, claim)
+            .unwrap()
+            .remote_ready_observed
+    );
+    let before = phone.host.peer_members(&phone.owner, profile).unwrap();
+    let second = phone.record(profile, "While disconnected");
+    link.offline();
+    assert!(matches!(
+        network.sync_now(profile, peer).await,
+        Err(HostError::PeerTransportUnavailable)
+    ));
+    link.serve(other.address, &other.host, &other.owner);
+    assert!(matches!(
+        network
+            .sync_now_at(profile, peer, Some(other.address))
+            .await,
+        Err(HostError::PeerPinMismatch)
+    ));
+    assert_eq!(
+        network.status(profile).unwrap().peers[0].endpoints,
+        [endpoint.to_string()]
+    );
+    assert!(other.host.profiles(&other.owner).unwrap().is_empty());
+    let moved = "198.51.100.60:48123".parse().unwrap();
+    link.serve(moved, &desktop.host, &desktop.owner);
+    // The ACK and facts commit independently of saving a preferred route.
+    // Abort only this fixture's next route update, with the real SQLite writer.
+    let route_trigger = |sql| {
+        let state = phone.host.active_state().unwrap();
+        crate::resources(&state)
+            .unwrap()
+            .persistence
+            .auth
+            .execute_batch(sql)
+            .unwrap();
+    };
+    route_trigger(
+        "CREATE TEMP TRIGGER refuse_promotion BEFORE UPDATE ON peer_network_routes
+        BEGIN SELECT RAISE(ABORT, 'promotion unavailable'); END",
+    );
+    let failed = network.sync_now_at(profile, peer, Some(moved)).await;
+    assert!(
+        matches!(failed, Err(HostError::PeerSyncUnavailable)),
+        "{failed:?}"
+    );
+    assert_eq!(phone.facts(profile), HashSet::from([first, second]));
+    assert_eq!(desktop.facts(profile), phone.facts(profile));
+    let view = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+    assert_eq!(view["endpoints"][0], endpoint.to_string());
+    assert_eq!(
+        view["last_manual_attempt"]["endpoints"][0]["stage"],
+        "save_route"
+    );
+    assert_eq!(
+        view["last_manual_attempt"]["endpoints"][0]["outcome"],
+        "failed"
+    );
+    assert_eq!(view["last_exchange"]["sent_facts"], 1);
+    assert_eq!(view["last_exchange"]["received_facts"], 1);
+    // The frozen catalogs exchanged completely, but receiving a new origin
+    // changed our current catalog. Do not claim it was already sent back.
+    assert_eq!(view["last_exchange"]["events_complete"], true);
+    assert_eq!(view["event_sync"], "pending");
+    route_trigger("DROP TRIGGER refuse_promotion");
+    let result = network
+        .sync_now_at(profile, peer, Some(moved))
+        .await
+        .unwrap();
+    assert!(result.events_complete);
+    assert_eq!((result.sent_facts, result.received_facts), (0, 0));
+    let reconciled = network.status(profile).unwrap();
+    assert_eq!(reconciled.peers[0].event_sync, "complete");
+    assert_eq!(reconciled.peers[0].endpoints[0], moved.to_string());
+    let third = desktop.record(profile, "Incremental");
+    let next = network.sync_now(profile, peer).await.unwrap();
+    assert_eq!((next.received_facts, next.sent_facts), (1, 0));
+    let expected = HashSet::from([first, second, third]);
+    assert_eq!(phone.facts(profile), expected);
+    assert_eq!(desktop.facts(profile), expected);
+    assert_eq!(
+        phone.host.peer_members(&phone.owner, profile).unwrap(),
+        before
+    );
+    let view = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+    assert_eq!(
+        view["last_manual_attempt"]["endpoints"][0]["address"],
+        moved.to_string()
+    );
+    assert_eq!(view["last_exchange"]["received_facts"], 1);
+    network.stop().await.unwrap();
+    link.drain().await;
+    for replica in [&phone, &desktop, &other] {
+        replica.stop().await;
+    }
+}
+
+async fn wait_for_replication(
+    desktop: &Replica,
+    phone: &Replica,
+    profile: ProfileId,
+    expected: HashSet<EventId>,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if desktop.facts(profile) == expected && phone.facts(profile) == expected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the worker must replicate both ways without a manual request");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_pairing_syncs_without_discovery_or_a_manual_request() {
+    let desktop = Replica::new("192.0.2.71:43344");
+    let phone = Replica::new("192.0.2.72:43344");
+    let profile = ProfileId::new();
+    desktop
+        .host
+        .provision_profile(&desktop.owner, profile, "One-way link")
+        .unwrap();
+    let invitation = desktop.invite(profile);
+    let claim = Uuid::new_v4();
+    let first = desktop.record(profile, "Before pairing");
+    let link = test_transport::DialTable::install(&phone.host, phone.address);
+    link.serve(desktop.address, &desktop.host, &desktop.owner);
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    network
+        .join_with_route_diagnosed(&invitation, claim, Some(desktop.address))
+        .await
+        .unwrap();
+    let second = phone.record(profile, "After pairing");
+    wait_for_replication(&desktop, &phone, profile, HashSet::from([first, second])).await;
+    assert!(
+        desktop
+            .host
+            .peer_join_status(&desktop.owner, claim)
+            .unwrap()
+            .remote_ready_observed
+    );
+    assert_eq!(
+        desktop.host.peer_routes(&desktop.owner).unwrap()[0].endpoints,
+        [phone.address]
+    );
+    assert_eq!(
+        phone.host.peer_routes(&phone.owner).unwrap()[0].endpoints,
+        [desktop.address]
+    );
+    assert!(
+        network.status(profile).unwrap().peers[0]
+            .last_manual_attempt
+            .is_none()
+    );
+    network.stop().await.unwrap();
+    link.drain().await;
+    for replica in [&desktop, &phone] {
+        replica.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_finished_is_acknowledged_by_automatic_sync_without_replaying_join() {
+    let desktop = Replica::new("192.0.2.73:43344");
+    let phone = Replica::new("192.0.2.74:43344");
+    let profile = ProfileId::new();
+    desktop
+        .host
+        .provision_profile(&desktop.owner, profile, "Interrupted admission")
+        .unwrap();
+    let invitation = desktop.invite(profile);
+    let claim = Uuid::new_v4();
+    let first = desktop.record(profile, "Before interruption");
+    let link = test_transport::DialTable::install(&phone.host, phone.address);
+    link.serve(desktop.address, &desktop.host, &desktop.owner);
+    link.interrupt_after_ready(claim);
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    let (_, reports) = network
+        .join_with_route_diagnosed(&invitation, claim, Some(desktop.address))
+        .await
+        .expect_err("the last join frame must be dropped");
+    assert_eq!(reports[0]["error_code"], "join_confirmation_lost");
+    let second = phone.record(profile, "After interruption");
+    wait_for_replication(&desktop, &phone, profile, HashSet::from([first, second])).await;
+    assert!(
+        desktop
+            .host
+            .peer_join_status(&desktop.owner, claim)
+            .unwrap()
+            .remote_ready_observed,
+        "successful recovery must carry the actual Ready acknowledgement"
+    );
+    assert!(
+        network.status(profile).unwrap().peers[0]
+            .last_manual_attempt
+            .is_none()
+    );
+    network.stop().await.unwrap();
+    link.drain().await;
+    for replica in [&desktop, &phone] {
+        replica.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_network_recovers_a_lost_route_only_for_the_current_pairing() {
+    let desktop = Replica::new("192.0.2.75:43344");
+    let phone = Replica::new("192.0.2.76:43344");
+    let profile = ProfileId::new();
+    desktop
+        .host
+        .provision_profile(&desktop.owner, profile, "Live route loss")
+        .unwrap();
+    let invitation = desktop.invite(profile);
+    let link = test_transport::DialTable::install(&phone.host, phone.address);
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    network.set_enabled(true).await.unwrap();
+    join(&phone, &desktop, &invitation).await;
+    phone.lose_route(profile, &desktop);
+    assert!(
+        network.status(profile).unwrap().peers[0]
+            .endpoints
+            .is_empty()
+    );
+    let first = desktop.record(profile, "While missing the address");
+    let second = phone.record(profile, "Still paired");
+    link.serve(desktop.address, &desktop.host, &desktop.owner);
+    wait_for_replication(&desktop, &phone, profile, HashSet::from([first, second])).await;
+    network.stop().await.unwrap();
+    link.drain().await;
+    phone.remove(profile, &desktop);
+    network.set_enabled(true).await.unwrap();
+    assert!(phone.host.peer_routes(&phone.owner).unwrap().is_empty());
+    assert!(network.status(profile).unwrap().peers.is_empty());
+    network.stop().await.unwrap();
+    link.drain().await;
+    for replica in [&desktop, &phone] {
+        replica.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_pairing_with_a_missing_route_recovers_bidirectional_sync() {
+    let mut desktop = Replica::new("192.0.2.60:43344");
+    let mut phone = Replica::new("192.0.2.61:43344");
+    let profile = ProfileId::new();
+    desktop
+        .host
+        .provision_profile(&desktop.owner, profile, "Interrupted pairing")
+        .unwrap();
+    let invitation = desktop.invite(profile);
+    let claim = Uuid::new_v4();
+    let link = test_transport::DialTable::install(&phone.host, phone.address);
+    link.reserve_manual_dials();
+    link.serve(desktop.address, &desktop.host, &desktop.owner);
+    link.interrupt_after_ready(claim);
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    let (_, reports) = network
+        .join_with_route_diagnosed(&invitation, claim, Some(desktop.address))
+        .await
+        .unwrap_err();
+    assert_eq!(reports[0]["error_code"], "join_confirmation_lost");
+    network.set_enabled(false).await.unwrap();
+    link.drain().await;
+    drop(network);
+    let from_desktop = desktop.record(profile, "Written on the issuer before recovery");
+    let from_phone = phone.record(profile, "Written on the joiner before recovery");
+
+    // Reproduce the previous version's durable state after losing Finished:
+    // the signed receipt and matching Ready members survive, but the route does not.
+    phone.lose_route(profile, &desktop);
+    desktop.lose_route(profile, &phone);
+    phone.restart_at("192.0.2.61:43344").await;
+    desktop.restart_at("192.0.2.60:43344").await;
+    assert!(desktop.host.peer_routes(&desktop.owner).unwrap().is_empty());
+    assert!(
+        !desktop
+            .host
+            .peer_join_status(&desktop.owner, claim)
+            .unwrap()
+            .remote_ready_observed
+    );
+    let before = phone.host.peer_members(&phone.owner, profile).unwrap();
+    assert!(phone.host.peer_routes(&phone.owner).unwrap().is_empty());
+    let link = test_transport::DialTable::install(&phone.host, phone.address);
+    link.serve(desktop.address, &desktop.host, &desktop.owner);
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    network.restore().await.unwrap();
+    assert!(
+        phone.host.peer_routes(&phone.owner).unwrap().is_empty(),
+        "pause must survive restart"
+    );
+    phone
+        .host
+        .save_peer_network_settings(
+            &phone.owner,
+            PeerNetworkSettings {
+                enabled: true,
+                preferred_port: phone.address.port(),
+            },
+        )
+        .unwrap();
+    network.restore().await.unwrap();
+    assert_eq!(network.local_addresses().unwrap(), [phone.address]);
+    let routes = phone.host.peer_routes(&phone.owner).unwrap();
+    assert_eq!(
+        routes.len(),
+        1,
+        "existing Ready membership needs a dial route after restart"
+    );
+    assert_eq!(routes[0].profile, profile);
+    assert_eq!(routes[0].device, desktop.host.device_id);
+    assert_eq!(routes[0].endpoints, vec![desktop.address]);
+    assert_eq!(
+        phone.host.peer_members(&phone.owner, profile).unwrap(),
+        before
+    );
+    // Startup itself must schedule the exchange. A manual retry would race the
+    // first worker tick and could conceal a missing automatic route.
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let peer = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+            if peer["last_outbound_attempt"]["outcome"] == "confirmed" {
+                assert_eq!(peer["last_outbound_attempt"]["manual"], false);
+                assert_eq!(peer["last_exchange"]["sent_facts"], 1);
+                assert_eq!(peer["last_exchange"]["received_facts"], 1);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("autonomous recovery after restart");
+    network.stop().await.unwrap();
+    link.drain().await;
+    assert!(
+        desktop
+            .host
+            .peer_join_status(&desktop.owner, claim)
+            .unwrap()
+            .remote_ready_observed
+    );
+    assert_eq!(
+        desktop.host.peer_routes(&desktop.owner).unwrap()[0].endpoints,
+        [phone.address]
+    );
+    for device in [&desktop, &phone] {
+        assert_eq!(
+            device.facts(profile),
+            HashSet::from([from_desktop, from_phone])
+        );
+        device.stop().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

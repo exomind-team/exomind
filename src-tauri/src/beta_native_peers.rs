@@ -459,14 +459,19 @@ pub(super) async fn beta_peer_sync(
     state: State<'_, Arc<NativeState>>,
     profile_id: ProfileId,
     peer_device_id: DeviceId,
+    address: Option<String>,
 ) -> Result<PeerSyncResult, Failure> {
     trusted_window(&window, state.inner())?;
     if state.closing.load(std::sync::atomic::Ordering::Acquire) {
         return Err(HostError::Stopped.into());
     }
+    let address = address
+        .map(|value| value.trim().parse::<std::net::SocketAddr>())
+        .transpose()
+        .map_err(|_| HostError::InvalidRequest)?;
     state
         .peers
-        .sync_now(profile_id, peer_device_id)
+        .sync_now_at(profile_id, peer_device_id, address)
         .await
         .map_err(Failure::from)
 }
@@ -875,6 +880,7 @@ pub(super) async fn beta_peer_original_fetch_any(
             Ok(_) => last = Some(HostError::PeerSyncUnavailable),
             Err(
                 error @ (HostError::PeerTransportUnavailable
+                | HostError::PeerRemoteUnavailable
                 | HostError::PeerTimeout
                 | HostError::PeerSyncUnavailable
                 | HostError::PeerPinMismatch

@@ -8,6 +8,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const MAX_PAIRING_FRAME_BYTES: usize = 32 * 1024;
+// After service selection, each side may need to verify and commit a signed
+// receipt before it can respond. The TLS dial budget ends at the handshake.
+pub(super) const JOIN_ROUTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 // Secret-bearing requests deliberately do not implement Debug. Errors sent to
 // the remote endpoint contain a closed code set, never database/error text.
@@ -72,7 +75,7 @@ impl Rejection {
             Self::Consumed => HostError::PeerInvitationConsumed,
             Self::Incompatible => HostError::PeerProtocolMismatch,
             Self::Invalid => HostError::InvalidRequest,
-            Self::Unavailable => HostError::PeerMembershipUnavailable,
+            Self::Unavailable => HostError::PeerRemoteUnavailable,
         }
     }
 }
@@ -81,10 +84,12 @@ async fn send(channel: &PeerChannel, value: &impl Serialize) -> Result<(), HostE
     if bytes.len() > MAX_PAIRING_FRAME_BYTES {
         return Err(HostError::PayloadTooLarge);
     }
-    channel.send_frame(bytes).await
+    channel
+        .send_frame_with_timeout(bytes, JOIN_ROUTE_TIMEOUT)
+        .await
 }
 async fn read<T: DeserializeOwned>(channel: &PeerChannel) -> Result<T, HostError> {
-    let bytes = channel.read_frame().await?;
+    let bytes = channel.read_frame_with_timeout(JOIN_ROUTE_TIMEOUT).await?;
     if bytes.len() > MAX_PAIRING_FRAME_BYTES {
         return Err(HostError::PayloadTooLarge);
     }
@@ -114,8 +119,9 @@ async fn reject(channel: &PeerChannel, error: HostError) -> HostError {
     error
 }
 impl BetaHost {
-    /// Local owner approval is required before preparing the join. This does
-    /// not start listeners, select routes, or grant the peer local admin access.
+    /// The caller owns listener setup and the initial dial. Applying the signed
+    /// Ready receipt saves the dialed address together with the profile membership.
+    /// Joining requires the local owner's approval.
     pub async fn join_peer_profile_over_transport(
         self: &Arc<Self>,
         owner: &Session,
@@ -152,34 +158,55 @@ impl BetaHost {
         let channel = Arc::new(channel);
         let owner = owner.clone();
         let invitation = invitation.clone();
-        let claim = step(self, &channel, move |host, channel| {
-            channel.binding_pin(host)?;
-            host.prepare_peer_join(&owner, &invitation, claim_id)
+        // One deadline for both network phases. Do not abandon the blocking
+        // Ready transaction on timeout: only its result can decide whether a
+        // retry may send another Claim or must resume an existing membership.
+        let deadline = tokio::time::Instant::now() + JOIN_ROUTE_TIMEOUT;
+        let ready = tokio::time::timeout_at(deadline, async {
+            let claim = step(self, &channel, move |host, channel| {
+                channel.binding_pin(host)?;
+                host.prepare_peer_join(&owner, &invitation, claim_id)
+            })
+            .await?;
+            send(&channel, &Request::Claim { claim }).await?;
+            let receipt = match read(&channel).await? {
+                Response::Claimed { receipt } => receipt,
+                Response::Rejected { code } => return Err(code.error()),
+                Response::Ready { .. } => return Err(HostError::InvalidRequest),
+            };
+            let confirmation = step(self, &channel, move |host, channel| {
+                host.accept_peer_claim_verified(channel, &receipt)
+            })
+            .await?;
+            send(&channel, &Request::Confirm { confirmation }).await?;
+            match read(&channel).await? {
+                Response::Ready { receipt } => Ok(receipt),
+                Response::Rejected { code } => Err(code.error()),
+                Response::Claimed { .. } => Err(HostError::InvalidRequest),
+            }
         })
-        .await?;
-        send(&channel, &Request::Claim { claim }).await?;
-        let receipt = match read(&channel).await? {
-            Response::Claimed { receipt } => receipt,
-            Response::Rejected { code } => return Err(code.error()),
-            Response::Ready { .. } => return Err(HostError::InvalidRequest),
-        };
-        let confirmation = step(self, &channel, move |host, channel| {
-            host.accept_peer_claim_verified(channel, &receipt)
-        })
-        .await?;
-        send(&channel, &Request::Confirm { confirmation }).await?;
-        let ready = match read(&channel).await? {
-            Response::Ready { receipt } => receipt,
-            Response::Rejected { code } => return Err(code.error()),
-            Response::Claimed { .. } => return Err(HostError::InvalidRequest),
-        };
+        .await
+        .map_err(|_| HostError::PeerTimeout)??;
         let acknowledgement = ready.acknowledgement()?;
         let status = step(self, &channel, move |host, channel| {
             host.finish_peer_join_verified(channel, &ready)
         })
         .await?;
-        send(&channel, &Request::Finished { acknowledgement }).await?;
-        let negotiation = super::service::read_join_service_ack(&channel, expected_peer).await?;
+        // After the commit, a lost acknowledgement is not a failed dial. Do
+        // not run the whole join again against another candidate in this case.
+        let confirmation_error = |error| match error {
+            HostError::PeerTransportUnavailable | HostError::PeerTimeout => {
+                HostError::PeerJoinConfirmationLost
+            }
+            other => other,
+        };
+        let negotiation = tokio::time::timeout_at(deadline, async {
+            send(&channel, &Request::Finished { acknowledgement }).await?;
+            super::service::read_join_service_ack(&channel, expected_peer).await
+        })
+        .await
+        .map_err(|_| HostError::PeerJoinConfirmationLost)?
+        .map_err(confirmation_error)?;
         Ok((status, negotiation))
     }
 
@@ -189,6 +216,14 @@ impl BetaHost {
         self: &Arc<Self>,
         channel: PeerChannel,
     ) -> Result<PeerJoinStatus, HostError> {
+        self.accept_peer_join_with_routes(channel, None).await
+    }
+
+    pub(super) async fn accept_peer_join_with_routes(
+        self: &Arc<Self>,
+        channel: PeerChannel,
+        routes: Option<super::service::JoinRoutes>,
+    ) -> Result<PeerJoinStatus, HostError> {
         channel.binding_pin(self)?;
         let channel = Arc::new(channel);
         let claim = match read(&channel).await? {
@@ -197,6 +232,12 @@ impl BetaHost {
                 return Err(reject(&channel, HostError::InvalidRequest).await);
             }
         };
+        if routes
+            .as_ref()
+            .is_some_and(|hints| hints.device != claim.joiner_device_id)
+        {
+            return Err(reject(&channel, HostError::PeerMembershipDenied).await);
+        }
         let receipt = match step(self, &channel, move |host, channel| {
             host.claim_peer_invitation_verified(channel, &claim)
         })
@@ -205,6 +246,7 @@ impl BetaHost {
             Ok(receipt) => receipt,
             Err(error) => return Err(reject(&channel, error).await),
         };
+        let claim_id = receipt.evidence.claim_id;
         send(&channel, &Response::Claimed { receipt }).await?;
         let confirmation = match read(&channel).await? {
             Request::Confirm { confirmation } => confirmation,
@@ -212,8 +254,11 @@ impl BetaHost {
                 return Err(reject(&channel, HostError::InvalidRequest).await);
             }
         };
+        if confirmation.claim_id != claim_id {
+            return Err(reject(&channel, HostError::PeerMembershipConflict).await);
+        }
         let ready = match step(self, &channel, move |host, channel| {
-            host.confirm_peer_join_verified(channel, &confirmation)
+            host.confirm_peer_join_with_routes(channel, &confirmation, routes.as_ref())
         })
         .await
         {
@@ -227,6 +272,9 @@ impl BetaHost {
                 return Err(reject(&channel, HostError::InvalidRequest).await);
             }
         };
+        if acknowledgement.claim_id != claim_id {
+            return Err(reject(&channel, HostError::PeerMembershipConflict).await);
+        }
         let status = match step(self, &channel, move |host, channel| {
             host.acknowledge_peer_ready_verified(channel, &acknowledgement)
         })

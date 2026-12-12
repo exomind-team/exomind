@@ -24,6 +24,8 @@ use tokio::{
 };
 const ALPN_V1: &[u8] = b"exomind-peer-transport/1";
 const ALPN_V2: &[u8] = b"exomind-peer-transport/2";
+const ALPN_READY_ACK: &[u8] = b"exomind-peer-transport/2+ready-ack";
+const SUPPORTED_ALPN: [&[u8]; 3] = [ALPN_READY_ACK, ALPN_V2, ALPN_V1];
 pub(super) const MAX_SERVICE_CANDIDATES: usize = 8;
 pub(super) const MAX_FRAME: usize = 256 * 1024;
 
@@ -341,15 +343,13 @@ fn server_config(identity: &Identity) -> Result<Arc<ServerConfig>, HostError> {
         .with_cert_resolver(Arc::new(
             rustls::server::AlwaysResolvesServerRawPublicKeys::new(identity.certified.clone()),
         ));
-    config.alpn_protocols = vec![ALPN_V2.to_vec(), ALPN_V1.to_vec()];
+    config.alpn_protocols = SUPPORTED_ALPN.iter().map(|value| value.to_vec()).collect();
     config.send_tls13_tickets = 0;
     config.max_early_data_size = 0;
     Ok(Arc::new(config))
 }
 #[cfg(test)]
-pub(super) fn server_config_for_test(
-    identity: &Identity,
-) -> Result<Arc<ServerConfig>, HostError> {
+pub(super) fn server_config_for_test(identity: &Identity) -> Result<Arc<ServerConfig>, HostError> {
     server_config(identity)
 }
 fn client_config(
@@ -379,7 +379,7 @@ fn client_config_for_key(
         .with_client_cert_resolver(Arc::new(
             rustls::client::AlwaysResolvesClientRawPublicKeys::new(certified),
         ));
-    config.alpn_protocols = vec![ALPN_V2.to_vec(), ALPN_V1.to_vec()];
+    config.alpn_protocols = SUPPORTED_ALPN.iter().map(|value| value.to_vec()).collect();
     config.enable_early_data = false;
     config.resumption = rustls::client::Resumption::disabled();
     Ok(Arc::new(config))
@@ -390,6 +390,7 @@ fn client_config_for_key(
 struct VerifiedTransportPeer {
     pin: PeerPin,
     service_version: PeerServiceVersion,
+    sync_ready_ack: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -495,14 +496,13 @@ where
         Err(_) => PeerTransportScanProbe::OpenUnverified,
     }
 }
-fn verified<S>(
-    stream: &tokio_rustls::TlsStream<S>,
-) -> Result<VerifiedTransportPeer, HostError> {
+fn verified<S>(stream: &tokio_rustls::TlsStream<S>) -> Result<VerifiedTransportPeer, HostError> {
     let connection = stream.get_ref().1;
     if connection.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
         return Err(HostError::PeerTls);
     }
-    let service_version = if connection.alpn_protocol() == Some(ALPN_V2) {
+    let sync_ready_ack = connection.alpn_protocol() == Some(ALPN_READY_ACK);
+    let service_version = if sync_ready_ack || connection.alpn_protocol() == Some(ALPN_V2) {
         PeerServiceVersion::V2
     } else if connection.alpn_protocol() == Some(ALPN_V1) {
         PeerServiceVersion::V1
@@ -516,6 +516,7 @@ fn verified<S>(
     Ok(VerifiedTransportPeer {
         pin: PeerPin::of(keys[0].as_ref()),
         service_version,
+        sync_ready_ack,
     })
 }
 fn client_handshake_error(error: &std::io::Error, pin_mismatch: bool) -> HostError {
@@ -568,8 +569,8 @@ async fn bounded<T>(
     tokio::select! {biased;_=global.cancelled()=>Err(HostError::Stopped),_=scope.cancelled()=>Err(HostError::PeerCancelled),_=own.cancelled()=>Err(HostError::PeerCancelled),result=tokio::time::timeout(limit,action)=>result.map_err(|_|HostError::PeerTimeout)?}
 }
 enum Request {
-    Send(Vec<u8>, oneshot::Sender<Result<(), HostError>>),
-    Read(oneshot::Sender<Result<Vec<u8>, HostError>>),
+    Send(Vec<u8>, Duration, oneshot::Sender<Result<(), HostError>>),
+    Read(Duration, oneshot::Sender<Result<Vec<u8>, HostError>>),
 }
 pub struct PeerChannel {
     id: uuid::Uuid,
@@ -592,6 +593,9 @@ impl PeerChannel {
     }
     pub(super) fn service_version(&self) -> PeerServiceVersion {
         self.peer.service_version
+    }
+    pub(super) fn supports_sync_ready_ack(&self) -> bool {
+        self.peer.sync_ready_ack
     }
     pub(super) fn listener_candidates(&self) -> Vec<SocketAddr> {
         self.listener_address
@@ -651,13 +655,21 @@ impl PeerChannel {
     // Only the future Host membership layer may use frames. No public admin,
     // raw-source or business API is attached to a possession-only channel.
     pub(crate) async fn send_frame(&self, bytes: Vec<u8>) -> Result<(), HostError> {
+        self.send_frame_with_timeout(bytes, self.options.handshake_timeout)
+            .await
+    }
+    pub(super) async fn send_frame_with_timeout(
+        &self,
+        bytes: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
         self.host.qualify_transport(&self.owner)?;
         if bytes.len() > MAX_FRAME {
             return Err(HostError::PayloadTooLarge);
         }
         let (reply, receive) = oneshot::channel();
         self.requests
-            .send(Request::Send(bytes, reply))
+            .send(Request::Send(bytes, timeout, reply))
             .await
             .map_err(|_| HostError::PeerTransportUnavailable)?;
         let result = receive
@@ -667,10 +679,17 @@ impl PeerChannel {
         result
     }
     pub(crate) async fn read_frame(&self) -> Result<Vec<u8>, HostError> {
+        self.read_frame_with_timeout(self.options.handshake_timeout)
+            .await
+    }
+    pub(super) async fn read_frame_with_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, HostError> {
         self.host.qualify_transport(&self.owner)?;
         let (reply, receive) = oneshot::channel();
         self.requests
-            .send(Request::Read(reply))
+            .send(Request::Read(timeout, reply))
             .await
             .map_err(|_| HostError::PeerTransportUnavailable)?;
         let result = receive
@@ -705,9 +724,21 @@ fn channel(
     ownership: ConnectionOwnership,
     listener_address: Option<SocketAddr>,
 ) -> Result<PeerChannel, ChannelAdmissionFailure> {
-    let remote_address = stream.get_ref().0.peer_addr().map_err(|_| HostError::PeerTransportUnavailable);
+    let remote_address = stream
+        .get_ref()
+        .0
+        .peer_addr()
+        .map_err(|_| HostError::PeerTransportUnavailable);
     match remote_address {
-        Ok(remote) => bind_channel(host, owner, stream, scope, options, ownership, (remote, listener_address)),
+        Ok(remote) => bind_channel(
+            host,
+            owner,
+            stream,
+            scope,
+            options,
+            ownership,
+            (remote, listener_address),
+        ),
         Err(error) => Err(ChannelAdmissionFailure { error, ownership }),
     }
 }
@@ -736,7 +767,7 @@ fn bind_channel<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send +
                     .get_ref()
                     .1
                     .alpn_protocol()
-                    .is_some_and(|alpn| alpn == ALPN_V1 || alpn == ALPN_V2),
+                    .is_some_and(|alpn| SUPPORTED_ALPN.contains(&alpn)),
                 stream
                     .get_ref()
                     .1
@@ -762,11 +793,14 @@ fn bind_channel<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send +
         let expires = expires_at;
         loop {
             let request = tokio::select! {biased;_=global.cancelled()=>break,_=scope.cancelled()=>break,_=kill.cancelled()=>break,_=tokio::time::sleep_until(expires)=>break,request=requests.recv()=>match request{Some(request)=>request,None=>break}};
-            let limit = options
-                .handshake_timeout
-                .min(expires.saturating_duration_since(tokio::time::Instant::now()));
+            // Services with a message deadline own it. Unselected sockets
+            // retain their short admission timeout; neither can outlive the channel.
+            let limit = match &request {
+                Request::Send(_, timeout, _) | Request::Read(timeout, _) => *timeout,
+            }
+            .min(expires.saturating_duration_since(tokio::time::Instant::now()));
             match request {
-                Request::Send(bytes, reply) => {
+                Request::Send(bytes, _, reply) => {
                     let result = bounded(&global, &scope, &kill, limit, async {
                         stream
                             .write_u32(bytes.len() as u32)
@@ -788,7 +822,7 @@ fn bind_channel<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send +
                         break;
                     }
                 }
-                Request::Read(reply) => {
+                Request::Read(_, reply) => {
                     let result = bounded(&global, &scope, &kill, limit, async {
                         let length = stream
                             .read_u32()
@@ -895,6 +929,10 @@ impl BetaHost {
         self.qualify_transport(owner)?;
         let config = server_config(&identity)?;
         let lease = self.peers.register(true)?;
+        #[cfg(test)]
+        if let Some(table) = self.peers.dial_table.get() {
+            return table.listen(self, owner, options, lease);
+        }
         let cancel = PeerCancellation::new();
         let socket = bounded(
             &self.peers.cancel,
@@ -1018,11 +1056,12 @@ impl BetaHost {
         })
     }
     #[cfg(test)]
-    pub(super) async fn listen_peer_transport_v1_for_test(
+    pub(super) async fn listen_legacy_peer_transport_for_test(
         self: &Arc<Self>,
         owner: &Session,
         address: SocketAddr,
         options: PeerTransportOptions,
+        version: PeerServiceVersion,
     ) -> Result<PeerTransportListener, HostError> {
         options.validate()?;
         self.qualify_transport(owner)?;
@@ -1033,9 +1072,13 @@ impl BetaHost {
             .map_err(|_| HostError::StatePoisoned)??;
         self.qualify_transport(owner)?;
         let mut config = server_config(&identity)?;
+        let protocol = match version {
+            PeerServiceVersion::V1 => ALPN_V1,
+            PeerServiceVersion::V2 => ALPN_V2,
+        };
         Arc::get_mut(&mut config)
             .ok_or(HostError::PeerTls)?
-            .alpn_protocols = vec![ALPN_V1.to_vec()];
+            .alpn_protocols = vec![protocol.to_vec()];
         let lease = self.peers.register(true)?;
         let cancel = PeerCancellation::new();
         let socket = bounded(
@@ -1167,8 +1210,15 @@ impl BetaHost {
         options: PeerTransportOptions,
         cancel: PeerCancellation,
     ) -> Result<PeerChannel, HostError> {
-        self.connect_peer_transport_pinned(owner, address, Some(expected_server), options, cancel)
-            .await
+        self.connect_peer_transport_pinned(
+            owner,
+            address,
+            Some(expected_server),
+            options,
+            cancel,
+            || Ok(()),
+        )
+        .await
     }
 
     /// Dial an address without knowing its key beforehand.
@@ -1185,20 +1235,37 @@ impl BetaHost {
         options: PeerTransportOptions,
         cancel: PeerCancellation,
     ) -> Result<PeerChannel, HostError> {
-        self.connect_peer_transport_pinned(owner, address, None, options, cancel)
+        self.connect_peer_transport_pinned(owner, address, None, options, cancel, || Ok(()))
             .await
     }
 
-    async fn connect_peer_transport_pinned(
+    /// TCP acceptance is observable, but only the returned channel proves the
+    /// peer's key. Both steps share one deadline, including on proxied networks.
+    pub(super) async fn connect_peer_transport_pinned(
         self: &Arc<Self>,
         owner: &Session,
         address: SocketAddr,
         expected_server: Option<PeerPin>,
         options: PeerTransportOptions,
         cancel: PeerCancellation,
+        tcp_connected: impl FnOnce() -> Result<(), HostError>,
     ) -> Result<PeerChannel, HostError> {
         options.validate()?;
         self.qualify_transport(owner)?;
+        #[cfg(test)]
+        if let Some(table) = self.peers.dial_table.get() {
+            return table
+                .dial(
+                    self,
+                    owner,
+                    address,
+                    expected_server,
+                    options,
+                    cancel,
+                    tcp_connected,
+                )
+                .await;
+        }
         let host = self.clone();
         let session = owner.clone();
         let identity = tokio::task::spawn_blocking(move || host.transport_identity(&session))
@@ -1226,6 +1293,7 @@ impl BetaHost {
                 let socket = TcpStream::connect(address)
                     .await
                     .map_err(|_| HostError::PeerTransportUnavailable)?;
+                tcp_connected()?;
                 tokio_rustls::TlsConnector::from(config)
                     .connect(
                         ServerName::try_from("exomind-peer.invalid")

@@ -231,9 +231,7 @@ fn original_error(error: &HostError) -> &'static str {
         ) => "original_not_ready",
         HostError::PeerCancelled | HostError::Stopped => "cancelled",
         HostError::PeerTimeout => "peer_timeout",
-        HostError::PeerTransportUnavailable
-        | HostError::PeerSyncUnavailable
-        | HostError::NotFound => "unreachable",
+        HostError::NotFound => "original_source_waiting",
         other => error_code(other),
     }
 }
@@ -694,12 +692,7 @@ impl Worker {
             if cancel.is_cancelled() {
                 return Err(HostError::PeerCancelled);
             }
-            let member = self
-                .host
-                .peer_members(&self.owner, profile)?
-                .into_iter()
-                .find(|m| m.device_id == peer && !m.revoked && m.state == PeerJoinState::Ready)
-                .ok_or(HostError::PeerMembershipDenied)?;
+            let (pin, pairing) = self.sync_members((profile, peer))?;
             let route = self
                 .routes()?
                 .into_iter()
@@ -710,7 +703,6 @@ impl Worker {
                 .first()
                 .ok_or(HostError::PeerTransportUnavailable)?
                 .port();
-            let pin = PeerPin::from_sha256(&member.pin)?;
             let mut partial = None;
             for endpoint in route
                 .endpoints
@@ -806,12 +798,13 @@ impl Worker {
                         {
                             return Err(HostError::PeerCancelled);
                         }
-                        self.promote(
+                        self.host.save_peer_route_for_pairing(
+                            &self.owner,
                             profile,
                             peer,
-                            endpoint,
                             pin,
-                            member.generation,
+                            pairing,
+                            endpoint,
                             network_cancel,
                         )?;
                         partial = Some(value);

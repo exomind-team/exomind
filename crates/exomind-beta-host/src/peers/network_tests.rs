@@ -1195,6 +1195,11 @@ fn peer_network_error_code_distinguishes_pin_tls_and_unreachable() {
         error_code(&HostError::PeerTransportUnavailable),
         "unreachable"
     );
+    assert_eq!(
+        error_code(&HostError::PeerSyncUnavailable),
+        "sync_storage_unavailable"
+    );
+    assert_eq!(error_code(&HostError::InvalidRequest), "sync_failed");
 }
 
 #[test]
@@ -1356,7 +1361,7 @@ fn probe_classification_keeps_tls_and_local_resource_failures_truthful() {
 }
 
 #[test]
-fn service_timeout_is_attempted_not_address_unreachable() {
+fn a_service_disconnect_is_distinct_from_an_unreachable_address() {
     assert_eq!(
         classify_service_error(&HostError::PeerTimeout),
         (
@@ -1368,7 +1373,7 @@ fn service_timeout_is_attempted_not_address_unreachable() {
         classify_service_error(&HostError::PeerTransportUnavailable),
         (
             InvitationEndpointDisposition::Attempted,
-            Some("unreachable")
+            Some("connection_lost")
         )
     );
 }
@@ -1788,6 +1793,47 @@ async fn pair_hosts(a: &Arc<BetaHost>, oa: &Session, b: &Arc<BetaHost>, ob: &Ses
     pair_into_profile(a, oa, b, ob, p).await;
     p
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authenticated_route_precedes_unverified_discovery_candidate() {
+    let (_ra, a, oa) = host();
+    let (_rb, b, ob) = host();
+    let profile = pair_hosts(&a, &oa, &b, &ob).await;
+    let network = PeerNetwork::new(a.clone(), oa.clone()).unwrap();
+    let worker = network.worker();
+
+    let saved = (1..=super::super::network_store::MAX_ROUTE_ENDPOINTS as u8)
+        .map(|last| SocketAddr::from(([192, 0, 2, last], 43344)))
+        .collect::<Vec<_>>();
+    let discovered = SocketAddr::from(([198, 51, 100, 2], 43344));
+    a.save_peer_routes(&oa, profile, b.device_id, saved.clone())
+        .unwrap();
+    let pin = b.device_identity(&ob).unwrap().fingerprint_sha256;
+    worker
+        .remember_announcement(
+            legacy_announcement(b.device_id, pin, discovered.port()),
+            discovered,
+            0,
+        )
+        .unwrap();
+
+    let route = worker
+        .routes()
+        .unwrap()
+        .into_iter()
+        .find(|route| route.profile == profile && route.device == b.device_id)
+        .unwrap();
+    assert_eq!(route.endpoints.len(), saved.len());
+    assert_eq!(route.endpoints[0], saved[0]);
+    assert!(
+        route.endpoints.contains(&discovered),
+        "a full route cache must leave room to recover through a newly discovered address"
+    );
+
+    drop((worker, network));
+    stopped(a).await;
+    stopped(b).await;
+}
+
 async fn pair_into_profile(
     a: &Arc<BetaHost>,
     oa: &Session,
@@ -1878,6 +1924,233 @@ async fn serve_only(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn join_deadline_after_ready_does_not_replay_the_invitation() {
+    let (_root_a, a, oa) = host();
+    let (_root_b, b, ob) = host();
+    let profile = ProfileId::new();
+    a.provision_profile(&oa, profile, "Join deadline").unwrap();
+    let first = "192.0.2.9:43344".parse().unwrap();
+    let second = "192.0.2.10:43344".parse().unwrap();
+    let invite = a
+        .create_peer_invitation(
+            &oa,
+            &CreatePeerInvitation {
+                invitation_id: Uuid::new_v4(),
+                profile_id: profile,
+                candidates: vec![first, second],
+                capabilities: PeerCapabilities::FULL,
+                ttl_seconds: 60,
+            },
+        )
+        .unwrap()
+        .invitation
+        .unwrap();
+    let claim = Uuid::new_v4();
+    let link = super::super::transport::test_transport::DialTable::install(
+        &b,
+        "192.0.2.11:43344".parse().unwrap(),
+    );
+    link.reserve_manual_dials();
+    link.serve(first, &a, &oa);
+    link.stall_after_ready(claim);
+    let network = PeerNetwork::new(b.clone(), ob.clone()).unwrap();
+    let (failure, reports) = network
+        .join_with_route_diagnosed(&invite, claim, Some(first))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        b.peer_join_status(&ob, claim).unwrap().state,
+        PeerJoinState::Ready
+    );
+    assert!(
+        matches!(failure, HostError::PeerJoinConfirmationLost),
+        "{failure:?}"
+    );
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["error_code"], "join_confirmation_lost");
+    network.stop().await.unwrap();
+    link.drain().await;
+    stopped(a).await;
+    stopped(b).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tcp_accept_without_tls_bytes_is_not_an_authenticated_sync_or_a_failed_tcp_dial() {
+    let (_root_a, a, oa) = host();
+    let (_root_b, b, ob) = host();
+    let profile = pair_hosts(&a, &oa, &b, &ob).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let network = PeerNetwork::new(b.clone(), ob.clone()).unwrap();
+    network.shared.lock().unwrap().addresses = vec!["127.0.0.1:43344".parse().unwrap()];
+    let worker = network.worker();
+    let route = Route {
+        profile,
+        device: a.device_id,
+        endpoints: vec![address],
+    };
+    let (result, accepted) = tokio::join!(
+        worker.attempt(route, PeerCancellation::new(), 0, SyncTrigger::Manual),
+        tokio::time::timeout(Duration::from_secs(4), listener.accept()),
+    );
+    drop(accepted.unwrap().unwrap());
+    assert!(matches!(result, Err(HostError::PeerTimeout)));
+    let view = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+    assert_eq!(view["last_manual_attempt"]["endpoints"][0]["stage"], "tls");
+    assert_eq!(
+        view["last_manual_attempt"]["endpoints"][0]["authenticated"],
+        false
+    );
+    assert!(view["last_exchange"].is_null());
+    assert!(b.peer_routes(&ob).unwrap().is_empty());
+    stopped(a).await;
+    stopped(b).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_sync_respects_pause_and_explains_a_missing_route() {
+    let _discovery = crate::peers::test_discovery::lease().await;
+    let (_root_a, a, oa) = host();
+    let (_root_b, b, ob) = host();
+    let profile = pair_hosts(&a, &oa, &b, &ob).await;
+    let network = PeerNetwork::new(b.clone(), ob.clone()).unwrap();
+    let before = b.peer_members(&ob, profile).unwrap();
+    let paused = network.sync_now(profile, a.device_id).await;
+    assert!(
+        matches!(paused, Err(HostError::PeerNetworkDisabled)),
+        "{paused:?}"
+    );
+    assert!(!network.network_enabled().unwrap());
+    assert!(network.local_addresses().unwrap().is_empty());
+
+    network.set_enabled(true).await.unwrap();
+    let missing = network.sync_now(profile, a.device_id).await;
+    assert!(missing.is_err());
+    let view = network.status(profile).unwrap();
+    assert_eq!(view.peers[0].last_error_code, Some("peer_route_missing"));
+    let worker = network.worker();
+    let generation = network.shared.lock().unwrap().generation;
+    let (working, stop, service) = serve_only(&a, &oa).await;
+    let retry = worker
+        .attempt(
+            Route {
+                profile,
+                device: a.device_id,
+                endpoints: vec![working],
+            },
+            PeerCancellation::new(),
+            generation,
+            SyncTrigger::Automatic { force: true },
+        )
+        .await;
+    stop.cancel();
+    service.await.unwrap();
+    assert!(retry.unwrap().unwrap().events_complete);
+    let after = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+    assert_eq!(after["last_outbound_attempt"]["outcome"], "confirmed");
+    assert_eq!(
+        after["last_manual_attempt"]["error_code"], "peer_route_missing",
+        "a background retry must not replace the evidence for a manual operation"
+    );
+    assert!(after["last_error_code"].is_null());
+    assert_eq!(b.peer_members(&ob, profile).unwrap(), before);
+    network.stop().await.unwrap();
+    stopped(a).await;
+    stopped(b).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_address_that_drops_the_sync_does_not_block_the_working_address() {
+    let (_root_a, a, oa) = host();
+    let (_root_b, b, ob) = host();
+    let profile = pair_hosts(&a, &oa, &b, &ob).await;
+    let remote_fact = record(&a, &oa, profile, "across the fallback path");
+    let local_fact = record(&b, &ob, profile, "written before retry");
+
+    let (working, stop_server, service) = serve_only(&a, &oa).await;
+    let interrupted = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first = interrupted.local_addr().unwrap();
+    let identity = a.transport_identity(&oa).unwrap();
+    let config = super::super::transport::server_config_for_test(&identity).unwrap();
+    let dropping_link = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let (socket, _) = interrupted.accept().await.unwrap();
+        let mut stream = tokio_rustls::TlsAcceptor::from(config)
+            .accept(socket)
+            .await
+            .unwrap();
+        // The pinned route accepts application bytes, then disappears.
+        stream.read_u32().await.unwrap();
+    });
+    let network = PeerNetwork::new(b.clone(), ob.clone()).unwrap();
+    network.shared.lock().unwrap().addresses = vec!["127.0.0.1:43344".parse().unwrap()];
+    let result = network
+        .worker()
+        .attempt(
+            Route {
+                profile,
+                device: a.device_id,
+                endpoints: vec![first, working],
+            },
+            PeerCancellation::new(),
+            0,
+            SyncTrigger::Automatic { force: true },
+        )
+        .await;
+    stop_server.cancel();
+    service.await.unwrap();
+    dropping_link.await.unwrap();
+    assert!(
+        result
+            .as_ref()
+            .is_ok_and(|value| value.as_ref().is_some_and(|sync| sync.events_complete)),
+        "a closed sync on the preferred route suppressed a usable fallback: {result:?}"
+    );
+    let expected = facts(&a, &oa, profile);
+    assert!(expected.contains_key(&remote_fact.to_string()));
+    assert!(expected.contains_key(&local_fact.to_string()));
+    assert_eq!(facts(&b, &ob, profile), expected);
+    let view = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+    assert_eq!(view["last_outbound_attempt"]["manual"], false);
+    let endpoints = view["last_outbound_attempt"]["endpoints"]
+        .as_array()
+        .expect("bounded per-address evidence");
+    assert_eq!(endpoints.len(), 2);
+    assert_eq!(endpoints[0]["address"], first.to_string());
+    assert_eq!(endpoints[0]["stage"], "sync");
+    assert_eq!(endpoints[0]["error_code"], "connection_lost");
+    assert_eq!(endpoints[1]["address"], working.to_string());
+    assert_eq!(endpoints[1]["outcome"], "confirmed");
+    assert_eq!(view["last_exchange"]["sent_facts"], 1);
+    assert_eq!(view["last_exchange"]["received_facts"], 1);
+
+    let old_gen = network.status(profile).unwrap().peers[0].member_generation;
+    for (host, owner, peer) in [(&a, &oa, b.device_id), (&b, &ob, a.device_id)] {
+        let member = host
+            .peer_members(owner, profile)
+            .unwrap()
+            .into_iter()
+            .find(|member| member.device_id == peer)
+            .unwrap();
+        host.remove_peer_member(owner, profile, peer, member.generation)
+            .unwrap();
+    }
+    pair_into_profile(&a, &oa, &b, &ob, profile).await;
+    let status = network.status(profile).unwrap();
+    assert_eq!(status.peers[0].member_generation, old_gen);
+    assert!(
+        status.peers[0].last_sync_at_ms.is_none(),
+        "an old exchange cannot confirm a newly paired member"
+    );
+    let view = serde_json::to_value(&status.peers[0]).unwrap();
+    assert!(view["last_outbound_attempt"].is_null());
+    assert!(view["last_exchange"].is_null());
+    drop(network);
+    stopped(a).await;
+    stopped(b).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_discovery_memo_detects_received_origin_on_either_endpoint() {
     let (_ra, a, oa) = host();
     let (_rb, b, ob) = host();
@@ -1900,26 +2173,19 @@ async fn no_discovery_memo_detects_received_origin_on_either_endpoint() {
         device: a.device_id,
         endpoints: vec![address],
     };
-    let pin = a.device_identity(&oa).unwrap().fingerprint_sha256;
+    let key = (p, a.device_id);
+    let (pin, pairing) = worker.sync_members(key).unwrap();
     let mut memo = None;
-    let member_generation = c
-        .peer_members(&oc, p)
-        .unwrap()
-        .into_iter()
-        .find(|member| member.device_id == a.device_id)
-        .unwrap()
-        .generation;
     for _ in 0..4 {
         let value = worker
             .transfer_attempt(
                 &route,
-                &pin,
-                member_generation,
+                pin,
+                pairing,
                 PeerCancellation::new(),
-                0,
-                c.local_history_fingerprint(&oc, p).unwrap(),
                 memo.clone(),
                 false,
+                None,
             )
             .await
             .unwrap();
@@ -1932,13 +2198,12 @@ async fn no_discovery_memo_detects_received_origin_on_either_endpoint() {
     let idle = worker
         .transfer_attempt(
             &route,
-            &pin,
-            member_generation,
+            pin,
+            pairing,
             PeerCancellation::new(),
-            0,
-            c.local_history_fingerprint(&oc, p).unwrap(),
             memo.clone(),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1958,7 +2223,7 @@ async fn no_discovery_memo_detects_received_origin_on_either_endpoint() {
         .connect_peer_transport(
             &ob,
             address,
-            PeerPin::from_sha256(&pin).unwrap(),
+            pin,
             transport_options(),
             PeerCancellation::new(),
         )
@@ -1988,13 +2253,12 @@ async fn no_discovery_memo_detects_received_origin_on_either_endpoint() {
     let pull = worker
         .transfer_attempt(
             &route,
-            &pin,
-            member_generation,
+            pin,
+            pairing,
             PeerCancellation::new(),
-            0,
-            c.local_history_fingerprint(&oc, p).unwrap(),
             memo.clone(),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2010,13 +2274,12 @@ async fn no_discovery_memo_detects_received_origin_on_either_endpoint() {
             match worker
                 .transfer_attempt(
                     &route,
-                    &pin,
-                    member_generation,
+                    pin,
+                    pairing,
                     PeerCancellation::new(),
-                    0,
-                    c.local_history_fingerprint(&oc, p).unwrap(),
                     memo.clone(),
                     false,
+                    None,
                 )
                 .await
                 .unwrap()
@@ -2029,13 +2292,12 @@ async fn no_discovery_memo_detects_received_origin_on_either_endpoint() {
             worker
                 .transfer_attempt(
                     &route,
-                    &pin,
-                    member_generation,
+                    pin,
+                    pairing,
                     PeerCancellation::new(),
-                    0,
-                    c.local_history_fingerprint(&oc, p).unwrap(),
                     memo.clone(),
-                    false
+                    false,
+                    None,
                 )
                 .await
                 .unwrap()
@@ -2083,13 +2345,12 @@ async fn no_discovery_memo_detects_received_origin_on_either_endpoint() {
         let push = worker
             .transfer_attempt(
                 &route,
-                &pin,
-                member_generation,
+                pin,
+                pairing,
                 PeerCancellation::new(),
-                0,
-                c.local_history_fingerprint(&oc, p).unwrap(),
                 memo.clone(),
                 false,
+                None,
             )
             .await
             .unwrap();
@@ -2457,7 +2718,11 @@ async fn dropped_attempt_clears_busy_and_dropped_controller_has_no_strong_task_c
         .unwrap()
         .cancel
         .clone();
-    let task = tokio::spawn(async move { worker.attempt(route, cancel, generation, true).await });
+    let task = tokio::spawn(async move {
+        worker
+            .attempt(route, cancel, generation, SyncTrigger::Manual)
+            .await
+    });
     let channel = listener.accept(PeerCancellation::new()).await.unwrap();
     let header = channel.read_frame().await.unwrap();
     assert!(!header.is_empty());

@@ -1,3 +1,4 @@
+use super::super::super::transport::PeerServiceVersion;
 use super::*;
 use exomind_core::{
     BeginStageCommand, CaptureCommand, CommandId, EventId, OriginPageQuery, OriginalId,
@@ -293,21 +294,29 @@ async fn shared_profile_after_256_healthy_solo_profiles_is_fetched_by_controlled
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v1_only_peer_alpn_completes_pinned_signed_join() {
-    use super::super::super::transport::PeerServiceVersion;
+    legacy_peer_join(PeerServiceVersion::V1).await;
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_v2_join_does_not_negotiate_sync_ready_ack() {
+    legacy_peer_join(PeerServiceVersion::V2).await;
+}
+
+async fn legacy_peer_join(expected_version: PeerServiceVersion) {
     let _discovery = crate::peers::test_discovery::lease().await;
     let (_issuer_root, issuer, issuer_owner) = super::host();
     let (_joiner_root, joiner, joiner_owner) = super::host();
     let profile = ProfileId::new();
     issuer
-        .provision_profile(&issuer_owner, profile, "legacy v1 service")
+        .provision_profile(&issuer_owner, profile, "legacy service")
         .unwrap();
 
     let mut legacy_listener = issuer
-        .listen_peer_transport_v1_for_test(
+        .listen_legacy_peer_transport_for_test(
             &issuer_owner,
             "127.0.0.1:0".parse().unwrap(),
             super::transport_options(),
+            expected_version,
         )
         .await
         .unwrap();
@@ -330,6 +339,7 @@ async fn v1_only_peer_alpn_completes_pinned_signed_join() {
     let service_owner = issuer_owner.clone();
     let mut service_task = tokio::spawn(async move {
         let channel = legacy_listener.accept(PeerCancellation::new()).await?;
+        assert!(!channel.supports_sync_ready_ack());
         let negotiated = channel.service_version();
         let outcome = service_host
             .accept_peer_service(&service_owner, channel)
@@ -357,10 +367,11 @@ async fn v1_only_peer_alpn_completes_pinned_signed_join() {
     let joined_ready = joined
         .as_ref()
         .is_ok_and(|status| status.state == PeerJoinState::Ready);
-    let (v1_negotiated, issuer_ready) = match service_result {
-        Some((version, PeerServiceOutcome::Joined(status))) => {
-            (version == PeerServiceVersion::V1, status.state == PeerJoinState::Ready)
-        }
+    let (negotiated, issuer_ready) = match service_result {
+        Some((version, PeerServiceOutcome::Joined(status))) => (
+            version == expected_version,
+            status.state == PeerJoinState::Ready,
+        ),
         _ => (false, false),
     };
     let issuer_member = joiner
@@ -379,8 +390,8 @@ async fn v1_only_peer_alpn_completes_pinned_signed_join() {
     super::stopped(joiner).await;
 
     assert!(
-        v1_negotiated && joined_ready && issuer_ready,
-        "the V1-only pinned TLS session must complete the full Join claim/confirm flow; v1={v1_negotiated}, client_ready={joined_ready}, issuer_ready={issuer_ready}"
+        negotiated && joined_ready && issuer_ready,
+        "expected {expected_version:?}, negotiated={negotiated}, client_ready={joined_ready}, issuer_ready={issuer_ready}"
     );
     assert!(
         signed_pin_kept,

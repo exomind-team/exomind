@@ -4,7 +4,11 @@
 pub(super) mod rejoin;
 #[path = "membership_types.rs"]
 mod types;
-use super::{Identity, PeerChannel, PeerPin, identity, membership_store as store};
+use super::{
+    Identity, PeerChannel, PeerPin,
+    authorization::{PeerOperation, PeerProfileScope},
+    identity, membership_store as store,
+};
 use crate::{BetaHost, HostError, Session};
 use exomind_core::{DeviceId, ProfileId};
 use serde::{Deserialize, Serialize};
@@ -1006,10 +1010,20 @@ impl BetaHost {
             receipt_sha256: digest(receipt)?,
         })
     }
+    #[cfg(test)]
     pub(crate) fn confirm_peer_join_verified(
         &self,
         channel: &PeerChannel,
         confirmation: &PeerJoinConfirmation,
+    ) -> Result<PeerReadyReceipt, HostError> {
+        self.confirm_peer_join_with_routes(channel, confirmation, None)
+    }
+
+    pub(super) fn confirm_peer_join_with_routes(
+        &self,
+        channel: &PeerChannel,
+        confirmation: &PeerJoinConfirmation,
+        routes: Option<&super::service::JoinRoutes>,
     ) -> Result<PeerReadyReceipt, HostError> {
         PeerPin::from_sha256(&confirmation.receipt_sha256)?;
         let mut state = self.active_state()?;
@@ -1035,22 +1049,44 @@ impl BetaHost {
         }
         let mut member = current_member(&tx, &claim.receipt.evidence)?;
         require_local_member(&tx, member.record.profile_id, &identity)?;
-        if let Some(ready) = claim.ready {
-            channel.binding_pin(self)?;
-            tx.commit().map_err(store::unavailable)?;
-            return Ok(ready);
-        }
-        if invitation.revoked {
-            return Err(HostError::PeerInvitationRevoked);
-        }
-        let ready = PeerReadyReceipt {
-            signature: sign(&identity, READY_DOMAIN, &claim.receipt)?,
-            claim_receipt: claim.receipt.clone(),
+        let ready = if let Some(ready) = &claim.ready {
+            if member.record.state != PeerJoinState::Ready {
+                return Err(HostError::PeerMembershipRecoveryRequired);
+            }
+            ready.clone()
+        } else {
+            if invitation.revoked {
+                return Err(HostError::PeerInvitationRevoked);
+            }
+            let ready = PeerReadyReceipt {
+                signature: sign(&identity, READY_DOMAIN, &claim.receipt)?,
+                claim_receipt: claim.receipt.clone(),
+            };
+            member.record.state = PeerJoinState::Ready;
+            claim.ready = Some(ready.clone());
+            store::save_claim(&tx, &claim)?;
+            ready
         };
-        member.record.state = PeerJoinState::Ready;
+        if let Some(routes) = routes {
+            if routes.device != member.record.device_id {
+                return Err(HostError::PeerMembershipDenied);
+            }
+            if routes
+                .cancel
+                .as_ref()
+                .is_some_and(super::PeerCancellation::is_cancelled)
+            {
+                return Err(HostError::PeerCancelled);
+            }
+            super::service::merge_peer_route_in_tx(
+                &tx,
+                member.record.profile_id,
+                member.record.device_id,
+                &routes.candidates,
+                None,
+            )?;
+        }
         store::save_member_for_device(&tx, &member, self.device_id)?;
-        claim.ready = Some(ready.clone());
-        store::save_claim(&tx, &claim)?;
         channel.binding_pin(self)?;
         tx.commit().map_err(store::unavailable)?;
         Ok(ready)
@@ -1098,6 +1134,16 @@ impl BetaHost {
             pending.signed.offer.profile_id,
             &pending.signed.offer.profile_name,
         )?;
+        // The final wire acknowledgement can be lost after we apply Ready.
+        // Commit the pinned dial endpoint in the same transaction so a later
+        // sync can still reach the issuer, with the signed addresses as fallbacks.
+        super::service::merge_peer_route_in_tx(
+            &tx,
+            issuer.record.profile_id,
+            issuer.record.device_id,
+            &pending.signed.offer.candidates,
+            Some(channel.remote_address()),
+        )?;
         local.record.state = PeerJoinState::Ready;
         issuer.record.state = PeerJoinState::Ready;
         store::save_member_for_device(&tx, &local, self.device_id)?;
@@ -1108,16 +1154,185 @@ impl BetaHost {
         tx.commit().map_err(store::unavailable)?;
         Ok(pending_status(&pending, PeerJoinState::Ready))
     }
+    /// Older joiners could persist Ready before saving any route to the issuer.
+    /// Recover only from the receipt selected by the current member's claim.
+    pub(super) fn restore_missing_join_routes(
+        &self,
+        owner: &Session,
+        cancel: Option<&super::PeerCancellation>,
+    ) -> Result<bool, HostError> {
+        let mut state = self.active_state()?;
+        self.owner(owner)?;
+        if cancel.is_some_and(super::PeerCancellation::is_cancelled) {
+            return Err(HostError::PeerCancelled);
+        }
+        let resources = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        let tx = store::transaction(&mut resources.persistence.auth)?;
+        let routed: std::collections::HashSet<_> = super::network_store::routes(&tx)?
+            .into_iter()
+            .map(|route| (route.profile, route.device))
+            .collect();
+        let mut restored = false;
+        for member in store::all_members(&tx)? {
+            let profile = member.profile_id;
+            let issuer = member.device_id;
+            if issuer == self.device_id
+                || member.revoked
+                || member.state != PeerJoinState::Ready
+                || routed.contains(&(profile, issuer))
+            {
+                continue;
+            }
+            let Some(claim) = store::member(&tx, profile, issuer)?.and_then(|row| row.claim_id)
+            else {
+                continue;
+            };
+            let pending = match store::pending(&tx, claim) {
+                Ok(Some(pending)) => pending,
+                Ok(None) | Err(HostError::PeerMembershipRecoveryRequired) => continue,
+                Err(error) => return Err(error),
+            };
+            let offer = &pending.signed.offer;
+            if pending.ready.is_none()
+                || pending.binding.joiner_device_id != self.device_id
+                || offer.profile_id != profile
+                || offer.issuer.device_id != issuer
+                || validate_pending(&pending, claim).is_err()
+            {
+                continue;
+            }
+            match pending_members(&tx, &pending) {
+                Ok(_) => {}
+                Err(
+                    HostError::PeerMembershipDenied | HostError::PeerMembershipRecoveryRequired,
+                ) => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            // The invitation's expiration limits new claims. The addresses in
+            // an already applied receipt can still be tried under the live pin.
+            restored |= super::service::merge_peer_route_in_tx(
+                &tx,
+                profile,
+                issuer,
+                &offer.candidates,
+                None,
+            )?;
+        }
+        if restored {
+            super::connection_store::reconcile_current_topology_in_tx(
+                &tx,
+                self.device_id,
+                self.clock.sample()?.wall_ms,
+            )?;
+            tx.commit().map_err(store::unavailable)?;
+        }
+        Ok(restored)
+    }
+
     pub(crate) fn acknowledge_peer_ready_verified(
         &self,
         channel: &PeerChannel,
         ack: &PeerReadyAcknowledgement,
     ) -> Result<PeerJoinStatus, HostError> {
-        PeerPin::from_sha256(&ack.ready_sha256)?;
         let mut state = self.active_state()?;
-        let r = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        let resources = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        self.record_ready_ack(channel, ack, &mut resources.persistence.auth)
+    }
+
+    pub(super) fn missing_ready_ack(
+        &self,
+        channel: &PeerChannel,
+        scope: &PeerProfileScope,
+    ) -> Result<Option<Uuid>, HostError> {
+        let Some(id) = scope.pairing_version().remote_claim else {
+            return Ok(None);
+        };
+        if !channel.supports_sync_ready_ack() {
+            return Ok(None);
+        }
+        self.with_peer_resources(
+            channel,
+            scope,
+            PeerOperation::SyncHealth,
+            |resources, member| {
+                let Some(claim) = store::claim(&resources.persistence.auth, id)? else {
+                    return Ok(None);
+                };
+                let evidence = &claim.receipt.evidence;
+                if !claim.remote_ready_observed
+                    && claim.ready.is_some()
+                    && evidence.issuer.device_id == self.device_id
+                    && evidence.profile_id == member.profile_id
+                    && evidence.joiner_device_id == member.device_id
+                {
+                    validate_claim(&claim, id)?;
+                    current_member(&resources.persistence.auth, evidence)?;
+                    Ok(Some(id))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+    }
+
+    pub(super) fn ready_ack_for_sync(
+        &self,
+        channel: &PeerChannel,
+        scope: &PeerProfileScope,
+        id: Uuid,
+    ) -> Result<PeerReadyAcknowledgement, HostError> {
+        if !channel.supports_sync_ready_ack() || scope.pairing_version().remote_claim != Some(id) {
+            return Err(HostError::PeerMembershipDenied);
+        }
+        self.with_peer_resources(
+            channel,
+            scope,
+            PeerOperation::SyncHealth,
+            |resources, member| {
+                let db = &resources.persistence.auth;
+                let pending =
+                    store::pending(db, id)?.ok_or(HostError::PeerMembershipRecoveryRequired)?;
+                validate_pending(&pending, id)?;
+                let (local, issuer) = pending_members(db, &pending)?;
+                if local.record.device_id != self.device_id || issuer.record != *member {
+                    return Err(HostError::PeerMembershipDenied);
+                }
+                pending
+                    .ready
+                    .ok_or(HostError::PeerMembershipRecoveryRequired)?
+                    .acknowledgement()
+            },
+        )
+    }
+
+    pub(super) fn accept_sync_ready_ack(
+        &self,
+        channel: &PeerChannel,
+        scope: &PeerProfileScope,
+        ack: &PeerReadyAcknowledgement,
+    ) -> Result<(), HostError> {
+        if !channel.supports_sync_ready_ack()
+            || scope.pairing_version().remote_claim != Some(ack.claim_id)
+        {
+            return Err(HostError::PeerMembershipDenied);
+        }
+        self.with_peer_resources(channel, scope, PeerOperation::SyncHealth, |resources, _| {
+            self.record_ready_ack(channel, ack, &mut resources.persistence.auth)?;
+            Ok(())
+        })
+    }
+
+    fn record_ready_ack(
+        &self,
+        channel: &PeerChannel,
+        ack: &PeerReadyAcknowledgement,
+        auth: &mut rusqlite::Connection,
+    ) -> Result<PeerJoinStatus, HostError> {
+        PeerPin::from_sha256(&ack.ready_sha256)?;
         let pin = channel.binding_pin(self)?.as_sha256();
-        let tx = store::transaction(&mut r.persistence.auth)?;
+        let tx = store::transaction(auth)?;
         let mut claim = store::claim(&tx, ack.claim_id)?.ok_or(HostError::NotFound)?;
         validate_claim(&claim, ack.claim_id)?;
         let invitation = store::invitation(&tx, claim.binding.invitation_id)?
@@ -1138,8 +1353,10 @@ impl BetaHost {
         if member.record.state != PeerJoinState::Ready {
             return Err(HostError::PeerMembershipRecoveryRequired);
         }
-        claim.remote_ready_observed = true;
-        store::save_claim(&tx, &claim)?;
+        if !claim.remote_ready_observed {
+            claim.remote_ready_observed = true;
+            store::save_claim(&tx, &claim)?;
+        }
         channel.binding_pin(self)?;
         tx.commit().map_err(store::unavailable)?;
         Ok(status(&claim.receipt.evidence, PeerJoinState::Ready))
@@ -1201,6 +1418,54 @@ impl BetaHost {
         };
         Ok(status(&claim.receipt.evidence, state))
     }
+    /// Only the issuer can say it received Finished. A joiner's Ready receipt
+    /// proves a different step. Neither observation grants access or confirms sync.
+    pub(super) fn peer_join_evidence(
+        &self,
+        owner: &Session,
+        member: &StoredMember,
+    ) -> Result<Option<&'static str>, HostError> {
+        let Some(id) = member.claim_id else {
+            return Ok(None);
+        };
+        if member.record.revoked || member.record.state != PeerJoinState::Ready {
+            return Ok(None);
+        }
+        let state = self.active_state()?;
+        self.owner(owner)?;
+        let db = &crate::resources(&state)?.persistence.auth;
+        if let Some(claim) = store::claim(db, id)? {
+            let evidence = &claim.receipt.evidence;
+            if claim.ready.is_some()
+                && validate_claim(&claim, id).is_ok()
+                && evidence.profile_id == member.record.profile_id
+                && evidence.issuer.device_id == self.device_id
+                && evidence.joiner_device_id == member.record.device_id
+                && evidence.joiner_pin == member.record.pin
+                && evidence.generation == member.record.generation
+            {
+                return Ok(Some(if claim.remote_ready_observed {
+                    "finished"
+                } else {
+                    "awaiting_finished"
+                }));
+            }
+        } else if let Some(pending) = store::pending(db, id)? {
+            let offer = &pending.signed.offer;
+            if pending.ready.is_some()
+                && validate_pending(&pending, id).is_ok()
+                && offer.profile_id == member.record.profile_id
+                && pending.binding.joiner_device_id == self.device_id
+                && offer.issuer.device_id == member.record.device_id
+                && offer.issuer.fingerprint_sha256 == member.record.pin
+                && pending.issuer_generation == Some(member.record.generation)
+            {
+                return Ok(Some("ready_receipt"));
+            }
+        }
+        Ok(None)
+    }
+
     /// Lists incomplete bindings for the chosen profile without writing any
     /// authorization or route. The same verification runs again on repair.
     pub fn peer_pairing_check(
@@ -1274,12 +1539,24 @@ impl BetaHost {
         owner: &Session,
         profile: ProfileId,
     ) -> Result<Vec<PeerMember>, HostError> {
+        Ok(self
+            .peer_members_with_claims(owner, profile)?
+            .into_iter()
+            .map(|member| member.record)
+            .collect())
+    }
+
+    pub(super) fn peer_members_with_claims(
+        &self,
+        owner: &Session,
+        profile: ProfileId,
+    ) -> Result<Vec<StoredMember>, HostError> {
         let state = self.active_state()?;
         self.owner(owner)?;
         let r = crate::resources(&state)?;
         r.core.local_human(profile)?;
         store::validate(&r.persistence.auth)?;
-        store::members(&r.persistence.auth, profile)
+        store::profile_members(&r.persistence.auth, profile)
     }
     pub fn revoke_peer_member(
         &self,

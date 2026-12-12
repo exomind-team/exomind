@@ -130,6 +130,8 @@ pub(crate) struct Runtime {
     counts: Mutex<Counts>,
     idle: Condvar,
     connections: Arc<tokio::sync::Semaphore>,
+    #[cfg(test)]
+    dial_table: std::sync::OnceLock<Arc<transport::test_transport::DialTable>>,
     /// Invitations other devices handed to this one and nobody has decided on
     /// yet. Memory-only on purpose: an undecided delivery carries a one-time
     /// secret and must not outlive the Host.
@@ -146,6 +148,8 @@ impl Default for Runtime {
             counts: Mutex::new(Counts::default()),
             idle: Condvar::new(),
             connections: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
+            #[cfg(test)]
+            dial_table: std::sync::OnceLock::new(),
             inbox: invitation_delivery::InvitationInbox::default(),
         }
     }

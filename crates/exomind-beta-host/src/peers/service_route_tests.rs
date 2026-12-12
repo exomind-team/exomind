@@ -13,6 +13,24 @@ fn address(value: &str) -> SocketAddr {
     value.parse().unwrap()
 }
 
+fn pairing_version(
+    host: &BetaHost,
+    owner: &Session,
+    profile: ProfileId,
+    peer: DeviceId,
+) -> PairingVersion {
+    let members = host.peer_members_with_claims(owner, profile).unwrap();
+    let local = members
+        .iter()
+        .find(|member| member.record.device_id == host.device_id)
+        .unwrap();
+    let remote = members
+        .iter()
+        .find(|member| member.record.device_id == peer)
+        .unwrap();
+    PairingVersion::from_members(local, remote)
+}
+
 fn open_host() -> (TempDir, Arc<BetaHost>, Session) {
     let root = tempfile::tempdir().unwrap();
     let host = Arc::new(BetaHost::open(root.path()).unwrap());
@@ -135,7 +153,9 @@ fn route_merge_keeps_recent_success_then_new_pinned_candidates_and_caps_the_tail
     let retained = merge_route_endpoints_with_local_ips(&old, &[fresh], None, &[]).unwrap();
     assert_eq!(
         retained,
-        [old[0], fresh, old[1], old[2], old[3], old[4], old[5], old[6]],
+        [
+            old[0], fresh, old[1], old[2], old[3], old[4], old[5], old[6]
+        ],
         "an inbound service preserves the preferred route and admits a fresh return address"
     );
 }
@@ -149,7 +169,10 @@ fn a_new_authenticated_inbound_candidate_survives_a_full_stale_route_cache() {
     let merged = merge_route_endpoints_with_local_ips(&old, &[fresh], None, &[]).unwrap();
     assert_eq!(merged.len(), 8);
     assert_eq!(merged[0], old[0], "retain the prior preferred address");
-    assert!(merged.contains(&fresh), "a full cache must not discard a newly authenticated return address");
+    assert!(
+        merged.contains(&fresh),
+        "a full cache must not discard a newly authenticated return address"
+    );
 }
 
 #[test]
@@ -222,13 +245,14 @@ async fn authenticated_route_write_rejects_wrong_pin_stale_generation_and_cancel
     network_b.stop().await.unwrap();
     let candidate = address("192.0.2.77:43344");
     let successful = address("192.0.2.78:43344");
+    let pairing = pairing_version(&b, &owner_b, profile, peer);
     let saved = b
         .save_authenticated_peer_routes(
             &owner_b,
             profile,
             peer,
             peer_pin,
-            member.generation,
+            pairing,
             &[candidate],
             Some(successful),
             None,
@@ -250,60 +274,55 @@ async fn authenticated_route_write_rejects_wrong_pin_stale_generation_and_cancel
 
     let wrong_pin =
         PeerPin::from_sha256(&c.device_identity(&owner_c).unwrap().fingerprint_sha256).unwrap();
-    let wrong_pin_saved = b
-        .save_authenticated_peer_routes(
+    let attempt = |pin, version, cancel: Option<&PeerCancellation>| {
+        b.save_authenticated_peer_routes(
             &owner_b,
             profile,
             peer,
-            wrong_pin,
-            member.generation,
-            &[address("127.0.0.79:43344")],
+            pin,
+            version,
+            &[address("192.0.2.79:43344")],
             None,
-            None,
+            cancel,
         )
-        .unwrap();
-    let stale_generation_saved = b
-        .save_authenticated_peer_routes(
-            &owner_b,
-            profile,
-            peer,
-            peer_pin,
-            member.generation.saturating_add(1),
-            &[address("127.0.0.80:43344")],
-            None,
-            None,
-        )
-        .unwrap();
+    };
+    assert!(matches!(
+        attempt(wrong_pin, pairing, None),
+        Err(HostError::PeerMemberPinMismatch)
+    ));
+    for stale in [
+        PairingVersion {
+            remote_generation: pairing.remote_generation + 1,
+            ..pairing
+        },
+        PairingVersion {
+            remote_claim: Some(Uuid::new_v4()),
+            ..pairing
+        },
+        PairingVersion {
+            local_claim: Some(Uuid::new_v4()),
+            ..pairing
+        },
+    ] {
+        assert!(matches!(
+            attempt(peer_pin, stale, None),
+            Err(HostError::PeerMemberGenerationStale)
+        ));
+    }
     let cancelled = PeerCancellation::new();
     cancelled.cancel();
-    let cancelled_saved = b
-        .save_authenticated_peer_routes(
-            &owner_b,
-            profile,
-            peer,
-            peer_pin,
-            member.generation,
-            &[address("127.0.0.81:43344")],
-            None,
-            Some(&cancelled),
-        )
-        .unwrap();
+    assert!(matches!(
+        attempt(peer_pin, pairing, Some(&cancelled)),
+        Err(HostError::PeerCancelled)
+    ));
     let unchanged_after_rejections = b.peer_routes(&owner_b).unwrap() == after_valid;
 
     b.revoke_peer_member(&owner_b, profile, peer, member.generation)
         .unwrap();
-    let revoked_saved = b
-        .save_authenticated_peer_routes(
-            &owner_b,
-            profile,
-            peer,
-            peer_pin,
-            member.generation,
-            &[address("127.0.0.82:43344")],
-            None,
-            None,
-        )
-        .unwrap();
+    assert!(matches!(
+        attempt(peer_pin, pairing, None),
+        Err(HostError::PeerMemberGenerationStale)
+    ));
     let unchanged_after_revoke = b.peer_routes(&owner_b).unwrap() == after_valid;
 
     drop((network_a, network_b));
@@ -324,11 +343,7 @@ async fn authenticated_route_write_rejects_wrong_pin_stale_generation_and_cancel
     assert!(saved);
     assert!(valid_order);
     assert_eq!(generation_after_valid, member.generation);
-    assert!(!wrong_pin_saved);
-    assert!(!stale_generation_saved);
-    assert!(!cancelled_saved);
     assert!(unchanged_after_rejections);
-    assert!(!revoked_saved);
     assert!(unchanged_after_revoke);
 }
 
@@ -347,8 +362,7 @@ fn route_merge_never_persists_unsafe_successful_endpoint() {
         address("10.0.0.8:0"),
     ];
     for endpoint in unsafe_successful {
-        let merged =
-            merge_route_endpoints_with_local_ips(&old, &[], Some(endpoint), &[]).unwrap();
+        let merged = merge_route_endpoints_with_local_ips(&old, &[], Some(endpoint), &[]).unwrap();
         assert_eq!(
             merged,
             vec![fallback],
@@ -408,6 +422,7 @@ async fn observed_route_write_skips_unsafe_source_and_persists_shareable_source(
     network_a.stop().await.unwrap();
     network_b.stop().await.unwrap();
 
+    let pairing = pairing_version(&b, &owner_b, profile, peer);
     let unsafe_sources = [
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -417,14 +432,7 @@ async fn observed_route_write_skips_unsafe_source_and_persists_shareable_source(
     ];
     for source in unsafe_sources {
         b.save_observed_peer_route(
-            &owner_b,
-            profile,
-            peer,
-            source,
-            43344,
-            member.generation,
-            peer_pin,
-            None,
+            &owner_b, profile, peer, source, 43344, pairing, peer_pin, None,
         )
         .unwrap();
         let routes = b.peer_routes(&owner_b).unwrap();
@@ -438,16 +446,21 @@ async fn observed_route_write_skips_unsafe_source_and_persists_shareable_source(
         );
     }
 
-    let shareable = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 78));
-    b.save_observed_peer_route(
+    let preferred = address("198.51.100.17:41555");
+    b.save_authenticated_peer_routes(
         &owner_b,
         profile,
         peer,
-        shareable,
-        43344,
-        member.generation,
         peer_pin,
+        pairing,
+        &[],
+        Some(preferred),
         None,
+    )
+    .unwrap();
+    let shareable = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 78));
+    b.save_observed_peer_route(
+        &owner_b, profile, peer, shareable, 43344, pairing, peer_pin, None,
     )
     .unwrap();
     let routes = b.peer_routes(&owner_b).unwrap();
@@ -457,9 +470,10 @@ async fn observed_route_write_skips_unsafe_source_and_persists_shareable_source(
         .expect("shareable observed source must persist");
     assert_eq!(
         route.endpoints.first(),
-        Some(&SocketAddr::new(shareable, 43344)),
-        "the shareable observed source must take the head position"
+        Some(&preferred),
+        "an inbound source is not proof we can dial that address in reverse"
     );
+    assert!(route.endpoints.contains(&SocketAddr::new(shareable, 43344)));
 
     drop((network_a, network_b));
     tokio::task::spawn_blocking(move || a.stop())

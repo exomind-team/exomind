@@ -49,7 +49,12 @@ impl FramedPeerChannel {
         cancel: impl Future<Output = ()>,
     ) -> Result<(), HostError> {
         let operation = Operation::take(&mut self.channel)?;
-        let result = bounded(timeout, cancel, send_message(operation.channel()?, bytes)).await;
+        let result = bounded(
+            timeout,
+            cancel,
+            send_message(operation.channel()?, bytes, timeout),
+        )
+        .await;
         if result.is_ok() {
             operation.complete();
         }
@@ -62,7 +67,12 @@ impl FramedPeerChannel {
         cancel: impl Future<Output = ()>,
     ) -> Result<Vec<u8>, HostError> {
         let operation = Operation::take(&mut self.channel)?;
-        let result = bounded(timeout, cancel, receive_message(operation.channel()?)).await;
+        let result = bounded(
+            timeout,
+            cancel,
+            receive_message(operation.channel()?, timeout),
+        )
+        .await;
         if result.is_ok() {
             operation.complete();
         }
@@ -165,30 +175,29 @@ fn header(frame: &[u8]) -> Result<Header, HostError> {
     })
 }
 
-async fn send_message(channel: &PeerChannel, bytes: &[u8]) -> Result<(), HostError> {
+async fn send_message(
+    channel: &PeerChannel,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Result<(), HostError> {
     if bytes.len() > MAX_MESSAGE_BYTES {
         return Err(HostError::PayloadTooLarge);
     }
     let id = Uuid::new_v4();
     let sha256: [u8; 32] = Sha256::digest(bytes).into();
     if bytes.is_empty() {
-        return channel.send_frame(fragment(id, 0, 0, &sha256, &[])).await;
+        return channel
+            .send_frame_with_timeout(fragment(id, 0, 0, &sha256, &[]), timeout)
+            .await;
     }
     for (index, chunk) in bytes.chunks(MAX_CHUNK_BYTES).enumerate() {
-        channel
-            .send_frame(fragment(
-                id,
-                bytes.len(),
-                index * MAX_CHUNK_BYTES,
-                &sha256,
-                chunk,
-            ))
-            .await?;
+        let frame = fragment(id, bytes.len(), index * MAX_CHUNK_BYTES, &sha256, chunk);
+        channel.send_frame_with_timeout(frame, timeout).await?;
     }
     Ok(())
 }
-async fn receive_message(channel: &PeerChannel) -> Result<Vec<u8>, HostError> {
-    let mut frame = channel.read_frame().await?;
+async fn receive_message(channel: &PeerChannel, timeout: Duration) -> Result<Vec<u8>, HostError> {
+    let mut frame = channel.read_frame_with_timeout(timeout).await?;
     let first = header(&frame)?;
     if first.offset != 0 {
         return Err(HostError::InvalidRequest);
@@ -223,7 +232,7 @@ async fn receive_message(channel: &PeerChannel) -> Result<Vec<u8>, HostError> {
             }
             return Ok(assembled);
         }
-        frame = channel.read_frame().await?;
+        frame = channel.read_frame_with_timeout(timeout).await?;
     }
     Err(HostError::InvalidRequest)
 }
