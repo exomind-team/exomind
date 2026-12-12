@@ -715,12 +715,13 @@ async fn auto_controllers(
     if let Some(hook) = source_hook {
         source.source_hook_for_test(hook).await;
     }
-    let endpoint = source
-        .local_addresses()
-        .unwrap()
-        .into_iter()
-        .find(|a| a.ip().is_loopback())
-        .unwrap();
+    let addresses = source.local_addresses().unwrap();
+    let endpoint = if r.a.peers.dial_table.get().is_some() {
+        assert_eq!(addresses.len(), 1);
+        addresses[0]
+    } else {
+        addresses.into_iter().find(|address| address.ip().is_loopback()).unwrap()
+    };
     r.b.save_peer_routes(&r.ob, r.p, r.a.device_id, vec![endpoint])
         .unwrap();
     target.set_enabled(true).await.unwrap();
@@ -835,9 +836,17 @@ async fn automatic_small_original_ignores_unprovable_unrelated_history() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_small_originals_sync_both_directions_without_ui_and_keep_large_and_other_profile()
  {
-    let _discovery = crate::peers::test_discovery::lease().await;
+    use crate::peers::transport::test_transport::DialTable;
+
     let bytes: Vec<u8> = (0..4097).map(|n| ((n * 131 + 255) % 256) as u8).collect();
     let r = rig(&bytes).await;
+    let source_address = "192.0.2.83:43344".parse().unwrap();
+    let target_address = "192.0.2.84:43344".parse().unwrap();
+    let source_link = DialTable::install(&r.a, source_address);
+    let target_link = DialTable::install(&r.b, target_address);
+    source_link.serve(target_address, &r.b, &r.ob);
+    target_link.serve(source_address, &r.a, &r.oa);
+    assert!(r.a.peer_routes(&r.oa).unwrap().is_empty());
     let q = ProfileId::new();
     r.b.provision_profile(&r.ob, q, "untouched Q").unwrap();
     let q_original = seed(&r.b, q, b"Q must stay local", true);
@@ -884,6 +893,14 @@ async fn automatic_small_originals_sync_both_directions_without_ui_and_keep_larg
         original_bytes(&r.b, r.p, late.original_id),
         b"late automatic P bytes\0\xff"
     );
+    wait_auto("authenticated return address", || {
+        r.a.peer_routes(&r.oa).unwrap().iter().any(|route| {
+            route.profile == r.p
+                && route.device == r.b.device_id
+                && route.endpoints == [target_address]
+        })
+    })
+    .await;
     let reverse = seed(&r.b, r.p, b"reverse own-origin bytes", true);
     wait_auto("reverse automatic verified", || {
         source
@@ -908,6 +925,8 @@ async fn automatic_small_originals_sync_both_directions_without_ui_and_keep_larg
     assert!(target.original_auto_queue_status().unwrap().active_outbound <= 2);
     source.stop().await.unwrap();
     target.stop().await.unwrap();
+    source_link.drain().await;
+    target_link.drain().await;
     stop(r.a).await;
     stop(r.b).await;
 }
