@@ -44,6 +44,9 @@ on:
       - 'tests/setup.ts'
       - 'scripts/dev/supervised-command*'
       - 'tests/unit/beta/**'
+      - 'tests/visual/sync-product-demo.spec.ts'
+      - 'tests/visual/timer-quick-start.spec.ts'
+      - 'tests/visual/playwright.sync-demo.config.ts'
       - 'package.json'
       - 'bun.lock'
       - 'Cargo.lock'
@@ -79,7 +82,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1 | tee peer-recovery.log
-          grep -Eq '^test result: ok\. 4 passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Eq '^test result: ok\. 9 passed; 0 failed; 0 ignored;' peer-recovery.log
+          cargo test --locked -p exomind-beta-host --lib peers::pairing::tests::losing_join_completion_keeps_the_dialed_route_with_ready_membership -- --exact | tee peer-join-interruption.log
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' peer-join-interruption.log
+          cargo test --locked -p exomind-beta-host --lib -- --test-threads=1 message_budget_is_not_cut_short_by_the_tls_handshake_budget an_unavailable_remote_service_does_not_prove_a_local_database_error | tee peer-evidence.log
+          grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' peer-evidence.log
 
   source-contracts:
     runs-on: ubuntu-22.04
@@ -204,14 +211,14 @@ jobs:
           }
 
           runVitest('beta-core8-related-feature-regressions', featureTests);
-          const allBetaTests = execFileSync('git', ['ls-files', '-z', '--', 'tests/unit/beta'], { encoding: 'utf8' })
+          const allBetaTests = execFileSync('git', ['ls-files', '-z', '--', 'tests/unit/beta', 'src/beta'], { encoding: 'utf8' })
             .split('\0').filter(file => /\.test\.tsx?$/.test(file)).sort();
           assert.ok(allBetaTests.length > 0, 'The tracked Beta regression suite must not be empty');
           runVitest('beta-complete-ui-regressions', allBetaTests);
           NODE
       - name: Install Chromium for the sync product-page checks
         run: node node_modules/@playwright/test/cli.js install --with-deps chromium
-      - name: Check sync page behavior with the mock peer client
+      - name: Check sync and daily workspace round trips
         # Exercises the shipping BetaApp in a browser with simulated Host
         # responses. The peer-recovery job exercises the real Host protocol.
         run: node node_modules/@playwright/test/cli.js test --config tests/visual/playwright.sync-demo.config.ts
@@ -438,6 +445,11 @@ jobs:
                 'stop_and_restart_retain_incoming_scope_until_its_blocking_work_drains',
                 'shared_profile_after_256_healthy_solo_profiles_is_fetched_by_controlled_ticks',
                 'v1_only_peer_alpn_completes_pinned_signed_join',
+                'legacy_v2_join_does_not_negotiate_sync_ready_ack',
+                'a_tcp_accept_without_tls_bytes_is_not_an_authenticated_sync_or_a_failed_tcp_dial',
+                'join_deadline_after_ready_does_not_replay_the_invitation',
+                'manual_sync_respects_pause_and_explains_a_missing_route',
+                'a_pinned_address_that_drops_the_sync_does_not_block_the_working_address',
               ],
             },
             {

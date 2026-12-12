@@ -66,16 +66,24 @@ ACK 按 P / 原始来源 device+epoch / 目标 device 持久保存，并经当�
 
 ```sh
 cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1
+cargo test --locked -p exomind-beta-host --lib peers::pairing::tests::losing_join_completion_keeps_the_dialed_route_with_ready_membership -- --exact
 node ./node_modules/vitest/vitest.mjs run tests/unit/beta/peers-page.test.tsx tests/unit/beta/peers-client.test.ts tests/unit/beta/peer-address-list.test.tsx tests/unit/beta/peer-stage-timeline.test.tsx --maxWorkers=1
 ```
 
 - 邀请码和直送邀请都走到双方持久 Ready。完整握手后读回两端各自产生的事实，按事件 ID 检查去重，并在第三端读取可解释的时间块。
-- 断线后以原数据根重启并增量补齐。换址重配同时检查当前地址和复制水位。删除后代次可能重用，最终资格门通过双方 claim 拒绝旧会话。
+- 断线后以原数据根重启并增量补齐。加入方应用 Ready 前断线，仍须继续原申请。应用后丢失 `Finished`，双方各自保留可用地址。双方支持补交回执时，首次完整同步核对同一 claim 的 Ready 摘要，无需重发邀请。
+- 换址重配同时检查当前地址和复制水位。删除后代次可能重用，最终资格门通过双方 claim 拒绝旧会话。
 - 核对清除后的审批、收据和拓扑，确认其他档案及设备的有效连接仍可使用。用与现存授权一致的签名收据恢复。原件以接收端读回的字节为准。
 - 页面回归验证错误实际落在哪个阶段、可执行控件调用哪个当前档案，以及诊断是否脱敏。业务握手与数据读回由上面的 Rust 用例验证。
 
-`Beta Source Contracts` 的 `peer-recovery` 在 Windows、Linux 和 macOS 执行四个多 Host 用例，页面回归随完整 Beta UI 测试运行。[工作流](../../.github/workflows/beta-contract-guard.yml)
+`Beta Source Contracts` 的 `peer-recovery` 在 Windows、Linux 和 macOS 配置九个多 Host 用例与独立的最终确认中断回归，页面回归随完整 Beta UI 测试运行。[工作流](../../.github/workflows/beta-contract-guard.yml)
 
-多 Host 用例主动发起同步。自动调度、路由、取消和第三来源探测由[网络控制器回归](../../crates/exomind-beta-host/src/peers/network_tests.rs)补充，
+`DialTable` 只在测试构建中替代监听和拨号的字节路径。未登记地址不落到系统网络。新配对和丢失 `Finished` 两组用例只开放加入方向邀请方的拨号，不运行 UDP 发现、页面或手动同步。用两端独立的记录查询等待原事件 ID 出现，再核对邀请方的最后确认。另一组在运行中移除测试路由，保持成员，验证自动补回，随后删除配对并重启网络，旧地址不得复活。
+
+旧版空路由用例先在加入方持久化 Ready 后截断字节，确认双方关停后能从原数据根重开。夹具移除双方路由以重现 β40 的持久状态。暂停时 `PeerNetwork::restore` 不改变路由，启用后正式 worker 从签名邀请补回候选并双向交换。手动换址用例单独保留拨号时序，避免自动 tick 消耗故障。它只在夹具自己的 SQLite 连接用临时触发器拒绝地址更新，先查两端事实、交换回执、旧路由及保存错误，再解除故障，核对零重复、后续新增一条只传一条。
+
+`last_exchange.events_complete` 对应交换时冻结的目录；`event_sync` 还要比对当前目录。收到新来源后前者可以为真而后者仍为 `pending`。时间线按已收到的事实刷新，不等待保存地址成功，也不把这次刷新当成新 ACK。`last_outbound_attempt` 与 `last_manual_attempt` 是本次网络生命周期内当前配对的有界快照，不是持久活动日志；重启后以成员、路由、ACK 和事实读回为准。
+
+自动调度、路由、取消和第三来源探测由[网络控制器回归](../../crates/exomind-beta-host/src/peers/network_tests.rs)补充，
 [真实套接字同步回归](../../crates/exomind-beta-host/src/peers/synchronization_tests.rs)覆盖小页预算、丢 ACK 后重启等时序，
 [Core 回归](../../crates/exomind-core/tests/origin_provenance.rs)覆盖事务和来源证明。实际网卡、Android 后台及跨版本安装继续按精确候选验收。

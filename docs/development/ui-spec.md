@@ -541,7 +541,7 @@ Beta 对关键等待、错误、未知与私有状态采用统一的 `BetaAction
 
 1. **邀请结构有效**：JSON、签名、协议、Core schema、有效期与替换关系通过；只表示“可以继续检查”。
 2. **来源身份可达**：某个 endpoint 完成 TLS raw public key 验证且 pin 与邀请 issuer 一致；只表示“来源环境在该路径可达”，仍不表示档案权限已建立。
-3. **Membership 已接受**：加入 claim 与双方确认完成，当前档案可切换；仍不表示所有记录和原件已经同步。
+3. **本机成员授权已保存**：本机 Ready 不保证邀请方已收到最后确认。加入方签名回执、邀请方是否收到 Finished、切换档案和首次数据读回各自说明。切换失败要重新核验已有授权并打开档案，不重发已生效的邀请。
 4. **数据已确认**：peer sync acknowledgement 证明记录进度或指定原件已到达。界面必须显示最后确认时间与实际阶段。
 
 每个 endpoint 的 `reachable`、`identity_mismatch`、`protocol_mismatch`、`unreachable`、`skipped` 分别展示；不能用一个全局“检查成功”覆盖部分或全部失败。全部 endpoint 不可达时仍保留“更换地址／手工网段／复制脱敏诊断”。用户手工加入成功但尚无同步确认时，只写“档案已加入，数据状态待确认”。
