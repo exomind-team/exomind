@@ -6,7 +6,8 @@ import { BetaApp } from '@/beta/BetaApp';
 import { BetaDraftController } from '@/beta/drafts';
 import { rememberLastBetaProfile, restoreLastBetaProfile } from '@/beta/last-profile';
 import type { BetaPeersClient } from '@/beta/peers-client';
-import { asyncDraftLocks, chooseBetaProfile, expectBetaProfile, fakeClient, openBetaNowMenu, openBetaRecordsDrawer } from './fixtures';
+import { asyncDraftLocks, chooseBetaProfile, deferred, expectBetaProfile, fakeClient, openBetaNowMenu, openBetaRecordsDrawer } from './fixtures';
+import { MockPeersPair } from '@/beta/sync-demo/mock-peers-client';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 
 const locks = Object.getOwnPropertyDescriptor(navigator, 'locks');
@@ -95,7 +96,7 @@ describe('Beta reopens the last successfully opened local profile', () => {
   it('remembers an explicitly confirmed joined profile only after it appears locally and opens successfully', async () => {
     const client = fakeClient(); client.profiles.mockResolvedValueOnce(profiles).mockResolvedValue([...profiles, { profile_id: 'joined-p', display_name: 'Joined P' }]);
     const peers: BetaPeersClient = { nearbyCandidates: async () => [], environmentAlias: async () => ({ device_id: 'device-a', effective_alias: 'Studio PC', source: 'os_default', custom_alias: null, max_chars: 64 }), setEnvironmentAlias: async alias => ({ device_id: 'device-a', effective_alias: alias ?? 'Studio PC', source: alias === null ? 'os_default' : 'custom', custom_alias: alias, max_chars: 64 }), status: async profile_id => ({ runtime_id: 'runtime-a', device_id: 'device-a', profile_id, network_enabled: false, local_addresses: [], peers: [] }), setEnabled: async () => {},
-      createInvitation: async () => { throw new Error('not part of this test'); }, inspectInvitation: async () => ({ profile_id: 'joined-p', profile_name: 'Joined P', issuer_device_id: 'peer-x', fingerprint_sha256: 'a'.repeat(64), expires_at_ms: Date.now() + 60000, compatible: true }),
+      createInvitation: async () => { throw new Error('not part of this test'); }, inspectInvitation: async () => ({ profile_id: 'joined-p', profile_name: 'Joined P', issuer_device_id: 'peer-x', fingerprint_sha256: 'a'.repeat(64), expires_at_ms: Date.now() + 60000, compatible: true, endpoints: [] }),
       joinInvitation: async () => ({ profile_id: 'joined-p', peer_device_id: 'peer-x', state: 'ready' }), sync: async () => {}, revoke: async () => {} };
     render(<BetaApp client={client} peers={peers} intentJournal={memoryIntentJournal()}/>); await screen.findByRole('textbox', { name: '记录当下' });
     openBetaNowMenu(); fireEvent.click(screen.getByRole('button', { name: '同步' })); fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'synthetic-opaque-invitation' } }); fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
@@ -103,6 +104,30 @@ describe('Beta reopens the last successfully opened local profile', () => {
     await screen.findByRole('textbox', { name: '记录当下' });
     await expectBetaProfile('joined-p');
     expect(restoreLastBetaProfile('device-a', [...profiles, { profile_id: 'joined-p' }])).toBe('joined-p'); expect(client.provisionProfile).not.toHaveBeenCalled();
+  });
+  it('does not take over a new visit to sync when the old joined profile list arrives late', async () => {
+    const client = fakeClient();
+    const list = deferred<typeof profiles>();
+    client.profiles.mockResolvedValueOnce(profiles).mockReturnValueOnce(list.promise);
+    const peers = new MockPeersPair().clientA();
+    const status = peers.status;
+    peers.status = async profileId => ({ ...await status(profileId), runtime_id: 'runtime-a', device_id: 'device-a', profile_id: profileId });
+    const target = await peers.inspectInvitation('synthetic');
+    peers.joinInvitation = vi.fn(async () => ({ profile_id: target.profile_id, peer_device_id: target.issuer_device_id, state: 'ready' as const }));
+    render(<BetaApp client={client} peers={peers} intentJournal={memoryIntentJournal()}/>);
+    await screen.findByRole('textbox', { name: '记录当下' });
+    fireEvent.click(screen.getByRole('button', { name: '同步' }));
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'synthetic' } });
+    fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认加入档案' }));
+    await waitFor(() => expect(client.profiles).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '同步' }));
+    await act(async () => list.resolve([...profiles, { profile_id: target.profile_id, display_name: '新副本' }]));
+    expect(screen.getByRole('heading', { name: '设备同步' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '打开已加入的档案' })).toBeEnabled();
+    expect(restoreLastBetaProfile('device-a', [...profiles, { profile_id: target.profile_id }])).toBe('p');
+    expect(peers.joinInvitation).toHaveBeenCalledOnce();
   });
   it('does not persist a switch whose required draft flush failed', async () => {
     rememberLastBetaProfile('device-a', 'p', profiles); const client = fakeClient(); client.profiles.mockResolvedValue(profiles); const values = new Map<string, string>();

@@ -13,7 +13,7 @@ import { overlayScopeKey,type OverlayAction,type OverlayResponse,type OverlaySco
 import { useOverlayWindowLayout } from './window-layout';
 import { shouldSubmitOnEnter } from '../input-preferences';
 import { betaProfileLabels } from '../profile-display';
-import { runActionOnPrimaryModifierEnter } from '@/ui/app/components/dialog-submit-shortcuts';
+import { isComposingKey, runActionOnPrimaryModifierEnter } from '@/ui/app/components/dialog-submit-shortcuts';
 
 const message=(error:unknown)=>error instanceof Error?error.message:'浮窗操作尚未确认，请保留输入并重试';
 interface RetainedInput {kind:'capture'|'feedback';blockId?:string;text:string}
@@ -93,7 +93,7 @@ function ConnectedSurface({session,view,onRetire,hasRetained}:{session:OverlaySe
     onPauseOrResume={()=>{if(active&&!disabled)void run({kind:active.phase==='paused'?'resume':'pause',block_id:active.block_id});}} onEndBlock={end} onSurfaceMount={surface.onSurfaceMount} onSurfaceMouseDownCapture={surface.onSurfaceMouseDownCapture}
     slots={{running:chrome=><FocusTimerView surface="overlay" overlayChrome={chrome} actionsDisabled={disabled} model={active&&view.clock?{phase:'running',name:{text:active.name,draft:'',editing:false,saving:false,readOnly:true},clock:view.clock,paused:active.phase!=='running',feedback:{inProgress:active.phase==='feedback_pending',dialogOpen:feedback?.id===active.block_id}}:{phase:'idle'}}
       actions={{expand:()=>{},collapse:chrome.onCollapse,selectTiming:()=>{},editCustom:()=>{},start:()=>{},beginRename:()=>{},pauseResume:()=>{if(active&&!disabled)void run({kind:active.phase==='paused'?'resume':'pause',block_id:active.block_id});},end}}/>,
-      record:<NowInputRowView value={draft.text} placeholder="记录当下的事实..." textareaLabel="记录当下" sendLabel="发送" onValueChange={text=>capture.edit(text)} onKeyDown={event=>{if(!event.nativeEvent.isComposing&&shouldSubmitOnEnter(view.input_send_mode??'ctrl-enter-send',event)){event.preventDefault();void sendCapture();}}} onSend={sendCapture}
+      record:<NowInputRowView value={draft.text} placeholder="记录当下的事实..." textareaLabel="记录当下" sendLabel="发送" onValueChange={text=>capture.edit(text)} onKeyDown={event=>{if(!isComposingKey(event.nativeEvent)&&shouldSubmitOnEnter(view.input_send_mode??'ctrl-enter-send',event)){event.preventDefault();if(!event.repeat)void sendCapture();}}} onSend={sendCapture}
         sendDisabled={captureDisabled}
         beforeControls={<>{view.capture.file_count>0&&<p className="mb-2 text-xs text-muted">含当前档案整组 {view.capture.file_count} 个原件；在完整界面管理</p>}{draft.error&&<div className="mb-2 flex gap-2"><Button size="sm" variant="outline" onClick={()=>{void capture.retry().catch(failure=>setError(message(failure)));}}>重试本机暂存</Button><Button size="sm" variant="outline" onClick={()=>capture.useMainDraft()}>使用共享草稿</Button></div>}</>}
         afterControls={<p role="status" className="mt-2 text-[11px] text-muted">{draft.saving||draft.dirty?'正在暂存，请保留窗口…':view.capture.state==='failed'?'暂存失败，请保留窗口并重试':'草稿已暂存 · 尚未提交'}</p>}/>,dialogs}}/></div>;

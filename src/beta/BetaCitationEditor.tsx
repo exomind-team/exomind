@@ -3,6 +3,7 @@ import {
   type ClipboardEvent, type KeyboardEvent,
 } from 'react';
 import type { InputSendMode } from '@/lib/input-send-shortcut';
+import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { shouldSubmitOnEnter } from './input-preferences';
 import { parseBetaCitationBody, type BetaCitation } from './citation-markers';
 import {
@@ -216,8 +217,7 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
   }, []);
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.target !== root.current || props.disabled || event.nativeEvent.isComposing
-      || event.nativeEvent.keyCode === 229 || composition.current) return;
+    if (event.target !== root.current || props.disabled || isComposingKey(event.nativeEvent) || composition.current) return;
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
     if (event.key === 'Escape') { props.onEscape?.(); return; }
@@ -229,8 +229,9 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
     if (mod && !event.altKey && ['b', 'i', 'u'].includes(key)) { event.preventDefault(); return; }
     if (event.key === 'Enter') {
       event.preventDefault();
-      if (!event.shiftKey && shouldSubmitOnEnter(props.sendMode, event)) props.onSubmit();
-      else replace('\n');
+      if (shouldSubmitOnEnter(props.sendMode, event)) {
+        if (!event.repeat) props.onSubmit();
+      } else replace('\n');
       return;
     }
     if (!['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight'].includes(event.key) || mod || event.altKey || event.shiftKey) return;

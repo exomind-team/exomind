@@ -1,8 +1,15 @@
 import type { KeyboardEvent } from 'react';
 
+/** Some WebViews end composition just before dispatching the confirming key. */
+export function isComposingKey(event: Pick<globalThis.KeyboardEvent, 'isComposing' | 'keyCode'>): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 function isPrimaryModifierEnter(event: KeyboardEvent<HTMLElement>): boolean {
   return (
-    !event.nativeEvent.isComposing
+    !isComposingKey(event.nativeEvent)
+    && !event.defaultPrevented
+    && !event.repeat
     && (event.ctrlKey || event.metaKey)
     && !event.altKey
     && event.key === 'Enter'

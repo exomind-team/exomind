@@ -81,6 +81,27 @@ describe('topology rendering', () => {
     expect(screen.queryByTestId(`topology-detail-${base.device_id}`)).not.toBeInTheDocument();
   });
 
+  it('keeps past confirmation historical when paused, stale or reconnecting', () => {
+    const view = render(<PeerTopology localLabel="本机" peers={[peer()]} now={61_000} paused/>);
+    expect(screen.getByRole('list')).toHaveTextContent('已暂停');
+    expect(screen.queryByText('已同步')).not.toBeInTheDocument();
+    view.rerender(<PeerTopology localLabel="本机" peers={[peer()]} now={61_000} stale/>);
+    expect(screen.getByRole('list')).toHaveTextContent('上次读回');
+    expect(screen.queryByText('已同步')).not.toBeInTheDocument();
+    view.rerender(<PeerTopology localLabel="本机" peers={[peer({ connection_state: 'connecting', last_error_code: 'unreachable' })]} now={61_000}/>);
+    expect(screen.getByRole('list')).toHaveTextContent('正在重连');
+    expect(screen.getByRole('list')).toHaveTextContent('分钟前确认过同步');
+  });
+
+  it('does not show a stale working state or a permanent connection after the last completed exchange', () => {
+    const view = render(<PeerTopology localLabel="本机" peers={[peer({ connection_state: 'syncing' })]} now={61_000} stale/>);
+    fireEvent.click(screen.getByRole('button', { name: /展开 平板/ }));
+    expect(screen.getByTestId(`topology-detail-${base.device_id}`)).not.toHaveTextContent('正在同步');
+    view.rerender(<PeerTopology localLabel="本机" peers={[peer({ connection_state: 'waiting' })]} now={61_000}/>);
+    expect(screen.queryByText('已同步')).not.toBeInTheDocument();
+    expect(screen.getByText(/分钟前确认过同步/)).toBeVisible();
+  });
+
   it('a revoked peer shows its boundary instead of a healthy line', () => {
     render(<PeerTopology localLabel="本机" peers={[peer({ member_state: 'revoked' })]} now={2_000}/>);
     expect(screen.getByText('已撤销')).toBeInTheDocument();

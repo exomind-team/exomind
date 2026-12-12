@@ -61,11 +61,13 @@ describe('per-address actions', () => {
 
   it('removes a row from the working set without touching the other one', () => {
     render(<PeerAddressList peerDeviceId="p" addresses={addresses} peers={client()} disabled={false}/>);
-    fireEvent.click(screen.getByRole('button', { name: '从候选集移除 10.0.0.9:43344' }));
+    const hide = screen.getByRole('button', { name: '在本页隐藏 10.0.0.9:43344' });
+    expect(hide).toHaveTextContent('隐藏');
+    fireEvent.click(hide);
     expect(screen.queryByText('10.0.0.9:43344')).not.toBeInTheDocument();
     expect(screen.getByText('10.0.0.10:43344')).toBeInTheDocument();
     // Removal is local only, and the page says so rather than implying a delete.
-    expect(screen.getByText(/不会删除对方保存的地址/)).toBeInTheDocument();
+    expect(screen.getByText(/只影响本页显示，后台仍可使用已保存的地址/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '全部恢复' }));
     expect(screen.getByText('10.0.0.9:43344')).toBeInTheDocument();
   });
@@ -115,6 +117,18 @@ describe('per-address actions', () => {
     fireEvent.click(screen.getByRole('button', {name: `探测 ${address}`}));
     expect(await screen.findByRole('status')).toHaveTextContent('安全连接超时');
     expect(greetAddress).toHaveBeenCalledWith(address);
+  });
+
+  it('does not identify a device from a TCP-only hit or a different TLS key', async () => {
+    const scanNearby = vi.fn().mockResolvedValueOnce({ stage: 'complete', discovered_addresses: [addresses[0]] })
+      .mockResolvedValueOnce({ stage: 'complete', peer_transport_candidates: [{ address: addresses[0], fingerprint_sha256: 'b'.repeat(64) }] });
+    render(<PeerAddressList peerDeviceId="p" fingerprint={'a'.repeat(64)} addresses={addresses}
+      peers={client({ scanNearby })} disabled={false}/>);
+    const button = screen.getByRole('button', { name: `探测 ${addresses[0]}` });
+    fireEvent.click(button);
+    expect(await screen.findByRole('status')).toHaveTextContent('仅确认端口开放');
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('指纹不符'));
   });
 
   it('keeps the last probe result with its time, as a record not a passing word', async () => {

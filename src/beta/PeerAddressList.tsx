@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, Crosshair, Trash2 } from 'lucide-react';
+import { Check, Copy, Crosshair, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { errorMessage } from './drafts';
 import type { BetaPeersClient } from './peers-client';
@@ -37,6 +37,8 @@ export function PeerAddressList({
   source,
   copyText,
   onDial,
+  onSync,
+  syncDisabled = false,
 }: {
   peerDeviceId: string;
   fingerprint?: string;
@@ -48,6 +50,8 @@ export function PeerAddressList({
   copyText?: (value: string) => Promise<void>;
   /** Hand this address to the join flow as the dial address. */
   onDial?: (address: string) => void;
+  onSync?: (address: string) => void;
+  syncDisabled?: boolean;
 }) {
   const [probing, setProbing] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, ProbeResult>>({});
@@ -103,15 +107,13 @@ export function PeerAddressList({
         setResults(current => ({ ...current, [address]: { ok: false, text: '探测已取消', at } }));
         return;
       }
-      const found = scan.peer_transport_candidates?.some(candidate => candidate.address === address)
-        ?? scan.discovered_addresses?.includes(address)
-        ?? false;
-      setResults(current => ({
-        ...current,
-        [address]: found
-          ? { ok: true, text: '确认有外心设备应答', at }
-          : { ok: false, text: '不可达，或未完成外心握手', at },
-      }));
+      const response = scan.peer_transport_candidates?.find(candidate => candidate.address === address);
+      const matches = response && (!fingerprint || response.fingerprint_sha256 === fingerprint);
+      const text = matches ? '确认有外心设备应答'
+        : response ? '指纹不符，不能确认是配对的设备'
+        : scan.discovered_addresses?.includes(address) ? '仅确认端口开放，外心身份未核验'
+        : scan.finished_at_ms === 0 ? '扫描尚未结束，身份未核验' : '不可达，或未完成外心握手';
+      setResults(current => ({ ...current, [address]: { ok: !!matches, text, at } }));
     } catch (failure) {
       setResults(current => ({ ...current, [address]: { ok: false, text: errorMessage(failure), at: Date.now() } }));
     } finally {
@@ -121,14 +123,15 @@ export function PeerAddressList({
 
   async function copy(address: string) {
     if (!copyText) return;
+    setCopied(null);
     setCopyError(null);
     try {
       await copyText(address);
       setCopied(address);
-    } catch (failure) {
+    } catch {
       // Copying only confirms on real success; a failure must not look done.
       setCopied(null);
-      setCopyError(failure instanceof Error && failure.message ? failure.message : '复制失败');
+      setCopyError('剪贴板不可用，请手动选择地址或重试');
     }
   }
 
@@ -140,9 +143,9 @@ export function PeerAddressList({
       {shown.map(address => {
         const result = results[address];
         return <li key={address} className="flex flex-wrap items-center gap-2 text-xs">
-          <code className="font-mono">{address}</code>
+          <code className="min-w-0 select-text break-all font-mono">{address}</code>
           <span className="rounded bg-surface px-1.5 py-0.5 text-muted">{source ? SOURCE_LABEL[source] : '已保存 · 来源未记录'}</span>
-          <Button variant="ghost" size="sm" className="h-6 px-2" disabled={disabled || !!probing}
+          <Button variant="ghost" size="sm" className="min-h-9 px-2" disabled={disabled || !!probing}
             aria-label={`探测 ${address}`} onClick={() => void probe(address)}>
             <Crosshair size={12} aria-hidden="true"/>
             {probing === address ? '探测中…' : '探测'}
@@ -156,10 +159,14 @@ export function PeerAddressList({
             aria-label={`用 ${address} 作为拨号地址`} onClick={() => onDial(address)}>
             填入拨号
           </Button>}
-          <Button variant="ghost" size="sm" className="h-6 px-2" disabled={disabled}
-            aria-label={`从候选集移除 ${address}`}
+          {onSync && <Button variant="ghost" size="sm" className="min-h-9 px-2" disabled={disabled || syncDisabled || !!probing}
+            aria-label={`用 ${address} 同步`} onClick={() => onSync(address)}>
+            用此地址同步
+          </Button>}
+          <Button variant="ghost" size="sm" className="min-h-9 px-2" disabled={disabled}
+            aria-label={`在本页隐藏 ${address}`}
             onClick={() => setHidden(current => new Set(current).add(address))}>
-            <Trash2 size={12} aria-hidden="true"/>移除
+            <EyeOff size={12} aria-hidden="true"/>隐藏
           </Button>
           {result && <span role="status" className={result.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-secondary'}>
             {result.ok ? '✓ ' : '· '}{result.text}
@@ -169,8 +176,8 @@ export function PeerAddressList({
       })}
     </ul>
     {copyError && <p role="alert" className="text-xs text-destructive">复制地址失败：{copyError}</p>}
-    {hidden.size > 0 && <p className="text-xs text-muted">
-      已从候选集隐藏 {hidden.size} 条；只影响本页显示，不会删除对方保存的地址。
+    {shown.length < addresses.length && <p className="text-xs text-muted">
+      已从候选集隐藏 {addresses.length - shown.length} 条；只影响本页显示，后台仍可使用已保存的地址。
       <Button variant="ghost" size="sm" className="ml-1 h-6 px-2" onClick={() => setHidden(new Set())}>全部恢复</Button>
     </p>}
   </div>;

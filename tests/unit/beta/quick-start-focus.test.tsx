@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { BetaReceipt } from '@/beta/client';
+import { deferred } from './fixtures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BetaNowQuickStart } from '@/beta/BetaNowQuickStart';
 import { BetaTimeblockController } from '@/beta/timeblocks-controller';
-import { D, P, activeSnapshot, timeblockClient } from './timeblock-fixtures';
+import { D, P, activeSnapshot, receipt, timeblockClient } from './timeblock-fixtures';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
@@ -62,6 +64,57 @@ describe('quick start opens ready to act', () => {
       fireEvent.change(name, { target: { value: '不应启动' } });
       fireEvent.keyDown(name, { key: 'Enter' });
       expect(client.timeblocks.command).not.toHaveBeenCalled();
+    } finally { ui.unmount(); await owner.close(); }
+  });
+
+  it('keeps the same draft when continuing in details or reopening quick start', async () => {
+    const { owner, client } = await idleController();
+    const details = vi.fn();
+    const ui = render(<BetaNowQuickStart controller={owner} onClose={vi.fn()} onDetails={details} />);
+    try {
+      fireEvent.change(screen.getByRole('textbox', { name: '时间块名称' }), { target: { value: '继续整理' } });
+      fireEvent.change(screen.getByLabelText('倒计时分钟'), { target: { value: '32' } });
+      fireEvent.click(screen.getByRole('button', { name: '时间块详情' }));
+      expect(details).toHaveBeenCalledOnce();
+      expect(owner.snapshot().draft).toMatchObject({ name: '继续整理', minutes: 32 });
+      ui.rerender(<></>);
+      ui.rerender(<BetaNowQuickStart controller={owner} onClose={vi.fn()} onDetails={details} />);
+      expect(screen.getByRole('textbox', { name: '时间块名称' })).toHaveValue('继续整理');
+      expect(screen.getByLabelText('倒计时分钟')).toHaveValue(32);
+      expect(client.timeblocks.command).not.toHaveBeenCalled();
+    } finally { ui.unmount(); await owner.close(); }
+  });
+
+  it('does not let native Enter submit or turn IME confirmation and held shortcuts into starts', async () => {
+    const { owner, client } = await idleController();
+    const ui = render(<BetaNowQuickStart controller={owner} onClose={vi.fn()} onDetails={vi.fn()} />);
+    try {
+      const name = screen.getByRole('textbox', { name: '时间块名称' });
+      fireEvent.change(name, { target: { value: '先确认输入' } });
+      expect(fireEvent.keyDown(name, { key: 'Enter' })).toBe(false);
+      fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true, keyCode: 229 });
+      fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true, isComposing: true });
+      fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true, repeat: true });
+      expect(owner.snapshot().pending).toHaveLength(0);
+      expect(client.timeblocks.command).not.toHaveBeenCalled();
+    } finally { ui.unmount(); await owner.close(); }
+  });
+
+  it('does not close or discard the next draft when a previous start is confirmed late', async () => {
+    const { owner, client } = await idleController();
+    const result = deferred<BetaReceipt>();
+    client.timeblocks.command.mockReturnValueOnce(result.promise);
+    const close = vi.fn();
+    const ui = render(<BetaNowQuickStart controller={owner} onClose={close} onDetails={vi.fn()} />);
+    try {
+      const input = screen.getByRole('textbox', { name: '时间块名称' });
+      fireEvent.change(input, { target: { value: '原稿' } });
+      fireEvent.click(screen.getByRole('button', { name: '开始计时' }));
+      await waitFor(() => expect(client.timeblocks.command).toHaveBeenCalledOnce());
+      fireEvent.change(input, { target: { value: '下一项' } });
+      await act(async () => result.resolve(receipt(client.timeblocks.command.mock.calls[0][0])));
+      expect(owner.snapshot().draft.name).toBe('下一项');
+      expect(close).not.toHaveBeenCalled();
     } finally { ui.unmount(); await owner.close(); }
   });
 

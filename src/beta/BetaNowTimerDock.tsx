@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Pause, Play } from 'lucide-react';
 import type { BetaTimeblockController } from './timeblocks-controller';
-import { isSoftCountdownOvertime, timeblockControlsBlocked } from './timeblocks-controller';
+import { isSoftCountdownOvertime, timeblockControlsBlocked, timeblockObservationLabel } from './timeblocks-controller';
 import { isBetaVisualMode } from './visual-mode';
 
 /** Expanded timer card. Blank space collapses it; the round control only
@@ -10,7 +10,7 @@ import { isBetaVisualMode } from './visual-mode';
 export function BetaNowTimerDock({ controller, onCollapse, onRequestFeedback }: {
   controller: BetaTimeblockController;
   onCollapse: () => void;
-  onRequestFeedback: () => void;
+  onRequestFeedback: (blockId: string) => void;
 }) {
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const active = state.remote?.active ?? null;
@@ -36,14 +36,16 @@ export function BetaNowTimerDock({ controller, onCollapse, onRequestFeedback }: 
   const progress = block.timer.mode === 'count_down'
     ? Math.max(0, Math.min(100, block.work_ms / Math.max(1, block.timer.duration_ms) * 100))
     : 0;
-  const confirmedAt = state.remote ? state.remote.clock.server_now_ms - block.work_ms : 0;
-  const confirmedLabel = `${new Date(confirmedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })} 开始`;
-  const clockText = controller.displayClock()?.text ?? '00:00';
+  const clock = controller.displayClock();
+  const confirmedLabel = state.remote ? timeblockObservationLabel(state.remote) : '未确认';
+  const clockText = clock?.text ?? '--:--';
+  const canPause = block.phase === 'running' || block.phase === 'paused';
   async function togglePause() {
     if (disabled) return;
     setBusy(true); setError('');
     try {
-      await controller.control(block.phase === 'paused' ? 'resume' : 'pause', block.block_id);
+      const receipt = await controller.control(block.phase === 'paused' ? 'resume' : 'pause', block.block_id);
+      if (!receipt) setError('操作结果未确认，请在时间块详情中查证原操作。');
     } catch (failure) {
       setError(failure && typeof failure === 'object' && 'message' in failure
         ? String(failure.message)
@@ -63,21 +65,21 @@ export function BetaNowTimerDock({ controller, onCollapse, onRequestFeedback }: 
     <span className="dot" aria-hidden="true" />
     <span className="copy">
       <b>{block.name || '未命名时间块'}</b>
-      <small>{phaseLabel} · {confirmedLabel}</small>
+      <small>{state.error || clock?.stale ? '上次状态：' : ''}{phaseLabel} · {confirmedLabel}</small>
     </span>
     <span className="clock" data-testid="beta-now-timer-dock-clock">{clockText}</span>
-    <button type="button" className="feedback" data-testid="beta-now-timer-feedback" disabled={disabled}
+    {block.phase !== 'completed' && <button type="button" className="feedback" data-testid="beta-now-timer-feedback" disabled={disabled}
       aria-label={block.phase === 'feedback_pending' ? '填写结束反馈' : '结束时间块并填写反馈'}
-      onClick={event => { event.stopPropagation(); onRequestFeedback(); }}
+      onClick={event => { event.stopPropagation(); onRequestFeedback(block.block_id); }}
       onKeyDown={event => event.stopPropagation()}>
       {block.phase === 'feedback_pending' ? '填写反馈' : '结束'}
-    </button>
-    <button type="button" className="control" disabled={disabled} aria-label={block.phase === 'paused' ? '继续计时' : '暂停计时'}
+    </button>}
+    {canPause && <button type="button" className="control" disabled={disabled} aria-label={block.phase === 'paused' ? '继续计时' : '暂停计时'}
       onClick={event => { event.stopPropagation(); void togglePause(); }}
       onKeyDown={event => event.stopPropagation()}>
       {block.phase === 'paused' ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
-    </button>
+    </button>}
     {block.timer.mode === 'count_down' && <span className="bar" aria-hidden="true"><i style={{ width: `${progress}%` }} /></span>}
-    {error && <p role="alert" className="error">{error}</p>}
+    {(error || state.error || state.cacheError) && <p role="alert" className="error">{error || state.error || state.cacheError}</p>}
   </section>;
 }

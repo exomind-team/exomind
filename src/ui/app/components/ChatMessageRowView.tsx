@@ -28,8 +28,16 @@ export function ChatMessageRowView({
     : '';
   const handleBubbleClick = (event: MouseEvent<HTMLDivElement>) => {
     if (!onBubbleBlankClick || event.defaultPrevented || event.button !== 0) return;
-    if (event.target !== event.currentTarget) return;
-    if (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false) return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.detail > 1) return;
+    if (event.target !== event.currentTarget) {
+      // Plain journal text is a fallback trigger. Never steal a link, embedded
+      // control, selection or a click that bubbled through a React portal.
+      const target = event.target;
+      if (!journal || !(target instanceof Element) || !event.currentTarget.contains(target)
+        || !target.closest('[data-citation-source]')
+        || target.closest('a, button, input, textarea, select, label, summary, audio, video, img, [role="button"], [role="link"], [contenteditable]')) return;
+    }
+    if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
     onBubbleBlankClick();
   };
 

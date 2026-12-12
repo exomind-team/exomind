@@ -43,6 +43,18 @@ describe('real Beta overlay uses shared Alpha presentation and Native workspace 
     await waitFor(()=>expect(nativeWorkspaceBind).toHaveBeenCalledWith('123456789-b'));
     expect(f.session.refresh).toHaveBeenCalledTimes(1);
   });
+  it('keeps IME confirmation and repeated Enter out of the overlay capture path', async () => {
+    const f = fixture(false);
+    f.update({ ...f.view(), input_send_mode: 'enter-send', capture: { ...f.view().capture, text: '正在选字' } });
+    render(<BetaOverlaySurface session={f.session}/>);
+    fireEvent.mouseEnter(screen.getByTestId('now-overlay-idle-pill'));
+    const input = screen.getByRole('textbox', { name: '记录当下' });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 }); });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter', repeat: true }); });
+    expect(f.send).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+  });
   it('B14-U04: transport edits do not pulse feedback buttons while domain submissions still block duplicates',async()=>{
     const f=fixture();f.update({...f.view(),remote:{...f.view().remote!,active:{...f.view().remote!.active!,phase:'feedback_pending'},pending_feedback:[B]},feedback:{[B]:{text:'retained feedback',revision:1}}});
     render(<BetaOverlaySurface session={f.session}/>);fireEvent.click(screen.getByTestId('new-focus-end-button'));const button=await screen.findByTestId('now-overlay-feedback-confirm');

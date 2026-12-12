@@ -1,14 +1,10 @@
 /** Mock `BetaPeersClient` for the production sync page.
  *
  * This implements the real interface the app talks to, so the page under test
- * is the shipping `BetaPeersPage`, not a re-implementation. Only the transport
- * and the Host's persistence are faked; every method signature, status shape,
- * and error is the one `nativeBetaPeersClient` produces.
- *
- * The membership semantics copy the Host on purpose, including its defect:
- * `revoke` keeps the record and flags it revoked, and a revoked or non-ready
- * record then blocks the next join. `removeMember` deletes the record for
- * real, which is the capability the Host lacks today.
+ * is the shipping `BetaPeersPage`, not a re-implementation. This is a UI
+ * fixture, not the Host protocol. Revocation, removal, joining, and a simulated
+ * record exchange are separate actions. Real receipts and persistence are
+ * exercised by the Rust multi-Host tests.
  *
  * Nothing here touches IPC, a profile, or a socket.
  */
@@ -50,6 +46,7 @@ interface MockMember {
   lastSyncAt: number | null;
   events: number;
   lastError: string | null;
+  attempt?: BetaPeer['last_outbound_attempt'];
 }
 
 export interface MockFederationOptions {
@@ -191,12 +188,13 @@ export class MockPeerDevice {
   }
 
   private view(): BetaPeerStatus {
-    const peers: BetaPeer[] = this.member ? [toPeer(this.member, this.enabled)] : [];
+    const peers: BetaPeer[] = this.member ? [toPeer(this.member, this.enabled, this.peerDevice.addresses)] : [];
     return {
       runtime_id: this.identity?.runtimeId ?? '00000000-0000-4000-8000-00000000a001',
       device_id: this.identity?.deviceId ?? this.self.id,
       profile_id: this.identity?.profileId ?? '00000000-0000-4000-8000-00000000c001',
       network_enabled: this.enabled,
+      supports_address_sync: true,
       local_addresses: this.self.addresses,
       peers,
     };
@@ -319,18 +317,28 @@ export class MockPeerDevice {
         this.mirror?.receiveClaim(this);
         return { profile_id: this.view().profile_id, peer_device_id: this.peerDevice.id, state: 'pending' };
       },
-      sync: async () => {
-        const failure = this.consume('sync');
-        if (failure) {
-          if (this.member) this.member.lastError = 'connection_lost';
-          throw Object.assign(new Error('连接中途断开'), { code: 'connection_lost' });
+      sync: async (_profileId, device, address = this.peerDevice.addresses[0]) => {
+        if (!this.enabled) throw new BetaApiError('peer_network_disabled', '设备同步已暂停');
+        if (!this.member || this.member.peer !== device || this.member.state !== 'ready') {
+          throw new BetaApiError('membership_not_ready', '成员资格未就绪');
         }
-        if (!this.member || this.member.state !== 'ready') {
-          throw Object.assign(new Error('成员资格未就绪'), { code: 'membership_not_ready' });
-        }
+        const injected = this.consume('sync');
+        const failure = injected ?? (this.self.addresses.includes(address) ? 'identity_mismatch'
+          : this.peerDevice.addresses.includes(address) ? null : 'unreachable');
+        const code = failure === 'identity_mismatch' ? 'pin_mismatch' : failure === 'timeout' ? 'peer_timeout'
+          : failure === 'disconnected' ? 'connection_lost' : failure;
+        const stage = failure === 'unreachable' ? 'dial' : failure === 'identity_mismatch' || failure === 'timeout' ? 'tls' : 'sync';
+        const now = this.now();
+        const outcome = failure ? 'failed' : 'confirmed';
+        this.member.attempt = {
+          started_at_ms: now, finished_at_ms: now, manual: true, outcome, error_code: code,
+          current_address: null, current_stage: null,
+          endpoints: [{ address, stage, authenticated: stage === 'sync', outcome, elapsed_ms: 0, error_code: code }],
+        };
+        this.member.lastError = code;
+        if (failure && code) throw new BetaApiError(code, failure === 'disconnected' ? '连接中途断开' : joinMessage(failure));
         this.member.events += 1;
-        this.member.lastSyncAt = this.now();
-        this.member.lastError = null;
+        this.member.lastSyncAt = now;
       },
       revoke: async (_profileId, peerDeviceId, expectedGeneration) => {
         if (!this.member || this.member.peer !== peerDeviceId) throw Object.assign(new Error('没有这个成员'), { code: 'not_found' });
@@ -382,15 +390,14 @@ export class MockPeerDevice {
 
   /** Accept the pending join; the demo page calls this for the "accept" step. */
   accept(): void {
-    if (this.member) {
+    if (this.member?.state === 'pending') {
       this.member.state = 'ready';
       this.member.generation += 1;
-      this.member.lastSyncAt = this.now();
     }
   }
 }
 
-function toPeer(member: MockMember, enabled: boolean): BetaPeer {
+function toPeer(member: MockMember, enabled: boolean, endpoints: string[]): BetaPeer {
   return {
     device_id: member.peer,
     fingerprint_sha256: member.fingerprint,
@@ -400,19 +407,16 @@ function toPeer(member: MockMember, enabled: boolean): BetaPeer {
     alias_confirmed_at_ms: null,
     member_generation: member.generation,
     member_state: member.state,
-    // `syncing` is a transient state the page disables actions on. The mock has
-    // no in-flight window, so a synced member is reported `idle` (steady) and a
-    // never-synced one `connecting`; otherwise the sync button would stay
-    // disabled forever after the first sync.
-    connection_state: !enabled ? 'idle'
-      : member.lastError ? 'error'
-        : member.state === 'ready' ? (member.lastSyncAt ? 'idle' : 'connecting')
-          : member.state === 'pending' ? 'waiting' : 'idle',
-    endpoints: [],
+    // Membership alone has no exchange receipt or in-flight transport.
+    connection_state: !enabled || member.state === 'revoked' ? 'idle'
+      : member.lastError ? 'error' : member.lastSyncAt !== null ? 'idle' : 'waiting',
+    endpoints: member.state === 'ready' ? [...endpoints] : [],
+    last_outbound_attempt: member.attempt ?? null,
+    last_manual_attempt: member.attempt ?? null,
     last_sync_at_ms: member.lastSyncAt,
     last_error_code: member.lastError,
-    event_sync: member.lastSyncAt ? 'complete' : 'pending',
-    originals_sync: member.lastSyncAt ? 'unknown' : 'unknown',
+    event_sync: member.lastSyncAt !== null && member.state === 'ready' ? 'complete' : 'pending',
+    originals_sync: 'unknown',
   };
 }
 

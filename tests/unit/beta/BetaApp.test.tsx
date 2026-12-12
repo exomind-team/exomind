@@ -100,6 +100,65 @@ describe('Beta React entry', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '搜索' }));
     await waitFor(() => expect(client.eventsPage).toHaveBeenLastCalledWith('p', { limit: 100, search: 'needle' }));
   });
+  it('closes just the active drawer, restores the opener and lets the user clear a search from the timeline', async () => {
+    const client = fakeClient();
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
+    const editor = await screen.findByRole('textbox', { name: '记录当下' });
+    editComposer(editor, '不提交这段草稿');
+    const trigger = screen.getByTestId('beta-now-search');
+    act(() => trigger.focus());
+    fireEvent.click(trigger);
+    const field = await screen.findByRole('textbox', { name: '搜索记录' });
+    await waitFor(() => expect(field).toHaveFocus());
+    fireEvent.change(field, { target: { value: '没有这条' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索', exact: true }));
+    await screen.findByText('没有匹配记录');
+    fireEvent.keyDown(field, { key: 'Escape', isComposing: true });
+    expect(screen.getByRole('dialog', { name: '记录选项' })).toBeVisible();
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '记录选项' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    const filters = screen.getByRole('group', { name: '当前记录筛选' });
+    expect(filters).toHaveTextContent('没有这条');
+    fireEvent.click(within(filters).getByRole('button', { name: '清除记录筛选' }));
+    await waitFor(() => expect(client.eventsPage).toHaveBeenLastCalledWith('p', { limit: 100 }));
+    expect(readComposer(editor)).toBe('不提交这段草稿');
+    expect(client.capture).not.toHaveBeenCalled();
+  });
+
+  it('closes the more menu before opening another surface and returns keyboard focus on Escape', async () => {
+    const client = fakeClient();
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
+    await screen.findByRole('textbox', { name: '记录当下' });
+    const more = screen.getByTestId('beta-now-more');
+    openBetaRecordsDrawer();
+    expect(more.closest('details')).not.toHaveAttribute('open');
+    const close = within(screen.getByRole('dialog', { name: '记录选项' })).getByRole('button', { name: '关闭' });
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(more).toHaveFocus();
+  });
+
+  it('reports failed appearance persistence in place and allows a retry', async () => {
+    const client = fakeClient();
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
+    await screen.findByRole('textbox', { name: '记录当下' });
+    const original = localStorage.setItem.bind(localStorage);
+    let fail = true;
+    const save = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      if (fail && key === 'exomind:beta:theme') { fail = false; throw new Error('private detail'); }
+      original(key, value);
+    });
+    try {
+      fireEvent.click(screen.getByTestId('beta-now-theme'));
+      expect(fail).toBe(false);
+      expect(await screen.findByRole('alert')).toHaveTextContent('主题未能保存');
+      expect(screen.queryByText(/private detail/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('beta-now-theme'));
+      expect(screen.queryByText(/主题未能保存/)).not.toBeInTheDocument();
+    } finally { save.mockRestore(); }
+  });
+
   it('uses the existing profile dialog for creation, retains a failed draft there and closes after a confirmed creation',async()=>{
     const client=fakeClient();client.provisionProfile.mockRejectedValueOnce(new Error('synthetic profile failure'));
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
@@ -301,11 +360,33 @@ describe('Beta React entry', () => {
     await waitFor(() => expect(client.eventsPage).toHaveBeenLastCalledWith('p', { limit: 100, search: "中文%_'" }));
     expect(await screen.findByText('没有匹配记录')).toBeInTheDocument();
   });
+  it('marks a failed reread as stale without turning an old empty page into a new empty result', async () => {
+    const client = fakeClient();
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
+    await screen.findByText('还没有记录');
+    client.eventsPage.mockRejectedValueOnce(new Error('重新读取失败'));
+    openBetaRecordsDrawer();
+    fireEvent.click(screen.getByRole('button', { name: '刷新记录' }));
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    await screen.findByText('重新读取失败');
+    expect(screen.queryByText('还没有记录')).not.toBeInTheDocument();
+    expect(screen.getByText(/上次读回/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '重试读取记录' }));
+    expect(await screen.findByText('还没有记录')).toBeVisible();
+  });
+
   it('shows read failures instead of falsely claiming an empty history', async () => {
     const client = fakeClient(); client.eventsPage.mockRejectedValueOnce({ code: 'storage', message: '记录读取失败' });
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('记录读取失败');
     expect(screen.queryByText('还没有记录')).not.toBeInTheDocument();
+    const input = screen.getByRole('textbox', { name: '记录当下' });
+    editComposer(input, '读取失败时也能继续记录');
+    fireEvent.click(screen.getByRole('button', { name: '重试读取记录' }));
+    await waitFor(() => expect(screen.queryByText('记录读取失败')).not.toBeInTheDocument());
+    expect(client.eventsPage).toHaveBeenCalledTimes(2);
+    expect(readComposer(input)).toBe('读取失败时也能继续记录');
+    expect(client.capture).not.toHaveBeenCalled();
   });
   it('does not label a new unsent draft as saved after an earlier committed command', async () => {
     const client = fakeClient(); render(<BetaApp intentJournal={memoryIntentJournal()} client={client} />);

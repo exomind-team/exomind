@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BetaNowStatusBar } from '@/beta/BetaNowStatusBar';
 import { BetaNowTimerDock } from '@/beta/BetaNowTimerDock';
@@ -18,6 +18,36 @@ async function activeController() {
 }
 
 describe('configurable focus timer strip', () => {
+  it('shows the actual host observation time on both views, not net work subtracted from the wall clock', async () => {
+    const client = timeblockClient();
+    const snapshot = activeSnapshot();
+    const at = new Date(2026, 11, 12, 15, 45).getTime();
+    client.timeblocks.snapshot.mockResolvedValue({ ...snapshot, clock: { ...snapshot.clock, server_now_ms: at },
+      active: { ...snapshot.active!, phase: 'paused', work_ms: 600_000, timer: { mode: 'count_up' }, deadline: null } });
+    const owner = await BetaTimeblockController.open(client, D, P, { journal: memoryIntentJournal() });
+    await owner.refresh();
+    const ui = render(<><BetaNowStatusBar controller={owner}/><BetaNowTimerDock controller={owner} onCollapse={vi.fn()} onRequestFeedback={vi.fn()}/></>);
+    try {
+      for (const id of ['beta-now-status', 'beta-now-timer-dock']) {
+        const view = screen.getByTestId(id);
+        expect(view).toHaveTextContent('15:45 确认');
+        expect(view).not.toHaveTextContent('15:35');
+      }
+    } finally { ui.unmount(); await owner.close(); }
+  });
+
+  it('does not end the currently active block for another block’s feedback request in the drawer', async () => {
+    const client = timeblockClient();
+    client.timeblocks.snapshot.mockResolvedValue(activeSnapshot());
+    const owner = await BetaTimeblockController.open(client, D, P, { journal: memoryIntentJournal() });
+    await owner.refresh();
+    const ui = render(<BetaFocusTimer controller={owner} client={client} profileId={P} feedbackRequest={{ blockId: D, attempt: 1 }}/>);
+    try {
+      expect(await screen.findByRole('alert')).toHaveTextContent('时间块已变化');
+      expect(client.timeblocks.command).not.toHaveBeenCalled();
+    } finally { ui.unmount(); await owner.close(); }
+  });
+
   it('shows a live clock and only activates when the click behavior asks for it', async () => {
     const owner = await activeController();
     const activate = vi.fn();
@@ -34,6 +64,24 @@ describe('configurable focus timer strip', () => {
       expect(screen.getByTestId('beta-now-status').tagName).toBe('DIV');
       fireEvent.click(screen.getByTestId('beta-now-status'));
     } finally { quietUi.unmount(); await quiet.close(); }
+  });
+
+  it('does not report an unreadable timer as idle or a pending feedback as pausable', async () => {
+    const client = timeblockClient();
+    client.timeblocks.snapshot.mockRejectedValue(new Error('snapshot unavailable'));
+    const owner = await BetaTimeblockController.open(client, D, P, { journal: memoryIntentJournal() });
+    await owner.refresh();
+    const ui = render(<BetaNowStatusBar controller={owner} onActivate={vi.fn()}/>);
+    try {
+      expect(screen.getByTestId('beta-now-status')).toHaveTextContent('计时状态未确认');
+      expect(screen.queryByText('暂无进行中的时间块')).not.toBeInTheDocument();
+      client.timeblocks.snapshot.mockResolvedValue({ ...activeSnapshot(),
+        active: { ...activeSnapshot().active!, phase: 'feedback_pending', deadline: null }, pending_feedback: [B] });
+      await act(async () => owner.refresh());
+      ui.rerender(<BetaNowTimerDock controller={owner} onCollapse={vi.fn()} onRequestFeedback={vi.fn()}/>);
+      expect(screen.queryByRole('button', { name: '暂停计时' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '填写结束反馈' })).toBeEnabled();
+    } finally { ui.unmount(); await owner.close(); }
   });
 
   it('collapses the expanded card from blank space but keeps the time control separate', async () => {
@@ -59,6 +107,7 @@ describe('configurable focus timer strip', () => {
       expect(screen.getByRole('button', { name: '暂停计时' })).not.toBe(end);
       fireEvent.click(end);
       expect(feedback).toHaveBeenCalledOnce();
+      expect(feedback).toHaveBeenCalledWith(B);
       expect(screen.getByRole('button', { name: '暂停计时' })).toBeEnabled();
     } finally { ui.unmount(); await owner.close(); }
   });

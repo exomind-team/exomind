@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { nativeBetaPeersClient, type BetaPeersClient } from '@/beta/peers-client';
 import { MockPeerDevice, MockPeersPair } from '@/beta/sync-demo/mock-peers-client';
+import { MockPeersFederation } from '@/beta/sync-demo/federation';
 
 /** Contract lock between the shipping client and the demo mock.
  *
@@ -26,6 +27,23 @@ function methods(client: BetaPeersClient): string[] {
 }
 
 const mock = () => new MockPeersPair();
+
+it('the standalone design model also requires a real publish action before claiming a simulated exchange', () => {
+  const model = new MockPeersFederation();
+  model.addDevice('a', '台式机', ['192.0.2.10:43344']);
+  model.addDevice('b', '平板', ['192.0.2.11:43344']);
+  model.discover('a', 'b');
+  model.pair('a', 'b');
+  model.accept('a', 'b');
+  for (const id of ['a', 'b']) {
+    const [member] = model.view(id).members;
+    expect(member.member_state).toBe('ready');
+    expect(member.last_sync_at_ms).toBeNull();
+    expect(member.phases.find(entry => entry.phase === 'sync')?.status).toBe('not_started');
+  }
+  expect(model.publish('a', 'b', '一条记录').ok).toBe(true);
+  expect(model.view('b').members[0].last_sync_at_ms).toBe(model.now());
+});
 
 describe('mock implements the shipping BetaPeersClient contract', () => {
   it('exposes every required method the real client exposes', () => {
@@ -60,6 +78,35 @@ describe('mock implements the shipping BetaPeersClient contract', () => {
       expect(typeof real[name], `real client missing ${name}`).toBe('function');
       expect(typeof client[name], `mock missing ${name}`).toBe('function');
     }
+  });
+
+  it('does not fabricate an exchange when accepting membership in the two-panel fixture', async () => {
+    const pair = mock();
+    const client = pair.clientA();
+    await client.joinInvitation('exomind-mock://peer');
+    pair.accept();
+    const [member] = (await client.status('p')).peers;
+    expect(member).toMatchObject({ member_state: 'ready', last_sync_at_ms: null, event_sync: 'pending', connection_state: 'waiting' });
+    await client.sync('p', member.device_id);
+    expect((await client.status('p')).peers[0].last_sync_at_ms).not.toBeNull();
+  });
+
+  it('passes simulated exact-address attempts through the production status decoder and preserves the saved route', async () => {
+    const pair = mock();
+    const target = pair.b.self.id;
+    const client = pair.clientA();
+    const profile = (await client.status('p')).profile_id;
+    const native = nativeBetaPeersClient(vi.fn(async () => client.status(profile)));
+    await client.joinInvitation('exomind-mock://x');
+    pair.accept();
+    const wrong = pair.a.self.addresses[0];
+    const right = pair.b.self.addresses[0];
+    await expect(client.sync(profile, target, wrong)).rejects.toMatchObject({ code: 'pin_mismatch' });
+    expect((await native.status(profile)).peers[0]).toMatchObject({ member_state: 'ready', endpoints: [right],
+      last_sync_at_ms: null, last_manual_attempt: { outcome: 'failed', endpoints: [{ address: wrong, stage: 'tls', authenticated: false }] } });
+    await client.sync(profile, target, right);
+    expect((await native.status(profile)).peers[0]).toMatchObject({ event_sync: 'complete',
+      last_manual_attempt: { outcome: 'confirmed', endpoints: [{ address: right, authenticated: true }] } });
   });
 
   it('a direct delivery lands in the recipient inbox and authorizes nothing', async () => {
@@ -119,7 +166,7 @@ describe('mock implements the shipping BetaPeersClient contract', () => {
     const pair = mock();
     const view = await pair.clientA().status('00000000-0000-4000-8000-00000000c001');
     expect(Object.keys(view).sort()).toEqual(
-      ['device_id', 'local_addresses', 'network_enabled', 'peers', 'profile_id', 'runtime_id'],
+      ['device_id', 'local_addresses', 'network_enabled', 'peers', 'profile_id', 'runtime_id', 'supports_address_sync'],
     );
     expect(view.runtime_id).toMatch(/^[0-9a-f-]{36}$/);
     expect(view.device_id).toMatch(/^[0-9a-f-]{36}$/);

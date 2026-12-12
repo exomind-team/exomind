@@ -246,7 +246,7 @@ export function BetaMessageActions({
       </Button>
       {hasSelection && onAnnotate && <Button type="button" size="sm" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
         onMouseDown={event => event.preventDefault()} onClick={onAnnotate}><PencilLine aria-hidden="true" />批注选中文本</Button>}
-      <div id={actionsId} hidden={!expanded} className={'flex w-full min-w-0 max-w-full flex-wrap items-center gap-1 ' + (align === 'end' ? 'justify-end' : 'justify-start')}>
+      <div id={actionsId} hidden={!expanded} className={(expanded ? 'flex ' : 'hidden ') + 'w-full min-w-0 max-w-full flex-wrap items-center gap-1 ' + (align === 'end' ? 'justify-end' : 'justify-start')}>
         <Button
           type="button"
           variant="ghost"

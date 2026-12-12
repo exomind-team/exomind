@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Pencil, RefreshCw, RotateCcw, Waypoints } from 'lucide-react';
+import { Check, Pencil, RefreshCw, RotateCcw, Waypoints } from 'lucide-react';
+import { BetaDiagnosticCopy } from './BetaDiagnosticCopy';
+import { diagnosticErrorCode } from './peer-diagnostics';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { SettingsSection } from '@/ui/app/components/settings/settings-section';
 import { SettingRow } from '@/ui/app/components/settings-shared';
 import { BetaApiError } from './api-error';
 import { writeBetaMessageClipboard } from './beta-message-clipboard';
 import type { BetaEnvironmentAlias, BetaPeersClient } from './peers-client';
 
-type AliasAction = 'load' | 'save' | 'reset' | 'copy';
+type AliasAction = 'load' | 'save' | 'reset';
 
 const SOURCE_LABEL: Record<BetaEnvironmentAlias['source'], string> = {
   custom: '自定义名称',
@@ -21,14 +24,14 @@ function failureText(failure: unknown): string {
   return failure instanceof Error && failure.message ? failure.message : '名称操作未完成';
 }
 
-function diagnostic(deviceId: string, action: AliasAction, code: string): string {
+function diagnostic(deviceId: string, action: AliasAction, code: string, observedAt: number): string {
   return [
     '外心实例名诊断',
     'operation: environment_alias',
     `stage: ${action}`,
     `device: ${deviceId.slice(0, 8)}`,
-    `code: ${code.slice(0, 64)}`,
-    `timestamp_ms: ${Date.now()}`,
+    `code: ${diagnosticErrorCode(code) ?? 'unknown'}`,
+    `timestamp_ms: ${observedAt}`,
   ].join('\n');
 }
 
@@ -47,6 +50,7 @@ export function BetaEnvironmentAliasSetting({
   const [busy, setBusy] = useState<AliasAction | null>(null);
   const [error, setError] = useState('');
   const [failureCode, setFailureCode] = useState('operation_failed');
+  const [failedAt, setFailedAt] = useState(0);
   const [failedAction, setFailedAction] = useState<AliasAction | null>(null);
   const [notice, setNotice] = useState('');
   const scopeToken = useRef(0);
@@ -82,6 +86,7 @@ export function BetaEnvironmentAliasSetting({
       if (token !== scopeToken.current) return;
       setError(failureText(failure));
       setFailureCode(failure instanceof BetaApiError ? failure.code : 'operation_failed');
+      setFailedAt(Date.now());
       setFailedAction('load');
     } finally {
       if (token === scopeToken.current) setBusy(null);
@@ -108,21 +113,8 @@ export function BetaEnvironmentAliasSetting({
       if (token !== scopeToken.current) return;
       setError(failureText(failure));
       setFailureCode(failure instanceof BetaApiError ? failure.code : 'operation_failed');
+      setFailedAt(Date.now());
       setFailedAction(action);
-    } finally {
-      if (token === scopeToken.current) setBusy(null);
-    }
-  }
-
-  async function copyDiagnostic() {
-    const token = scopeToken.current;
-    setBusy('copy');
-    setNotice('');
-    try {
-      await copyText(diagnostic(deviceId, failedAction ?? 'load', failureCode));
-      if (token === scopeToken.current) setNotice('脱敏名称诊断已复制。');
-    } catch (failure) {
-      if (token === scopeToken.current) setNotice(`诊断复制失败：${failureText(failure)}`);
     } finally {
       if (token === scopeToken.current) setBusy(null);
     }
@@ -166,8 +158,10 @@ export function BetaEnvironmentAliasSetting({
           value={draft}
           maxLength={alias.max_chars}
           autoFocus
+          readOnly={busy === 'save' || busy === 'reset'}
           onChange={event => setDraft(event.target.value)}
           onKeyDown={event => {
+            if (event.defaultPrevented || isComposingKey(event.nativeEvent) || event.repeat) return;
             if (event.key === 'Enter' && !saveDisabled) {
               event.preventDefault();
               void save(draft);
@@ -200,8 +194,10 @@ export function BetaEnvironmentAliasSetting({
           maxLength={64}
           placeholder="例如：书桌上的台式机"
           autoFocus
+          readOnly={busy === 'save' || busy === 'reset'}
           onChange={event => setDraft(event.target.value)}
           onKeyDown={event => {
+            if (event.defaultPrevented || isComposingKey(event.nativeEvent) || event.repeat) return;
             if (event.key === 'Enter' && !saveDisabled) {
               event.preventDefault();
               void save(draft);
@@ -228,9 +224,8 @@ export function BetaEnvironmentAliasSetting({
           <Button variant="outline" size="sm" disabled={busy !== null} onClick={retry}>
             <RefreshCw size={14} />{failedAction === 'save' ? '重试保存' : failedAction === 'reset' ? '重试恢复默认' : '重新读取名称'}
           </Button>
-          <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void copyDiagnostic()}>
-            <Copy size={14} />{busy === 'copy' ? '正在复制…' : '复制名称诊断'}
-          </Button>
+          <BetaDiagnosticCopy label="名称" success="脱敏名称诊断已复制。" copyText={copyText}
+            snapshot={() => diagnostic(deviceId, failedAction ?? 'load', failureCode, failedAt)}/>
         </div>
       </div>}
       {error && manualEntry && <p role="alert" className="text-sm text-destructive">实例名保存失败：{error}</p>}

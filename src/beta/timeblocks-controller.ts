@@ -212,6 +212,13 @@ export function isSoftCountdownOvertime(active: NonNullable<BetaTimeblockSnapsho
     && active.timer.end_mode === 'soft' && active.deadline_reached;
 }
 
+// Net work excludes pauses. Subtracting it from a sample cannot reconstruct
+// the start time; both compact controls label the actual Host observation.
+export function timeblockObservationLabel(snapshot: BetaTimeblockSnapshot): string {
+  const time = new Date(snapshot.clock.server_now_ms);
+  return `${time.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })} 确认`;
+}
+
 export const MAX_CLOCK_EXTRAPOLATION_MS=2000;
 export function timeblockClock(snapshot:BetaTimeblockSnapshot,elapsedSinceSample:number):{text:string;warning:boolean;endTimeText?:string;stale:boolean}{
   const active=snapshot.active;const elapsed=Math.max(0,elapsedSinceSample);const stale=elapsed>MAX_CLOCK_EXTRAPOLATION_MS;

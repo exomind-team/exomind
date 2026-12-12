@@ -39,6 +39,15 @@ function setup(initial = '', mode: 'enter-send' | 'ctrl-enter-send' = 'enter-sen
 }
 
 describe('BetaCitationEditor', () => {
+  it('does not resubmit or insert a newline on keyboard repeat of the send gesture', () => {
+    const editor = setup('待发送');
+    editor.key('Enter', { repeat: true });
+    expect(editor.submit).not.toHaveBeenCalled();
+    expect(editor.text()).toBe('待发送');
+    editor.key('Enter');
+    expect(editor.submit).toHaveBeenCalledOnce();
+  });
+
   it('reports a rejected edit and restores the controlled body after a native input or a throwing writer', () => {
     const ref = createRef<BetaCitationEditorHandle>();
     const rejected = vi.fn(() => false);

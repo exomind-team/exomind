@@ -9,14 +9,9 @@ import { GUIDE, addTrace, renderTrace, type GuideStep, type GuideStepId, type Tr
  *
  * What is real here: `BetaApp` (the whole product shell), `BetaPeersPage`
  * (the page users see), and the `BetaPeersClient` contract every call goes
- * through. What is mocked: only the transport and the Host's on-disk state,
- * because this runs in a browser with no Rust and no sockets.
- *
- * Contract, not fiction: the mock implements the same interface as
- * `nativeBetaPeersClient`, and `tests/unit/beta/sync-mock-contract.test.ts`
- * asserts both clients expose identical method names and argument shapes. If
- * the real client grows or changes a method, that test fails until the mock
- * and the page agree. */
+ * through. The browser fixture simulates Host responses, not a Rust service.
+ * The mock contract tests also decode sync evidence using the native client;
+ * only multi-Host tests exercise TLS, durable membership and replication. */
 
 const DEVICE_A = '00000000-0000-4000-8000-00000000000a';
 const DEVICE_B = '00000000-0000-4000-8000-00000000000b';
@@ -149,7 +144,7 @@ export function SyncProductDemo() {
           <h1>外心同步 · 真实界面双屏</h1>
           <p className="sync-demo-sub">
             左右各是一份完整的外心应用，各自跑独立的内存后端，渲染的是产品里的「设备同步」页本身。
-            只有传输层与 Host 磁盘状态是 mock；页面的每个按钮、每段文案都来自生产代码。
+            设备状态与故障由内存夹具模拟，不会连接你的设备或写入日用档案。
           </p>
         </div>
         <div className="sync-demo-head-actions">
@@ -188,7 +183,7 @@ export function SyncProductDemo() {
       </section>
 
       <section className="sync-demo-inject" aria-label="失败注入">
-        <h2>失败注入（只影响传输层）</h2>
+        <h2>失败注入（只影响演示设备）</h2>
         <label>
           挂到
           <select value={injection.target} data-testid="inject-target"
@@ -267,7 +262,7 @@ export function SyncProductDemo() {
 
       <footer className="sync-demo-foot">
         <p>
-          边界：真实产品界面 + 真实 client 契约；只有传输与持久化是 mock。真实 TCP/TLS、丢包、打洞、休眠唤醒仍需真机。
+          本页只验证操作和反馈。TLS、授权、持久化和实际传输由多 Host 回归验证，设备网络与后台唤醒仍需真机。
         </p>
       </footer>
     </div>

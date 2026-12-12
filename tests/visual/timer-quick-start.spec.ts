@@ -1,11 +1,67 @@
 import { expect, test } from '@playwright/test';
 
+test('narrow workspace keeps its draft through search, Escape and a section round trip', async ({ browser }) => {
+  const page = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true });
+  try {
+    await page.goto('/beta.html?mock=1');
+    const editor = page.getByRole('textbox', { name: '记录当下' });
+    await editor.fill('切走还要继续写');
+    const trigger = page.getByTestId('beta-now-search');
+    await trigger.tap();
+    const filter = page.getByRole('textbox', { name: '搜索记录' });
+    await expect(filter).toBeFocused();
+    await filter.fill('没有这样的历史记录');
+    await filter.press('Enter');
+    await filter.press('Escape');
+    await expect(trigger).toBeFocused();
+    await expect(page.getByRole('group', { name: '当前记录筛选' })).toBeVisible();
+    await page.getByTestId('beta-now-settings').tap();
+    await page.getByRole('button', { name: '同步', exact: true }).tap();
+    await page.getByRole('button', { name: '当下', exact: true }).tap();
+    await page.getByRole('button', { name: '清除记录筛选' }).tap();
+    await expect(editor).toHaveText('切走还要继续写');
+    await expect(editor).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  } finally { await page.close(); }
+});
+
+test('retains the actual editor, draft and single navigation path across desktop and mobile widths', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto('/beta.html?mock=1');
+  const editor = page.getByRole('textbox', { name: '记录当下' });
+  await editor.fill('跨断点草稿');
+  const initial = await editor.elementHandle();
+  await editor.press('End');
+  await editor.press('Shift+ArrowLeft');
+  await editor.press('Shift+ArrowLeft');
+  expect(await editor.evaluate(() => window.getSelection()?.toString())).toBe('草稿');
+  for (const width of [390, 1200]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.getByTestId(width < 1024 ? 'beta-now-sync' : 'desktop-sidebar')).toBeVisible();
+    await expect(page.getByRole('button', { name: '同步', exact: true })).toHaveCount(1);
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveText('跨断点草稿');
+    expect(await editor.evaluate(() => window.getSelection()?.toString())).toBe('草稿');
+    expect(await editor.evaluate((element, first) => element === first, initial)).toBe(true);
+    expect(errors).toEqual([]);
+  }
+});
+
 test('starts an idle timeblock without opening the history drawer', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/beta.html?mock=1');
   await page.getByTestId('beta-now-status').click();
   const panel = page.getByRole('group', { name: '快速启动时间块' });
-  await panel.getByRole('textbox', { name: '时间块名称' }).fill('手机快速专注');
+  const name = panel.getByRole('textbox', { name: '时间块名称' });
+  await expect(name).toBeFocused();
+  await name.fill('手机快速专注');
+  await name.press('Enter');
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: '关闭快速启动' }).click();
+  await page.getByTestId('beta-now-status').click();
+  await expect(name).toHaveValue('手机快速专注');
   await panel.getByRole('button', { name: '开始计时' }).click();
   await expect(page.getByTestId('beta-now-status')).toContainText('手机快速专注');
   await expect(page.locator('.beta-now-drawer-backdrop')).toHaveAttribute('hidden', '');

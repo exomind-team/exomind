@@ -248,7 +248,12 @@ describe('Beta record workspace organization', () => {
     act(() => editor.focus());
     fireEvent.click(screen.getByRole('button', { name: '更多输入工具' }));
     fireEvent.click(screen.getByRole('button', { name: /编辑记录标签/ }));
-    fireEvent.change(screen.getByRole('textbox', { name: '添加记录标签' }), { target: { value: 'daily' } });
+    const tagInput = screen.getByRole('textbox', { name: '添加记录标签' });
+    expect(tagInput).toHaveFocus();
+    fireEvent.change(tagInput, { target: { value: '每日' } });
+    fireEvent.keyDown(tagInput, { key: 'Enter', keyCode: 229 });
+    expect(tagInput).toHaveValue('每日');
+    fireEvent.change(tagInput, { target: { value: 'daily' } });
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
     editComposer(editor, 'record body');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));

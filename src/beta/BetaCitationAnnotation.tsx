@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { CitationSource } from './citation-selection';
+import { runActionOnPrimaryModifierEnter } from '@/ui/app/components/dialog-submit-shortcuts';
 
 export interface AnnotationTarget {
   source: CitationSource;
@@ -38,7 +39,7 @@ export function BetaCitationAnnotation({ target, onClose, onInsert }: {
               setOffsets(end > start ? [start, end] : null); }} /></label>}
       <label className="grid gap-1 text-sm">批注文字<textarea ref={input} maxLength={8000} rows={3}
         className="rounded-lg border bg-surface p-2" value={comment} onChange={e => setComment(e.target.value)}
-        onKeyDown={e => { if (!e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); insert(); } }} /></label>
+        onKeyDown={event => runActionOnPrimaryModifierEnter(event, insert)} /></label>
       {insertError && <p role="alert" className="text-xs text-destructive">未加入草稿。请完成正在组合的输入，并检查片段和批注中是否含有嵌套引用。</p>}
       <DialogFooter><Button variant="outline" onClick={onClose}>取消</Button><Button disabled={!canInsert} onClick={insert}>加入待发送</Button></DialogFooter>
     </DialogContent></Dialog>;

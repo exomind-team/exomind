@@ -121,13 +121,9 @@
 .beta-now-msg.user .beta-now-meta { justify-content: flex-end; }
 .beta-now-name { color: hsl(var(--agent-hue) 45% 38%); font-weight: 600; }
 .dark .beta-now-name { color: hsl(var(--agent-hue) 60% 76%); }
-.beta-now-action {
-  display: inline-flex; align-items: center; gap: 3px;
-  border: 0; background: none; color: var(--bp-faint); cursor: pointer;
-  font: inherit; font-size: 11px; padding: 0 2px; opacity: .7;
-}
-.beta-now-action svg { width: 12px; height: 12px; flex: none; }
-.beta-now-action:hover, .beta-now-action:focus-visible { opacity: 1; color: var(--bp-accent); }
+.beta-now-msg .beta-now-name { min-width: 0; overflow-wrap: anywhere; }
+.beta-now-msg.user .beta-now-name { color: var(--bp-ink-2); }
+.beta-now-msg [data-testid="beta-message-actions"] button:focus-visible { outline: 2px solid var(--bp-accent); }
 .beta-now-bubble {
   border-radius: 16px; padding: 10px 14px; font-size: 13px; line-height: 1.6;
   overflow-wrap: anywhere; max-width: 100%;
@@ -218,6 +214,12 @@
 .dark .beta-now-kind-audio { background: #2A1B45; color: #C4B5FD; }
 .dark .beta-now-kind-video { background: #16264A; color: #93C5FD; }
 .dark .beta-now-kind-binary { background: #292524; color: #D6D3D1; }
+.beta-now-filter {
+  display: flex; flex: none; align-items: center; gap: 8px; margin: 4px 12px; padding: 0 6px 0 12px;
+  border-radius: 12px; background: var(--bp-tint); color: var(--bp-tint-ink); font-size: 12px;
+}
+.beta-now-filter button { min-height: 36px; color: inherit; }
+.beta-now-filter button:focus-visible { outline: 2px solid var(--bp-accent); outline-offset: 1px; }
 .beta-now-status {
   margin: 0 14px 8px; padding: 9px 12px; border-radius: 12px; flex: none;
   background: var(--bp-tint); color: var(--bp-tint-ink);
@@ -227,7 +229,7 @@
 .beta-now-status.idle { background: var(--bp-well); color: var(--bp-muted); }
 .beta-now-status.passive { cursor: default; }
 .beta-now-status .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
-.beta-now-status b { font-weight: 600; white-space: nowrap; flex: none; }
+.beta-now-status b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; white-space: nowrap; }
 .beta-now-status-clock { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .2px; flex: none; }
 .beta-now-status-text { white-space: nowrap; flex: none; }
 .beta-now-status-age { font-size: 10px; opacity: .5; flex: none; white-space: nowrap; }

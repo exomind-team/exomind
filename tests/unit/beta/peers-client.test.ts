@@ -25,12 +25,58 @@ describe('Native peer management boundary',()=>{
     expect(call).toHaveBeenCalledWith('beta_peer_join_invitation',{invitationText:'opaque-secret',dialAddress:'192.0.2.3:43344'});
     expect(call).toHaveBeenCalledWith('beta_peer_revoke',{profileId:P,peerDeviceId:B,expectedGeneration:2});
   });
+  it('does not silently turn a bad explicit dial address into a generic retry', async () => {
+    const call = vi.fn(async () => null);
+    const client = nativeBetaPeersClient(call);
+    for (const address of ['', '192.0.2.1', '192.0.2.1:0', '192.0.2.1:65536', 'https://private.invalid/']) {
+      await expect(client.sync(P, B, address)).rejects.toMatchObject({ code: 'invalid_address' });
+    }
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it('rejects wrong profile, duplicate devices, unknown states and malformed identities',async()=>{
     let reply:unknown={...status(),profile_id:B};const client=nativeBetaPeersClient(vi.fn(async()=>reply));
     await expect(client.status(P)).rejects.toMatchObject({code:'invalid_peer_response'});
     reply={...status(),peers:[peer(),peer()]};await expect(client.status(P)).rejects.toMatchObject({code:'invalid_peer_response'});
     reply={...status(),peers:[{...peer(),event_sync:'healthy'}]};await expect(client.status(P)).rejects.toMatchObject({code:'invalid_peer_response'});
     reply={...status(),device_id:'00000000-0000-0000-0000-000000000000'};await expect(client.status(P)).rejects.toMatchObject({code:'invalid_peer_response'});
+  });
+});
+
+describe('Paired sync evidence', () => {
+  it('validates the new Host response, preserves earlier manual evidence and sends only the chosen address', async () => {
+    const endpoint = { address: '192.0.2.2:43344', stage: 'sync', authenticated: true, outcome: 'failed', elapsed_ms: 820, error_code: 'connection_lost' };
+    const attempt = { started_at_ms: 10, finished_at_ms: 830, manual: true, outcome: 'failed', error_code: 'connection_lost', current_address: null, current_stage: null, endpoints: [endpoint] };
+    const exchange = { observed_at_ms: 900, sent_facts: 0, received_facts: 1, events_complete: true, local_projection_complete: true, peer_projection_complete: null, local_missing_originals: false, peer_missing_originals: true };
+    const row = { ...peer(), join_evidence: 'ready_receipt', last_manual_attempt: attempt, last_outbound_attempt: null, last_exchange: exchange };
+    const view = { ...status(), supports_address_sync: true, peers: [row] };
+    let reply: unknown = view;
+    const call = vi.fn(async () => reply);
+    const client = nativeBetaPeersClient(call);
+    expect(await client.status(P)).toMatchObject(view);
+    const tls = { ...endpoint, stage: 'tls', authenticated: false, error_code: 'peer_timeout' };
+    const timedOut = { ...attempt, error_code: 'peer_timeout', endpoints: [tls] };
+    reply = { ...view, peers: [{ ...row, last_manual_attempt: timedOut }] };
+    expect((await client.status(P)).peers[0].last_manual_attempt).toEqual(timedOut);
+    await client.sync(P, B, endpoint.address);
+    expect(call).toHaveBeenCalledWith('beta_peer_sync', { profileId: P, peerDeviceId: B, address: endpoint.address });
+    for (const invalid of [
+      { ...row, join_evidence: 'made_up' },
+      { ...row, last_manual_attempt: { ...attempt, endpoints: [{ ...endpoint, stage: 'save_route', outcome: 'confirmed' }] } },
+      { ...row, last_manual_attempt: { ...timedOut, endpoints: [{ ...tls, authenticated: true }] } },
+      { ...row, last_manual_attempt: { ...timedOut, endpoints: [{ ...tls, outcome: 'confirmed', error_code: null }] } },
+      { ...row, last_manual_attempt: { ...attempt, manual: false } },
+      { ...row, last_manual_attempt: { ...attempt, endpoints: [endpoint, endpoint] } },
+      { ...row, last_manual_attempt: { ...attempt, endpoints: [{ ...endpoint, authenticated: 'no' }] } },
+      { ...row, last_manual_attempt: { ...attempt, endpoints: [{ ...endpoint, stage: 'dial', outcome: 'confirmed' }] } },
+      { ...row, last_manual_attempt: { ...attempt, error_code: 'token private:123' } },
+      { ...row, last_manual_attempt: { ...attempt, outcome: 'running' } },
+      { ...row, last_exchange: { ...exchange, received_facts: -1 } },
+      { ...row, last_exchange: { ...exchange, debug: 'private' } },
+    ]) {
+      reply = { ...view, peers: [invalid] };
+      await expect(client.status(P)).rejects.toMatchObject({ code: 'invalid_peer_response' });
+    }
   });
 });
 

@@ -74,6 +74,8 @@ Alpha 组件承担呈现，复用视觉资产不意味着继承旧 Runtime 的�
 | 原件本机释放与跟进 | Host/Core lifecycle、Native lifecycle command、附件卡管理面板 | 释放只作用于本机；其他设备必须显式选择，接收端查看请求后仍由本机 Human 决定是否释放 |
 | 反馈与快捷键 | `BetaFocusTimer`、`BetaOverlayPage`、共享反馈Dialog | 固定 Ctrl/Cmd+Enter；草稿 ACK 前快速提交；IME 不误发；编辑不冒充提交忙 |
 | 设置/外观 | Beta adapter + 共享组件/settings primitives | 先复用展示与语义 token，Alpha/Beta 状态仍隔离 |
+| 跨窗口宽度与日用接续 | `BetaAppShell` 决定侧栏/顶栏，`BetaApp` 保持同一编辑器和草稿控制器 | [往返操作](../../tests/visual/timer-quick-start.spec.ts) · [入口、动作与反馈反例](../../docs/development/beta-ui-user-requirements.md#把设计要求验到用户最后一步) |
+| 反馈结果待查 | `feedback-request` 核对请求的块，`BetaFeedbackRecovery` 展示 journal 中对应命令，`timeblocks-controller` 用原 ID 查证 | [计时卡](../../tests/unit/beta/timer-dock-feedback.test.tsx) · [详情与提醒](../../tests/unit/beta/feedback-recovery.test.tsx) |
 | Android 生成物 | 对应 plugin crate + `beta-android-prepare.ts` | 修改维护源，fresh 构建后核最终 APK；真机外观另验 |
 
 上表是找入口，不是自动选出的全量测试清单。CodeGraph 先用于定位；未覆盖或与当前源码冲突时

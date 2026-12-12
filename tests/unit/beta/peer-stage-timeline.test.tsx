@@ -78,10 +78,76 @@ describe('peer stage timeline', () => {
     expect(stages.find(stage => stage.id === 'ready')?.status).not.toBe('ok');
   });
 
+  it('explains a sync storage failure without asking the user to change the address', () => {
+    const stages = peerStages(peer({
+      connection_state: 'error', last_error_code: 'sync_storage_unavailable',
+      last_sync_at_ms: null, event_sync: 'pending',
+    }));
+    const failure = stages.find(stage => stage.id === 'sync');
+    expect(stages.find(stage => stage.id === 'reachability')?.status).toBe('not_started');
+    expect(failure?.status).toBe('failed');
+    expect(failure?.next).toContain('复制同步诊断');
+    expect(failure?.next).not.toContain('候选地址');
+  });
+
   it('does not invent evidence: a peer with no endpoints has no route', () => {
     const stages = peerStages(peer({ endpoints: [], event_sync: 'pending', last_sync_at_ms: null }));
     expect(stages.find(stage => stage.id === 'route')?.status).toBe('not_started');
     expect(stages.find(stage => stage.id === 'sync')?.status).not.toBe('ok');
+  });
+
+  it('does not let old success or a prior failure overrule the current attempt', () => {
+    const stages = peerStages(peer({ connection_state: 'syncing', last_error_code: 'unreachable' }));
+    expect(stages.find(stage => stage.id === 'sync')?.status).toBe('running');
+    expect(stages.find(stage => stage.id === 'reachability')?.status).not.toBe('failed');
+    expect(stages.find(stage => stage.id === 'ready')?.status).not.toBe('ok');
+  });
+
+  it('distinguishes a missing address, a TLS dial timeout and a later sync timeout', () => {
+    const missing = peerStages(peer({ connection_state: 'error', last_error_code: 'peer_route_missing', endpoints: [] }));
+    expect(missing.find(stage => stage.id === 'route')?.status).toBe('failed');
+    for (const stage of ['dial', 'tls', 'sync'] as const) {
+      const attempt = {
+        manual: false, started_at_ms: 10, finished_at_ms: 110, outcome: 'failed' as const, error_code: 'peer_timeout',
+        current_stage: null, current_address: null,
+        endpoints: [{ stage, address: '192.0.2.1:43344', authenticated: stage === 'sync', outcome: 'failed' as const, error_code: 'peer_timeout', elapsed_ms: 100 }],
+      };
+      const rows = peerStages(peer({ connection_state: 'error', last_outbound_attempt: attempt, last_error_code: 'peer_timeout', last_sync_at_ms: null, event_sync: 'pending' }));
+      expect(rows.find(row => row.status === 'failed')?.id).toBe({ dial: 'reachability', tls: 'identity', sync: 'sync' }[stage]);
+      if (stage === 'tls') {
+        expect(rows.find(row => row.id === 'reachability')).toMatchObject({ status: 'ok', detail: expect.stringContaining('TCP') });
+        expect(rows.find(row => row.id === 'identity')?.detail).toContain('TLS');
+      }
+    }
+  });
+
+  it('does not imply that a locally Ready issuer received the joiner’s last acknowledgement', () => {
+    const issuer = peer({ join_evidence: 'awaiting_finished', endpoints: [], last_sync_at_ms: null, event_sync: 'pending' });
+    const stages = peerStages(issuer, { canUseAddress: true });
+    expect(stages.find(stage => stage.id === 'membership')?.detail).toContain('未收到对方最后确认');
+    expect(stages.find(stage => stage.id === 'route')?.next).toContain('使用其他地址');
+    expect(peerStages(issuer).find(stage => stage.id === 'route')?.next).not.toContain('使用其他地址');
+    expect(peerStages(issuer, { historical: true, canUseAddress: true }).find(stage => stage.id === 'route')?.next).toBeUndefined();
+    expect(stages.find(stage => stage.id === 'ready')?.status).not.toBe('ok');
+  });
+
+  it('keeps an acknowledged exchange distinct from failing to save the new address', () => {
+    const code = 'sync_storage_unavailable';
+    const stages = peerStages(peer({
+      connection_state: 'error',
+      last_error_code: code,
+      last_outbound_attempt: {
+        manual: true, started_at_ms: 10, finished_at_ms: 110, outcome: 'failed', error_code: code,
+        current_stage: null, current_address: null,
+        endpoints: [{ stage: 'save_route', address: '192.0.2.1:43344', authenticated: true, outcome: 'failed', error_code: code, elapsed_ms: 100 }],
+      },
+    }));
+    const route = stages.find(stage => stage.id === 'route');
+    expect(route?.status).toBe('failed');
+    expect(route?.next).toContain('地址');
+    expect(route?.next).not.toContain('同步确认暂未保存');
+    expect(stages.find(stage => stage.id === 'sync')?.status).toBe('ok');
+    expect(stages.find(stage => stage.id === 'ready')?.status).not.toBe('ok');
   });
 
   it('renders a non-colour signal for each status', () => {

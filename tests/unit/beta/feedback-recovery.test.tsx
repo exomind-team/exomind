@@ -24,6 +24,27 @@ describe('Beta feedback recovery and notification source readiness', () => {
       await act(async () => { await owner.refresh(); }); expect(screen.queryByTestId('new-focus-feedback-textarea')).not.toBeInTheDocument(); expect(client.timeblocks.command).not.toHaveBeenCalled();
     } finally { ui.unmount(); await owner.close(); }
   });
+  it('makes the same command recovery reachable inside a drawer feedback dialog', async () => {
+    const client = timeblockClient();
+    client.timeblocks.snapshot.mockResolvedValue(pending());
+    client.timeblocks.command.mockRejectedValueOnce(new Error('response lost'));
+    const owner = await BetaTimeblockController.open(client, D, P, { journal: memoryIntentJournal() });
+    const ui = render(<BetaFocusTimer controller={owner} client={client} profileId={P}/>);
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: `填写反馈 ${B.slice(0, 8)}` }));
+      const field = await screen.findByTestId('new-focus-feedback-textarea');
+      fireEvent.change(field, { target: { value: '保留这段' } });
+      fireEvent.click(screen.getByTestId('new-focus-feedback-confirm'));
+      const retry = await screen.findByRole('button', { name: '查证反馈提交' });
+      expect(retry.closest('[role="dialog"]')).toBe(field.closest('[role="dialog"]'));
+      expect(field).toHaveValue('保留这段');
+      fireEvent.click(retry);
+      await waitFor(() => expect(client.timeblocks.command).toHaveBeenCalledTimes(2));
+      expect(client.timeblocks.command.mock.calls[1][0]).toEqual(client.timeblocks.command.mock.calls[0][0]);
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    } finally { ui.unmount(); await owner.close(); }
+  });
+
   it('keeps feedback pending when the view disappears during skip confirmation', async () => {
     const client = timeblockClient(); client.timeblocks.snapshot.mockResolvedValue(pending()); const journal = memoryIntentJournal();
     let owner = await BetaTimeblockController.open(client, D, P, { journal }); let ui = render(<BetaFocusTimer controller={owner} client={client} profileId={P}/>);

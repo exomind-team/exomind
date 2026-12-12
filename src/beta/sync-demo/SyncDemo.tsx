@@ -30,7 +30,7 @@ const STATUS_LABEL: Record<PhaseEntry['status'], string> = {
 const MEMBER_STATE_LABEL: Record<PeerView['member_state'], string> = {
   prospective: '已发现·未配对',
   pending: '待确认',
-  ready: '已就绪',
+  ready: '已配对',
   revoked: '已撤销·记录仍在',
 };
 
@@ -115,9 +115,9 @@ export function SyncDemo() {
           <li><b>D1</b> 打开即见两台设备，下面每台都有自己的状态。</li>
           <li><b>D2</b> 点「发现」→ 两端出现对方。</li>
           <li><b>D3</b> 点 A 的「发起配对」→ B 出现「待确认」。</li>
-          <li><b>D4</b> 点 B 的「接受配对」→ 两端到「已就绪」，展开可见阶段时间线。</li>
+          <li><b>D4</b> 点 B 的「接受配对」→ 两端到「已配对」，记录尚未同步，展开可见阶段时间线。</li>
           <li><b>D5</b> 在 A 里写一条记录点「发送」→ B 的同步阶段显示收到了什么。</li>
-          <li><b>D6</b> 点「删除配对」→ 两端消失，可重新走 D2–D4。<b>先点「撤销」会看到记录仍在并阻塞重新配对</b>——这是真实缺陷。</li>
+          <li><b>D6</b> 点「删除配对」→ 两端消失，可重新走 D2–D4。<b>「撤销」保留记录</b>，与删除配对的范围不同。</li>
           <li><b>D7</b> 配对到「待确认」时点「取消配对」→ 不阻塞下一次配对。</li>
         </ol>
       </section>
@@ -183,7 +183,11 @@ export function SyncDemo() {
           actions={{
             discover: () => act(() => federation.discover(DEVICE_B, DEVICE_A), 'B 已发起发现'),
             pair: () => act(() => federation.pair(DEVICE_B, DEVICE_A), 'B 已发起配对'),
-            accept: () => act(() => federation.accept(DEVICE_A, DEVICE_B), 'B 已接受配对，两端就绪'),
+            accept: () => act(() => {
+              federation.accept(DEVICE_A, DEVICE_B);
+              const member = federation.view(DEVICE_B).members.find(row => row.device_id === DEVICE_A);
+              if (member?.member_state !== 'ready') throw new Error('配对尚未接受，请查看本次失败阶段');
+            }, 'B 已接受配对，尚待首次同步'),
             cancel: () => act(() => federation.cancelPending(DEVICE_B, DEVICE_A), 'B 已取消配对'),
             revoke: () => act(() => federation.revoke(DEVICE_B, DEVICE_A), 'B 已撤销（记录保留）'),
             remove: () => act(() => federation.deleteMember(DEVICE_B, DEVICE_A), 'B 已删除配对记录'),

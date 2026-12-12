@@ -83,8 +83,44 @@ test.describe('sync demo · real product page, mock transport', () => {
     await openSync(page, 'panel-a');
     await pair(page);
     const a = page.getByTestId('panel-a');
-    await use(a.getByRole('button', { name: '立即同步' }));
-    await expect(a.getByText(/上次数据同步确认/)).toBeVisible();
+    await expect(a.getByText(/上次数据同步确认/)).toHaveCount(0);
+    await use(a.getByRole('button', { name: /的同步与恢复操作/ }));
+    const card = a.getByRole('region', { name: /的同步与恢复操作/ });
+    await expect(card).toBeFocused();
+    await use(card.getByRole('button', { name: '立即同步' }));
+    await expect(card.getByText(/上次数据同步确认/)).toBeVisible();
+  });
+
+  test('a narrow panel can correct the exact address after a wrong identity without losing the pairing', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await pair(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const a = page.getByTestId('panel-a');
+    await expect(a.getByTestId('mobile-bottom-tab')).toBeVisible();
+    await expect(a.getByRole('heading', { name: '设备同步' })).toBeVisible();
+    expect(errors).toEqual([]);
+    await use(a.getByRole('button', { name: /的同步与恢复操作/ }));
+    const card = a.getByRole('region', { name: /的同步与恢复操作/ });
+    await use(card.getByRole('button', { name: '使用其他地址' }));
+    const address = card.getByRole('textbox', { name: /的同步地址/ });
+    await expect(address).toBeFocused();
+    await address.fill('10.0.0.10:43344');
+    await address.press('Enter');
+    await expect(card.getByText('应答设备与配对指纹不同，请先核对地址')).toBeVisible();
+    await expect(card.getByText('成员资格已接受')).toBeVisible();
+    await expect(card.getByText(/上次数据同步确认/)).toHaveCount(0);
+    await use(card.getByText('最近一次拨号', { exact: true }));
+    const path = card.getByRole('list', { name: '最近一次拨号的逐地址结果' });
+    await expect(path).toContainText('10.0.0.10:43344');
+    await expect(path).toContainText('pin_mismatch');
+    await expect(card.getByRole('button', { name: '用 10.0.0.11:43344 同步' })).toBeEnabled();
+    await address.fill('10.0.0.11:43344');
+    await use(card.getByRole('button', { name: '用此地址同步', exact: true }));
+    await expect(path).toContainText('10.0.0.11:43344');
+    await expect(path).toContainText('已核验身份');
+    await expect(card.getByText(/上次数据同步确认/)).toBeVisible();
+    expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth && element.clientWidth <= innerWidth)).toBe(true);
   });
 
   test('the product page offers revoke and delete as distinct actions', async ({ page }) => {
@@ -293,9 +329,17 @@ test.describe('sync demo · real product page, mock transport', () => {
     const meta = a.getByText(/^我 · /).first();
     await expect(meta).toBeVisible();
     await expect(meta).toContainText('本机');
-    // 回复/批注 moved out of that line; they must still be reachable.
-    await expect(a.getByRole('button', { name: '回复' }).first()).toBeVisible();
-    await expect(a.getByRole('button', { name: '批注' }).first()).toBeVisible();
+    const row = a.getByTestId('new-mobile-user-message-row').filter({ hasText: '焦点专项' });
+    await expect(row).toHaveCount(1);
+    const reply = row.getByRole('button', { name: '回复', exact: true });
+    await expect(reply).toBeHidden();
+    await row.getByText(/焦点专项/).click();
+    await expect(row.getByRole('button', { name: '批注', exact: true })).toBeVisible();
+    await reply.click();
+    await expect(reply).toBeHidden();
+    const editor = a.getByRole('textbox', { name: '记录当下' });
+    await expect(editor).toBeFocused();
+    await expect(editor).toContainText('回复');
   });
 
   test('both panel widths are adjustable and the default split is wide:narrow', async ({ page }) => {

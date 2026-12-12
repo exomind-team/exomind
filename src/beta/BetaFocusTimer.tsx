@@ -5,8 +5,10 @@ import { TimeBlockFeedbackDialog } from '@/ui/app/components/TimeBlockFeedbackDi
 import { Button } from '@/components/ui/button';
 import type { BetaClient,BetaReceipt } from './client';
 import { BetaTimeblockController,timeblockControlsBlocked } from './timeblocks-controller';
-import { runActionOnPrimaryModifierEnter } from '@/ui/app/components/dialog-submit-shortcuts';
+import { isComposingKey, runActionOnPrimaryModifierEnter } from '@/ui/app/components/dialog-submit-shortcuts';
 import { useBetaViewActive } from './view-activity';
+import { useFeedbackRequest, type BetaFocusFeedbackRequest } from './feedback-request';
+import { BetaFeedbackRecovery, feedbackOperation } from './BetaFeedbackRecovery';
 import { ChevronDown, RefreshCw, Target } from 'lucide-react';
 import { FieldSelect } from '@/components/ui/field-select';
 
@@ -14,9 +16,7 @@ const message=(error:unknown)=>error&&typeof error==='object'&&'message'in error
 type Panel={kind:'start'}|{kind:'rotate';from:string;name:string}|null;
 type FeedbackTarget={id:string;kind:'submit'|'append'}|null;
 export interface BetaFocusHandoffTarget {handoffId:string;blockId:string;attempt:number}
-/** An explicit in-app request from the compact timer card. Unlike a deadline
- * handoff this never acknowledges an external notification. */
-export interface BetaFocusFeedbackRequest {blockId:string;attempt:number}
+export type { BetaFocusFeedbackRequest } from './feedback-request';
 
 /** Presentation is the actual Alpha View. This component owns only transient
  * panel/dialog choices; controller/journal/Host own intent and business state. */
@@ -71,9 +71,9 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
     if(panel?.kind==='rotate'&&state.remote?.active?.block_id!==panel.from){setError('当前时间块已变化，请重新确认切换目标');return;}
     void run(()=>panel?.kind==='rotate'?controller.rotate():controller.start(),()=>setPanel(null));
   }
-  const quick=(event:KeyboardEvent<HTMLElement>)=>!event.nativeEvent.isComposing&&event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey;
+  const quick=(event:KeyboardEvent<HTMLElement>)=>!isComposingKey(event.nativeEvent)&&!event.repeat&&event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey;
   const startOnConfigEnter=(event:KeyboardEvent<HTMLTextAreaElement>)=>{
-    if(event.nativeEvent.isComposing||event.key!=='Enter'||event.shiftKey||event.altKey)return;
+    if(isComposingKey(event.nativeEvent)||event.repeat||event.key!=='Enter'||event.shiftKey||event.altKey)return;
     event.preventDefault();event.stopPropagation();start();
   };
   function applyMinutes(raw:string):boolean{
@@ -100,19 +100,11 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
       setPanel(null);setFeedback(handoffPending?{id:handoffTarget.blockId,kind:'submit'}:null);
     }else if(!handoffPending&&feedback?.id===handoffTarget.blockId&&feedback.kind==='submit')setFeedback(null);
   },[handoffKey,handoffTarget,state.remote,disabled,handoffPending,feedback,openedHandoff]);
-  const feedbackRequestKey=feedbackRequest?`${feedbackRequest.blockId}:${feedbackRequest.attempt}`:'';
-  const openedFeedbackRequest=useRef('');
-  useEffect(()=>{
-    if(!feedbackRequest||!state.remote)return;
-    if(openedFeedbackRequest.current===feedbackRequestKey)return;
-    openedFeedbackRequest.current=feedbackRequestKey;
-    if(disabled||!active)return;
-    // Same path as the explicit end action: end the block first (no-op when it
-    // already awaits feedback), then open that block's feedback form.
+  useFeedbackRequest(controller, feedbackRequest, !!state.remote, id => {
     setPanel(null);
-    if(active.phase==='feedback_pending'){setFeedback({id:active.block_id,kind:'submit'});return;}
-    void run(()=>controller.control('end_action',active.block_id),()=>setFeedback({id:active.block_id,kind:'submit'}));
-  },[feedbackRequestKey,feedbackRequest,state.remote,disabled,active]);
+    setError('');
+    setFeedback({id,kind:'submit'});
+  }, setError);
   useLayoutEffect(()=>{
     if(!handoffTarget||!state.remote||disabled||openedHandoff!==handoffKey||readyHandoff.current===handoffKey)return;
     if(handoffPending){
@@ -133,13 +125,20 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
   else if(active&&clock)model={phase:'running',name:{text:active.name||'未命名时间块',draft:'',editing:false,saving:false,readOnly:true},note:active.note,clock,
     paused:active.phase!=='running',feedback:{inProgress:active.phase==='feedback_pending',dialogOpen:feedback?.id===active.block_id},linkedTasks:[]};
   const feedbackDraft=feedback?state.feedback[feedback.id]?.text??'':'';
-  function submitFeedback(skipped=false){if(!feedback||disabled||(confirmingSkip&&!skipped))return;const target=feedback;
-    void run(()=>target.kind==='append'?controller.appendFeedback(target.id):controller.submitFeedback(target.id,skipped),()=>{
-      setFeedback(current=>current?.id===target.id&&current.kind===target.kind&&!controller.snapshot().feedback[target.id]?.text.trim()?null:current);
-    });
+  const feedbackCommand = feedbackOperation(state.pending, feedback?.id);
+  const feedbackDisabled = disabled || !!feedbackCommand;
+  function completeFeedback(target: NonNullable<FeedbackTarget>) {
+    const nextDraft = controller.snapshot().feedback[target.id]?.text.trim();
+    setFeedback(current => current !== target ? current : nextDraft ? { id: target.id, kind: 'append' } : null);
+  }
+  function submitFeedback(skipped=false){
+    if(!feedback||feedbackDisabled||(confirmingSkip&&!skipped))return;
+    const target=feedback;
+    void run(()=>target.kind==='append'?controller.appendFeedback(target.id):controller.submitFeedback(target.id,skipped),
+      () => completeFeedback(target));
   }
   const feedbackFooter=feedback?.kind==='submit'?<div ref={setFeedbackPortal} data-beta-feedback-block-id={feedback.id} data-beta-feedback-kind={feedback.kind} className="flex flex-wrap items-center justify-end gap-2">
-    {confirmingSkip?<><span role="status" className="mr-auto text-xs text-secondary">确认后会记录为“已明确跳过反馈”。</span>
+    {feedbackCommand ? null : confirmingSkip?<><span role="status" className="mr-auto text-xs text-secondary">确认后会记录为“已明确跳过反馈”。</span>
       <Button className="h-9 rounded-[10px]" variant="ghost" disabled={disabled} onClick={()=>setConfirmingSkip(false)}>返回填写</Button>
       <Button aria-label="确认跳过反馈" className="h-9 rounded-[10px]" variant="ghost" disabled={disabled} onClick={()=>{setConfirmingSkip(false);submitFeedback(true);}}>确认跳过反馈</Button>
     </>:<Button aria-label="明确跳过反馈" className="h-9 rounded-[10px]" variant="ghost" disabled={disabled} onClick={()=>setConfirmingSkip(true)}>跳过</Button>}
@@ -172,17 +171,27 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
       }} bindings={{
         configName:{inputRef:configInput,onChange:event=>setDraft({name:event.target.value}),onKeyDown:startOnConfigEnter},
         customMinutes:{inputRef:customInput,onChange:event=>{setCustomError('');setCustom({editing:true,text:event.target.value});},onBlur:()=>applyMinutes(custom.text),onKeyDown:event=>{
-          if(event.nativeEvent.isComposing)return;if(quick(event)){event.preventDefault();event.stopPropagation();if(applyMinutes(event.currentTarget.value))start();}
+          if(isComposingKey(event.nativeEvent)||event.repeat)return;if(quick(event)){event.preventDefault();event.stopPropagation();if(applyMinutes(event.currentTarget.value))start();}
           else if(event.key==='Enter'){event.preventDefault();applyMinutes(event.currentTarget.value);}else if(event.key==='Escape'){event.preventDefault();setCustomError('');setCustom({editing:false,text:String(state.draft.minutes)});}
         }},expectedTimeKeyDown:event=>{if(quick(event)){event.preventDefault();start();}},
       }} slots={{configurationDetails:panel&&<div className="space-y-2 text-xs text-secondary"><p id="beta-timeblock-start-shortcut-help" className="text-[11px] text-muted">Enter 快速开始；Shift+Enter 换行填写备注。备注会随这个时间块保存并显示。</p><div className="flex flex-wrap items-center gap-2">{panel.kind==='rotate'&&<span>当前时间块：{panel.name} → 新时间块</span>}<label className="flex items-center gap-2">倒计时到点<FieldSelect label="倒计时到点方式" value={state.draft.endMode} onValueChange={value=>setDraft({endMode:value as 'soft'|'hard'})} options={[{value:'soft',label:'继续超时'},{value:'hard',label:'结束行动并待反馈'}]}/></label></div>{customError&&<p role="alert" className="text-xs text-destructive">{customError}</p>}</div>,dialogs:<TimeBlockFeedbackDialog open={!!feedback} onOpenChange={open=>{if(!open){setConfirmingSkip(false);setFeedback(null);}}}
         title={feedback?.kind==='append'?'追加反馈':'结束反馈'} description={feedback?roster[feedback.id]??feedback.id.slice(0,8):''} compact
         feedback={feedbackDraft} onFeedbackChange={text=>{if(feedback)try{controller.setFeedbackDraft(feedback.id,text);}catch(failure){setError(message(failure));}}}
         onFeedbackKeyDown={event=>{runActionOnPrimaryModifierEnter(event,()=>submitFeedback());}} feedbackPlaceholder="记录本次专注的反馈..." feedbackTestId="new-focus-feedback-textarea"
-        onSubmit={()=>submitFeedback()} submitLabel={feedback?.kind==='append'?'追加反馈':'提交反馈'} submitDisabled={disabled||!feedbackDraft.trim()||confirmingSkip} submitTestId="new-focus-feedback-confirm" tasks={[]}
+        onSubmit={()=>submitFeedback()} submitLabel={feedback?.kind==='append'?'追加反馈':'提交反馈'} submitDisabled={feedbackDisabled||!feedbackDraft.trim()||confirmingSkip} submitTestId="new-focus-feedback-confirm" tasks={[]}
         textareaClassName="min-h-[96px] resize-none dark:bg-[rgba(255,255,255,0.06)] dark:border-[#FFFFFF15] dark:text-[#FAFAF9] dark:placeholder:text-[#78716C]"
         submitButtonClassName="inline-flex items-center justify-center rounded-[10px] bg-brand-accent px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60 hover:bg-brand-accent/90"
-        extraContent={<p className="hidden text-[11px] text-muted [@media(pointer:fine)]:block">Ctrl/Cmd+Enter 提交 · Enter 换行</p>}
+        extraContent={<>
+          <BetaFeedbackRecovery operation={feedbackCommand} onRetry={() => {
+            if (!feedback || feedbackCommand?.state !== 'unknown') return;
+            void run(() => controller.retry(feedbackCommand.command.command_id), () => completeFeedback(feedback));
+          }} onDismiss={() => {
+            if (feedbackCommand?.state !== 'rejected') return;
+            try { controller.dismissRejected(feedbackCommand.command.command_id); void controller.refresh(); }
+            catch (failure) { setError(message(failure)); }
+          }}/>
+          <p className="hidden text-[11px] text-muted [@media(pointer:fine)]:block">Ctrl/Cmd+Enter 提交 · Enter 换行</p>
+        </>}
         footerContent={feedbackFooter}
         />}}/>
       {clock?.stale&&<p className="px-5 text-xs text-muted">显示等待服务刷新；界面不会自行结束时间块</p>}

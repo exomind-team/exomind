@@ -58,6 +58,27 @@ describe('reminder rules settings', () => {
     expect(screen.getByRole('status')).toHaveTextContent('已新增规则');
   });
 
+  it('does not consume shortcuts from hidden settings, composition, other modifiers or another dialog', () => {
+    const view = (hidden: boolean) => <section hidden={hidden}>
+      <BetaReminderRulesSettings profileId={PROFILE} deviceId={DEVICE}/>
+    </section>;
+    const ui = render(view(true));
+    expect(fireEvent.keyDown(window, { key: '/' })).toBe(true);
+    ui.rerender(view(false));
+    for (const extra of [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(fireEvent.keyDown(window, { key: '/', ...extra })).toBe(true);
+    }
+    const modal = render(<div role="dialog"><button>其他任务</button></div>);
+    expect(fireEvent.keyDown(screen.getByText('其他任务'), { key: '/' })).toBe(true);
+    modal.unmount();
+    fireEvent.keyDown(window, { key: '/' });
+    const search = screen.getByLabelText('搜索提醒规则');
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: '保留筛选' } });
+    fireEvent.keyDown(search, { key: 'Escape', isComposing: true });
+    expect(search).toHaveValue('保留筛选');
+  });
+
   it('persists an enable toggle to the device-local key', () => {
     render(<BetaReminderRulesSettings profileId={PROFILE} deviceId={DEVICE}/>);
     fireEvent.click(screen.getByLabelText('停用 soft-due'));

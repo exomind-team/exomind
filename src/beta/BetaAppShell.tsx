@@ -1,5 +1,5 @@
 import { Tooltip } from '@/components/ui/tooltip';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Settings, Target, Waypoints } from 'lucide-react';
 import { AlphaDesktopShellView, AlphaDesktopSidebarView, AlphaMobileShellView } from '@/ui/app/components/AlphaAppShellView';
@@ -9,12 +9,39 @@ import { useBetaDesktopAdaptiveEnabled } from './preferences';
 import { betaBrandLabel } from './app-identity';
 
 export type BetaSection = 'now' | 'sync' | 'settings';
+
+// The journal needs to know whether the shell already supplies navigation.
+// It must not independently subscribe to the breakpoint or layout preference.
+const DesktopNavigation = createContext(false);
+export function useDesktopNavigation() {
+  return useContext(DesktopNavigation);
+}
 const NAVIGATION = [
   { key: 'now' as const, title: '当下', icon: Target },
   { key: 'sync' as const, title: '同步', icon: Waypoints },
   { key: 'settings' as const, title: '设置', icon: Settings },
 ];
 const SIDEBAR_KEY = 'exomind:beta:sidebar-collapsed';
+
+// Reparenting a contenteditable collapses a *live* DOM Range in Chromium.
+// Snapshot its two ends, not its text, and never apply it to a replacement editor.
+function workspaceFocus(host: HTMLElement) {
+  const active = host.ownerDocument.activeElement;
+  if (!(active instanceof HTMLElement) || !host.contains(active)) return null;
+  const selection = active.isContentEditable ? active.ownerDocument.getSelection() : null;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
+  return () => {
+    if (!host.contains(active) || active.closest('[hidden], [inert]')) return;
+    active.focus({ preventScroll: true });
+    if (selection && anchorNode && focusNode && anchorOffset !== undefined && focusOffset !== undefined
+      && active.ownerDocument.activeElement === active && active.contains(anchorNode) && active.contains(focusNode)) {
+      const length = (node: Node) => node.nodeType === Node.TEXT_NODE ? node.nodeValue?.length ?? 0 : node.childNodes.length;
+      if (anchorOffset <= length(anchorNode) && focusOffset <= length(focusNode)) {
+        selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+      }
+    }
+  };
+}
 export function BetaAppShell({ section, onSectionChange, profileName, onProfileClick, now, sync, settings }: {
   section: BetaSection;
   onSectionChange: (section: BetaSection) => void;
@@ -33,14 +60,16 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
     const host = document.createElement('div'); host.className = 'h-full min-h-0 overflow-hidden'; return host;
   });
   const mountPoint = useRef<HTMLDivElement | null>(null);
-  const activeBeforeLayout = useRef<HTMLElement | null>(null);
-  activeBeforeLayout.current = document.activeElement instanceof HTMLElement && workspaceHost.contains(document.activeElement) ? document.activeElement : null;
+  const restoreFocus = useRef<(() => void) | null>(null);
   const attachWorkspace = useCallback((node: HTMLDivElement | null) => {
     mountPoint.current = node;
-    if (!node) return;
+    if (!node) {
+      restoreFocus.current = workspaceFocus(workspaceHost);
+      return;
+    }
     node.append(workspaceHost);
-    const active = activeBeforeLayout.current;
-    if (active && workspaceHost.contains(active)) active.focus({ preventScroll: true });
+    restoreFocus.current?.();
+    restoreFocus.current = null;
   }, [workspaceHost]);
   // A breakpoint changes only the shell's placement. The sole writer/Chat
   // portal keeps its identity and Web Lock while moving between shell mains.
@@ -84,5 +113,7 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--sidebar-accent))] text-xs font-semibold text-[hsl(var(--sidebar-accent-foreground))]" aria-hidden="true">{profileName.trim().charAt(0) || '?'}</div>
       {!collapsed && <div className="min-w-0"><p className="truncate text-sm font-medium">{profileName || '未打开档案'}</p><p className="truncate text-xs text-[hsl(var(--sidebar-muted))]">本机档案</p></div>}
     </button>}/>}>{slot}</AlphaDesktopShellView>;
-  return <>{shell}{createPortal(content, workspaceHost, 'beta-workspace')}</>;
+  return <>{shell}<DesktopNavigation.Provider value={desktop}>
+    {createPortal(content, workspaceHost, 'beta-workspace')}
+  </DesktopNavigation.Provider></>;
 }

@@ -110,12 +110,30 @@ async function inspect(page: Page, theme: Theme, width: number, height: number, 
   let rowStructure = true;
   for (let index = 0; index < await rows.count(); index += 1) {
     const row = rows.nth(index);
-    rowStructure = rowStructure
+    const toggle = row.getByTestId('beta-message-actions-toggle');
+    const text = row.locator('[data-citation-source] p').first();
+    const reply = row.getByRole('button', { name: '回复', exact: true });
+    const annotate = row.getByRole('button', { name: '批注', exact: true });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(reply).toBeHidden();
+    await text.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(reply).toBeVisible();
+    await expect(annotate).toBeVisible();
+    await expect(row.getByRole('button', { name: '引用消息' })).toBeVisible();
+    const bubble = await row.getByTestId('beta-message-bubble').boundingBox();
+    const action = await reply.boundingBox();
+    rowStructure = rowStructure && !!bubble && !!action && action.y >= bubble.y + bubble.height - 1
       && await row.locator('.beta-now-who').count() === 1
       && await row.locator('.beta-now-meta').count() === 1
-      && await row.locator('.beta-now-action', { hasText: '回复' }).count() === 1
-      && await row.locator('.beta-now-action', { hasText: '批注' }).count() === 1;
+      && await row.locator('.beta-now-meta .beta-now-name').count() === 1
+      && await row.locator('.beta-now-meta button time[datetime]').count() === 1
+      && await row.locator('.beta-now-meta button:not(:has(time))').count() === 0;
+    await text.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(annotate).toBeHidden();
   }
+  await page.locator('.beta-now-scroll').evaluate(element => { element.scrollTop = 0; });
   const agentNames = await page.locator('.beta-now-msg.agent .beta-now-name').allInnerTexts();
   pass(checks, 'message_bubbles', userCount === 2 && agentCount === 3 && rowStructure
     && ['资料助手', '研究助手', '日程助手'].every(name => agentNames.includes(name))
@@ -166,7 +184,7 @@ async function inspect(page: Page, theme: Theme, width: number, height: number, 
     && statusText.includes('资料整理')
     && statusText.includes('剩余')
     && /\d{2}:\d{2}/.test(statusText)
-    && (width <= 420 ? !statusText.includes('确认') : statusText.includes('09:50 确认'))
+    && (width <= 420 ? !statusText.includes('确认') : statusText.includes('10:05 确认'))
     && (computed.progressRatio as string) !== '0%'
     && statusBeforeComposer,
   `text="${statusText.replace(/\n/g, ' / ')}"; progress=${computed.progressRatio}; beforeComposer=${statusBeforeComposer}`);
@@ -256,7 +274,9 @@ test('beta now journal matches the integrated-final baseline', async ({ browser 
   const runs: RunReport[] = [];
   for (const theme of ['light', 'dark'] as const) {
     for (const viewport of [{ width: 1200, height: 900 }, { width: 390, height: 844 }]) {
-      const context = await browser.newContext({ viewport });
+      // The fixture is 02:05 UTC, 15 minutes into the block. Its observation
+      // time is 10:05 in this zone, not a reconstructed 09:50 start time.
+      const context = await browser.newContext({ viewport, timezoneId: 'Asia/Shanghai' });
       await context.addInitScript(value => localStorage.setItem('exomind:beta:theme', value), theme);
       const page = await context.newPage();
       await page.goto(APP_URL, { waitUntil: 'networkidle' });

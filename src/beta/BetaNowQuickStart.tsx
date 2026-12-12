@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } fro
 import { Play, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { runActionOnPrimaryModifierEnter } from '@/ui/app/components/dialog-submit-shortcuts';
+import { isComposingKey, runActionOnPrimaryModifierEnter } from '@/ui/app/components/dialog-submit-shortcuts';
 import { errorMessage } from './drafts';
 import { timeblockControlsBlocked, type BetaTimeblockController } from './timeblocks-controller';
 
@@ -31,16 +31,13 @@ export function BetaNowQuickStart({ controller, onClose, onDetails }: {
     event.preventDefault();
     const current = controller.snapshot();
     if (busy || timeblockControlsBlocked(current) || current.remote?.active) return;
-    const fields = new FormData(event.currentTarget);
-    const name = String(fields.get('name') ?? '').trim();
-    if (!name) { setError('请填写时间块名称'); return; }
+    if (!current.draft.name.trim()) { setError('请填写时间块名称'); return; }
     setBusy(true);
     setError('');
     try {
-      controller.setStartDraft({ name, minutes: Number(fields.get('minutes')) || draft.minutes });
       const receipt = await controller.start();
-      if (receipt) onClose();
-      else setError('启动结果尚未确认，请在时间块详情中查证。');
+      if (!receipt) setError('启动结果尚未确认，请在时间块详情中查证。');
+      else if (!controller.snapshot().draft.name) onClose();
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -48,12 +45,22 @@ export function BetaNowQuickStart({ controller, onClose, onDetails }: {
     }
   }
 
-  /** Ctrl/Cmd+Enter submits the form rather than duplicating the start path,
-   * so the shortcut can never drift from the button's behaviour. */
+  // Details, quick start and retries must use the same revision. Incomplete
+  // numeric input stays in the field until it is a usable duration.
+  function edit(patch: Partial<Pick<typeof draft, 'name' | 'minutes'>>) {
+    try { controller.setStartDraft(patch); setError(''); }
+    catch (failure) { setError(errorMessage(failure)); }
+  }
+
   function onKeyDown(event: React.KeyboardEvent<HTMLFormElement>) {
-    runActionOnPrimaryModifierEnter(event, () => {
-      if (!blocked && !busy) form.current?.requestSubmit();
-    });
+    if (event.key !== 'Enter' || isComposingKey(event.nativeEvent)) return;
+    if (event.target instanceof HTMLInputElement) {
+      runActionOnPrimaryModifierEnter(event, () => {
+        if (!blocked && !busy) form.current?.requestSubmit();
+      });
+      // Browser implicit submit must not turn an ordinary Enter into Start.
+      event.preventDefault();
+    }
   }
 
   return <form ref={form} role="group" aria-label="快速启动时间块" onSubmit={start} onKeyDown={onKeyDown}
@@ -62,10 +69,12 @@ export function BetaNowQuickStart({ controller, onClose, onDetails }: {
       <strong className="text-sm">快速启动时间块</strong>
       <Button type="button" variant="ghost" size="icon" aria-label="关闭快速启动" onClick={onClose}><X size={16}/></Button>
     </div>
-    <Input ref={nameInput} name="name" aria-label="时间块名称" placeholder="时间块名称" defaultValue={draft.name} required maxLength={200} />
+    <Input ref={nameInput} name="name" aria-label="时间块名称" placeholder="时间块名称" value={draft.name}
+      onChange={event => edit({ name: event.target.value })} required maxLength={200} />
     <div className="flex flex-wrap items-center gap-2">
       {draft.mode === 'countdown' ? <label className="flex items-center gap-1 text-xs text-secondary">
-        <Input name="minutes" type="number" aria-label="倒计时分钟" min={1} max={720} step={1} required defaultValue={draft.minutes} className="w-20" /> 分钟
+        <Input name="minutes" type="number" aria-label="倒计时分钟" min={1} max={720} step={1} required defaultValue={draft.minutes}
+          onChange={event => { if (event.target.validity.valid) edit({ minutes: event.target.valueAsNumber }); }} className="w-20" /> 分钟
         <span>· {draft.endMode === 'soft' ? '到点继续' : '到点结束'}</span>
       </label> : <span className="text-xs text-secondary">正计时</span>}
       <Button type="button" size="sm" variant="ghost" onClick={onDetails}>时间块详情</Button>

@@ -6,15 +6,9 @@
  *  - devices discover and pair with explicit stages (scan → discovered →
  *    reachable → authorized → member → route → sync → ready)
  *  - a pairing is a two-sided membership record, and `ready` needs both sides
- *  - revocation and deletion are DIFFERENT operations, mirroring
- *    `revoke_peer_member` (marks `revoked`, keeps the row) versus a real
- *    `DELETE`. The current Rust host only has the former, and `local_member`
- *    refuses any member whose `revoked` flag is set or whose state is not
- *    `Ready`, which is why "delete the pairing" is impossible today.
- *
- * The model keeps the defect visible on purpose: `revokeMember` leaves the
- * record behind so a later `pair` collides with it. `deleteMember` removes
- * the record and is the path the demo exposes.
+ *  - revocation keeps the member; deletion permits a fresh pairing
+ *  - only publish advances a simulated record exchange. This design fixture
+ *    does not model signed receipts or the Host's durable recovery rules.
  *
  * All state is in memory. Reloading the page resets everything.
  */
@@ -318,9 +312,8 @@ export class MockPeersFederation {
       record.state = 'ready';
       setPhase(record, 'member', 'ok', now, '成员资格已接受');
       setPhase(record, 'route', 'ok', now, '路由已建立');
-      setPhase(record, 'sync', 'ok', now, '完成一次完整同步');
-      setPhase(record, 'ready', 'ok', now, '已就绪');
-      record.lastSyncAt = now;
+      setPhase(record, 'sync', 'not_started', null, '尚未交换记录');
+      setPhase(record, 'ready', 'not_started', null, '待首次同步');
     }
   }
 

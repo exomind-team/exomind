@@ -3,6 +3,7 @@ import { Bell, ChevronDown, Plus, RotateCcw, Search, Trash2 } from 'lucide-react
 import { Button } from '@/components/ui/button';
 import { FieldSelect } from '@/components/ui/field-select';
 import { Input } from '@/components/ui/input';
+import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import {
   BUILTIN_RULE_IDS, PRESET_IDS, cloneRule, defaultReminderRules, describeConditions, describeSound, describeTrigger,
   nextTrialMoment, readReminderRules, runReminderTrial, validateRule, writeReminderRules, isDeadlineRule, isIdleRule,
@@ -75,8 +76,12 @@ export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: 
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+      const search = searchRef.current;
+      if (!search || search.closest('[hidden], [inert], [aria-hidden="true"]') || event.defaultPrevented
+        || event.repeat || isComposingKey(event) || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target instanceof Element ? event.target : document.activeElement;
+      if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
+      const typing = !!target?.closest('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])');
       if (event.key === '/' && !typing) { event.preventDefault(); searchRef.current?.focus(); }
       if (event.key === 'Escape' && document.activeElement === searchRef.current) { setSearch(''); searchRef.current?.blur(); }
     };

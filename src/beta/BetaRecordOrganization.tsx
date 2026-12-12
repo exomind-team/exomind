@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { EventTimestamp } from '@/ui/app/components/EventTimestamp';
+import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import type { EventDateDisplayMode } from '@/lib/eventlog/format-event-timestamp';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter,
@@ -49,7 +50,7 @@ export function BetaCaptureTagsEditor({ tags, onChange }: {
   }
 
   function onInputKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isComposingKey(event.nativeEvent) && !event.repeat) {
       event.preventDefault();
       event.stopPropagation();
       addTag();
@@ -72,7 +73,7 @@ export function BetaCaptureTagsEditor({ tags, onChange }: {
           <div className="flex min-w-0 gap-2">
             <label className="sr-only" htmlFor={inputId}>添加记录标签</label>
             <Input
-              id={inputId} aria-describedby={error ? `${helpId}-error` : undefined}
+              autoFocus id={inputId} aria-describedby={error ? `${helpId}-error` : undefined}
               aria-invalid={!!error} value={value} onChange={event => { setValue(event.target.value); setError(''); }}
               onKeyDown={onInputKeyDown} placeholder="添加标签" autoComplete="off"
             />
@@ -127,7 +128,7 @@ export function BetaRecordTagFilter({ value, activeTag, onValueChange, onApply, 
         <label htmlFor={inputId} className="sr-only">按标签筛选记录</label>
         <Input id={inputId} value={value} onChange={event => { onValueChange(event.target.value); setError(''); }}
           onKeyDown={event => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            if (event.key === 'Enter' && !isComposingKey(event.nativeEvent) && !event.repeat) {
               event.preventDefault(); event.stopPropagation(); apply();
             }
           }} placeholder="输入完整标签" aria-invalid={!!error} />

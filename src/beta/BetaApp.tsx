@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { isTauri } from '@tauri-apps/api/core';
 import { PanelsTopLeft, X } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
+import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { BetaComposerRow } from './BetaComposerRow';
 import { BetaCitationEditor, type BetaCitationEditorHandle } from './BetaCitationEditor';
 import { BetaCitationAnnotation, type AnnotationTarget } from './BetaCitationAnnotation';
@@ -30,7 +31,6 @@ import { BetaTimeblockController } from './timeblocks-controller';
 import { BetaFocusTimer } from './BetaFocusTimer';
 import { BetaNowHeader } from './BetaNowHeader';
 import { BetaNowStatusBar } from './BetaNowStatusBar';
-import { useIsDesktop } from '@/ui/app/hooks/useIsDesktop';
 import { BetaNowTimerDock } from './BetaNowTimerDock';
 import { BetaNowQuickStart } from './BetaNowQuickStart';
 import { BetaNowTimerFeedback } from './BetaNowTimerFeedback';
@@ -38,12 +38,12 @@ import { useBetaWorkspacePresentation, type BetaWorkspaceLayout, type BetaWorksp
 import { useBetaViewActive } from './view-activity';
 import { MainOverlayBridge } from './overlay/MainOverlayBridge';
 import { keepBetaEditableInViewport } from './editable-viewport';
-import { BetaAppShell, type BetaSection } from './BetaAppShell';
+import { BetaAppShell, useDesktopNavigation, type BetaSection } from './BetaAppShell';
 import { useBetaHomeMode, type BetaHomeMode } from './home-view';
 import { BetaSettingsPage } from './BetaSettingsPage';
 import { BetaPeersPage } from './BetaPeersPage';
 import { nativeBetaPeersClient, type BetaPeersClient } from './peers-client';
-import { openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation, useBetaTimerStripClick, useBetaTimerStripPosition, useBetaDesktopAdaptiveEnabled } from './preferences';
+import { openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation, useBetaTimerStripClick, useBetaTimerStripPosition } from './preferences';
 import { mergeTimelineItems, refreshTimelineWindow } from './timeline-refresh';
 import { BetaProfileDialog } from './BetaProfileDialog';
 import { BetaProfileArchiveEntry } from './BetaProfileArchives';
@@ -204,7 +204,11 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     }).catch(failure => { if (active) setError(`快捷唤起状态暂未确认：${errorMessage(failure)}`); });
     return () => { active = false; unlisten?.(); };
   }, []);
-  const sectionRef=useRef(section);sectionRef.current=section;
+  // Returning to Sync is a new visit. A claim may finish while the user is
+  // away, but its old callback must never take over the new page or profile.
+  const visit = useMemo(() => ({ section, profileId }), [section, profileId]);
+  const currentVisit = useRef(visit);
+  useLayoutEffect(() => { currentVisit.current = visit; }, [visit]);
   useEffect(() => {
     if (!inputFocusRequest || section !== 'now') return;
     const focus = () => {
@@ -301,10 +305,13 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     const list=await client.profiles();
     if(current!==generation.current||selectionScope.current!==scope)throw new Error('本机服务已变化，请重新打开已加入的档案');
     if(!list.some(profile=>profile.profile_id===nextProfile))throw new Error('已加入档案尚未出现在本机列表，请刷新后打开');
-    scope.profiles=list;setProfiles(list);
-    if(sectionRef.current!=='sync')throw new Error('当前页面已切换，请从档案菜单打开已加入的档案');
-    if(!(await changeProfile(nextProfile,()=>sectionRef.current==='sync')))throw new Error('请等待当前草稿暂存后，再选择已加入的档案');
-    if(current===generation.current)setSection('now');
+    const stillWanted = () => visit.section === 'sync' && currentVisit.current === visit;
+    const merged = [...new Map([...list, ...scope.profiles].map(profile => [profile.profile_id, profile])).values()];
+    scope.profiles = merged;
+    setProfiles(merged);
+    if (!stillWanted()) throw new Error('当前页面已切换，请从档案菜单打开已加入的档案');
+    if (!(await changeProfile(nextProfile, stillWanted))) throw new Error('当前切换未完成，请核对草稿状态后打开已加入的档案');
+    if (current === generation.current) setSection('now');
   }
   async function openDeadlineHandoff(target:BetaDeadlineHandoff,stillCurrent:()=>boolean,signal:AbortSignal):Promise<string>{
     const scope=selectionScope.current;const current=generation.current;const guard=prepareSwitch.current;
@@ -532,7 +539,21 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       : next === 'activity' ? { focus: 'collapsed', records: 'expanded', minimal: false }
         : { focus: 'expanded', records: 'collapsed', minimal: false });
   };
-  const openTimer = () => setNowDrawer('timer');
+  const drawerOpener = useRef<HTMLElement | null>(null);
+  const drawerClose = useRef<HTMLButtonElement>(null);
+  function openDrawer(kind: 'timer' | 'records') {
+    const active = document.activeElement;
+    drawerOpener.current = active instanceof HTMLElement && active.closest('[data-beta-workspace]')
+      ? active : dropRoot.current?.querySelector<HTMLElement>('[data-testid="beta-now-more"]') ?? null;
+    setNowDrawer(kind);
+  }
+  function closeDrawer() {
+    setNowDrawer(null);
+    const opener = drawerOpener.current;
+    drawerOpener.current = null;
+    if (opener?.isConnected && !opener.closest('[hidden], [inert]')) opener.focus({ preventScroll: true });
+  }
+  const openTimer = () => openDrawer('timer');
   const workspaceActive = useBetaViewActive(visible);
   const recordsActive = workspaceActive;
   const rangeExportViewActive = visible && nowDrawer === 'records';
@@ -549,7 +570,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     : undefined;
   const deferredRefresh = useRef(false);
   const inputSendMode = useBetaInputSendMode();
-  const desktopShell = useIsDesktop(1024) && useBetaDesktopAdaptiveEnabled();
+  const desktopShell = useDesktopNavigation();
   const [page, setPage] = useState<BetaTimelinePage | null>(null);
   const [timelineMode, setTimelineMode] = useState<'browse' | 'select-export'>('browse');  const pageRef=useRef(page);pageRef.current=page;
   const pageOwner=useRef<BetaTimelinePageOwner>({client,profileId,query:'',tag:'',mode:'all',from_ms:null,to_ms:null});
@@ -557,13 +578,13 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const [search, setSearch] = useState(''); const [query, setQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingSearchFocus = useRef(false);
-  const openSearch = () => { pendingSearchFocus.current = true; setNowDrawer('records'); };
-  useEffect(() => {
-    if (nowDrawer !== 'records' || !pendingSearchFocus.current) return;
+  const openSearch = () => { pendingSearchFocus.current = true; openDrawer('records'); };
+  useLayoutEffect(() => {
+    if (!nowDrawer || !visible) return;
+    const target = pendingSearchFocus.current && nowDrawer === 'records' ? searchInputRef : drawerClose;
     pendingSearchFocus.current = false;
-    let frame = requestAnimationFrame(() => { frame = 0; searchInputRef.current?.focus(); });
-    return () => { if (frame) cancelAnimationFrame(frame); };
-  }, [nowDrawer]);
+    target.current?.focus({ preventScroll: true });
+  }, [nowDrawer, visible]);
   const [tagSearch, setTagSearch] = useState(''); const [tagFilter, setTagFilter] = useState('');
   const [timelinePeriod, setTimelinePeriod] = useState<BetaTimelineMode>('all');
   const [periodAnchor, setPeriodAnchor] = useState(() => Date.now());
@@ -657,7 +678,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       setPage(null);pageRef.current=null;
     }
     pageOwner.current={client,profileId,query,tag:tagFilter,mode,from_ms,to_ms};
-    const current = ++generation.current; setLoading(true);setHistoryError('');setPeriodBudgetExceeded(false);
+    const current = ++generation.current;
+    setLoading(true);
+    if (!same) { setHistoryError(''); setPeriodBudgetExceeded(false); }
     const request = periodViewActive
       ? client.timelinePeriodPage!(profileId,betaPeriodQuery(periodWindow,{limit:100,...(query?{search:query}:{})},tagFilter))
       : refreshTimelineWindow(next=>readTimeline(client,profileId,next,tagFilter,typedTimelineAvailable),previous,query);
@@ -1073,7 +1096,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     && !preparingPreSendCurrent && !clipboardBusy && drafts.persistenceState !== 'failed' && !hasDraftContent;
   const timerStrip = focus
     ? <BetaNowStatusBar controller={focus} onActivate={timerStripClick === 'expand' ? () => {
-      if (focus.snapshot().remote?.active) { setQuickStart(false); setTimerExpanded(true); }
+      const current = focus.snapshot();
+      if (!current.remote || current.error || focus.displayClock()?.stale) openTimer();
+      else if (current.remote.active) { setQuickStart(false); setTimerExpanded(true); }
       else setQuickStart(open => !open);
     } : undefined}/>
     : <button type="button" className="beta-now-status idle" data-testid="beta-now-status" onClick={openTimer}>
@@ -1138,12 +1163,11 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     }}>
     {nativeDropOver&&<div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-brand-accent bg-page/90 text-sm font-medium text-brand-accent dark:bg-page-dark/90" role="status">松开以挂载附件 · 不会自动发送</div>}
     <BetaNowHeader profileName={profileName} now={now}
-      onOpenRecords={()=>setNowDrawer('records')} onOpenSearch={openSearch} onOpenTimer={openTimer}
+      onOpenRecords={()=>openDrawer('records')} onOpenSearch={openSearch} onOpenTimer={openTimer}
       onProfile={onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}
       showDestinations={!desktopShell}/>
     {timerExpanded && focus && <BetaNowTimerDock controller={focus} onCollapse={()=>setTimerExpanded(false)}
-      onRequestFeedback={()=>{
-        const blockId=focus.snapshot().remote?.active?.block_id;
+      onRequestFeedback={blockId=>{
         // The feedback form opens on the card itself. Routing through the
         // record drawer used to hide the form behind the drawer and move the
         // user away from the log they were reading.
@@ -1153,11 +1177,24 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     {focus && <BetaNowTimerFeedback controller={focus} client={client} profileId={profileId}
       request={focusFeedbackRequest??undefined} onCommitted={()=>setRevision(value=>value+1)}/>}
     {timerStripPosition === 'top' && !timerExpanded && timerStrip}
+    {(query || tagFilter) && !nowDrawer && <div className="beta-now-filter" role="group" aria-label="当前记录筛选">
+      <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={openSearch}>
+        {query && `搜索：${query}`}{query && tagFilter && ' · '}{tagFilter && `标签：${tagFilter}`}
+      </button>
+      <button type="button" className="beta-now-ghost inline-flex shrink-0 items-center gap-1" aria-label="清除记录筛选" onClick={clearAllFilters}>
+        <X size={14} aria-hidden="true"/>清除
+      </button>
+    </div>}
     <div ref={scroll} className="beta-now-scroll" aria-label="记录历史" aria-busy={loading}
       onScroll={event=>{if(!recordsActive)return;const element=event.currentTarget;readingTop.current=element.scrollTop;followTail.current=element.scrollHeight-element.clientHeight-element.scrollTop<64;}}>
       <MainOverlayBridge profileId={profileId} onCommitted={()=>setRevision(value=>value+1)}/>
       {messageLocation?.state.kind==='profile-mismatch'&&messageLocationBoundary}
-      {historyError && <p role="alert" className="px-2 py-2 text-sm text-destructive">{historyError}</p>}
+      {historyError && <div className="flex flex-wrap items-center gap-2 px-2 py-2 text-sm">
+        <p role="alert" className="min-w-0 break-words text-destructive">{historyError}</p>
+        {page && <span className="text-xs text-secondary">仅保留上次读回的结果</span>}
+        {!periodBudgetExceeded && <Button variant="outline" size="sm" disabled={loading}
+          onClick={() => setRevision(value => value + 1)}>重试读取记录</Button>}
+      </div>}
       {loading && !page && <p role="status" className="py-4 text-center text-sm text-muted">正在读取…</p>}
       {error && <p role="alert" className="px-2 py-2 text-sm text-destructive">{error}</p>}
       {periodBudgetExceeded&&periodViewActive&&<div className="flex flex-wrap items-center gap-2 px-2 pb-2 text-xs text-muted">
@@ -1169,7 +1206,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       <div ref={historyContent} className="beta-now-history" data-testid="beta-now-timeline">
         <div className="beta-now-date">{formatJournalDate(now)}</div>
         {page?.next_before !== null && page && <div className="text-center"><Button variant="ghost" disabled={loading} onClick={() => void older()}>加载更早记录</Button></div>}
-        {page?.items.length === 0 && <p className="py-8 text-center text-sm text-muted">{periodViewActive?(query||tagFilter?'此时间范围没有匹配记录':'此时间范围没有记录'):(query||tagFilter?'没有匹配记录':'还没有记录')}</p>}
+        {!historyError && !loading && page?.items.length === 0 && <p className="py-8 text-center text-sm text-muted">{periodViewActive?(query||tagFilter?'此时间范围没有匹配记录':'此时间范围没有记录'):(query||tagFilter?'没有匹配记录':'还没有记录')}</p>}
         {periodViewActive&&!!tagFilter&&<p className="pb-3 text-center text-[11px] text-muted">标签仅筛选记录；时间块与回顾仍按时间范围显示</p>}
         {timelineItems.reverse().map(item=>
           renderTimelineItem(item,timelineRevision,locatedTimelineItem?.record.event_id===item.record.event_id&&locatedTimelineItem.kind===item.kind)
@@ -1180,13 +1217,20 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     {quickStart && focus && !nowDrawer && <BetaNowQuickStart controller={focus}
       onClose={()=>setQuickStart(false)} onDetails={()=>{setQuickStart(false);openTimer();}}/>}
     <div className="beta-now-drawer-backdrop" hidden={!nowDrawer} aria-hidden={!nowDrawer}
-      onClick={()=>setNowDrawer(null)} role="presentation">
+      onClick={closeDrawer} role="presentation">
       <aside className="beta-now-drawer" role="dialog" aria-modal="true" aria-label={nowDrawer==='timer'?'时间块':'记录选项'}
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)
+            || !(event.target instanceof Element) || event.target.closest('[role="dialog"]') !== event.currentTarget) return;
+          event.preventDefault();
+          event.stopPropagation();
+          closeDrawer();
+        }}
         onClick={event=>event.stopPropagation()}>
         <div className="beta-now-drawer-head">
           <b>{nowDrawer==='timer'?'时间块':'记录选项'}</b>
           <div className="flex min-w-0 items-center gap-2">{profileControl}</div>
-          <button type="button" className="beta-now-ghost" onClick={()=>setNowDrawer(null)}>关闭</button>
+          <button ref={drawerClose} type="button" className="beta-now-ghost" onClick={closeDrawer}>关闭</button>
         </div>
         <div className="beta-now-drawer-body">
           {nowDrawer==='records' && <>

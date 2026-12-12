@@ -113,7 +113,7 @@ afterEach(() => {
 });
 
 describe('Beta message actions in the record workspace', () => {
-  it('opens actions from bubble padding while preserving text clicks and active selection', async () => {
+  it('opens and closes actions from plain text or bubble padding while preserving active selection', async () => {
     const client = profileClient();
     const body = '可选择的合成正文';
     client.eventsPage.mockResolvedValueOnce({ items: [eventRecord(PROFILE, EVENT, body)], next_before: null, highwater: 1 });
@@ -128,12 +128,15 @@ describe('Beta message actions in the record workspace', () => {
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(trigger.className).not.toContain('absolute');
     expect(trigger.className).not.toContain('group-hover');
+    expect(within(row).queryByRole('button', { name: '回复' })).not.toBeInTheDocument();
     fireEvent.click(bubble);
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
 
     fireEvent.click(screen.getByText(body));
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(screen.getByText(body));
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
-
+    expect(within(row).getByRole('button', { name: '回复' })).toBeVisible();
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     const selection = window.getSelection();
@@ -142,8 +145,20 @@ describe('Beta message actions in the record workspace', () => {
     selection?.removeAllRanges();
     selection?.addRange(range);
     fireEvent.click(bubble);
+    fireEvent.click(screen.getByText(body));
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     selection?.removeAllRanges();
+    fireEvent.click(screen.getByText(body), { ctrlKey: true });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('leaves a real markdown link in charge of its click', async () => {
+    const client = profileClient();
+    client.eventsPage.mockResolvedValueOnce({ items: [eventRecord(PROFILE, EVENT, '[查看出处](#local-source)')], next_before: null, highwater: 1 });
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client as BetaClient}/>);
+    const link = await screen.findByRole('link', { name: '查看出处' });
+    fireEvent.click(link);
+    expect(screen.getByRole('button', { name: '显示消息操作' })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it.each([

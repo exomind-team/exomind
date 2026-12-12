@@ -1,20 +1,24 @@
 import { useEffect, useRef } from 'react';
-import type { BetaTimeblockController } from './timeblocks-controller';
+import { timeblockControlsBlocked, type BetaTimeblockController } from './timeblocks-controller';
 
-/** An explicit in-app request from the compact timer card. Unlike a deadline
- * handoff this never acknowledges an external notification. */
+/** An in-app action, never an acknowledgement of an external notification. */
 export interface BetaFocusFeedbackRequest { blockId: string; attempt: number }
 
-/** Shared opener for an in-place feedback request.
- *
- * The request may arrive while the block is still running or after it already
- * awaits feedback. Running blocks take the same explicit end path the dock's
- * own action uses, so the dock card and the drawer cannot drift apart.
- *
- * The request identity is what gates opening. Controller snapshots must not
- * reopen a form the user just closed, and a stale snapshot must not swallow a
- * request either: the effect re-evaluates when `ready` flips true after the
- * first authoritative read. */
+async function prepareFeedback(controller: BetaTimeblockController, id: string) {
+  const state = controller.snapshot();
+  const active = state.remote?.active;
+  if (state.remote?.pending_feedback.includes(id) || (active?.block_id === id && active.phase === 'feedback_pending')) return;
+  if (active?.block_id !== id || active.phase === 'completed') {
+    throw new Error('时间块已变化，未结束其他时间块。请在时间块详情中核对。');
+  }
+  if (timeblockControlsBlocked(state)) throw new Error('计时状态未确认，请在时间块详情中查证后重试。');
+  const receipt = await controller.control('end_action', id);
+  if (!receipt) throw new Error('结束操作尚未确认，请先查证原操作。');
+}
+
+/** The exact request owns the transition, not whichever block happens to be
+ * active when a view re-renders. A StrictMode effect replay can observe the
+ * same promise but must not create a second command or reopen a closed form. */
 export function useFeedbackRequest(
   controller: BetaTimeblockController,
   request: BetaFocusFeedbackRequest | undefined,
@@ -22,24 +26,23 @@ export function useFeedbackRequest(
   onOpen: (blockId: string) => void,
   onError: (message: string) => void,
 ) {
-  const key = request ? `${request.blockId}:${request.attempt}` : '';
-  const opened = useRef('');
+  const operation = useRef<{ controller: BetaTimeblockController; key: string; result: Promise<void> }>();
+  const handlers = useRef({ onOpen, onError });
+  handlers.current = { onOpen, onError };
+  const id = request?.blockId;
+  const attempt = request?.attempt;
   useEffect(() => {
-    if (!request || !ready) return;
-    if (opened.current === key) return;
-    const active = controller.snapshot().remote?.active ?? null;
-    if (!active) return;
-    opened.current = key;
-    if (active.phase === 'feedback_pending') {
-      onOpen(active.block_id);
-      return;
+    if (!id || !ready) return;
+    const key = `${id}:${attempt}`;
+    if (operation.current?.controller !== controller || operation.current.key !== key) {
+      operation.current = { controller, key, result: prepareFeedback(controller, id) };
     }
-    void controller.control('end_action', active.block_id)
-      .then(() => onOpen(active.block_id))
-      .catch(failure => onError(
-        failure && typeof failure === 'object' && 'message' in failure
-          ? String(failure.message)
-          : '时间块操作尚未确认，请查证后重试',
-      ));
-  }, [key, request, ready, controller, onOpen, onError]);
+    let observing = true;
+    void operation.current.result.then(() => {
+      if (observing) handlers.current.onOpen(id);
+    }, failure => {
+      if (observing) handlers.current.onError(failure instanceof Error ? failure.message : '结束操作未确认，请在时间块详情中查证。');
+    });
+    return () => { observing = false; };
+  }, [controller, id, attempt, ready]);
 }

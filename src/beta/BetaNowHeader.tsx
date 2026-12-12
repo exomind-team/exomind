@@ -38,10 +38,12 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
 }) {
   const theme = useBetaTheme();
   const dark = useResolvedDark(theme);
+  const [themeError, setThemeError] = useState(false);
   const toggleTheme = () => {
-    try { setBetaTheme(dark ? 'light' : 'dark'); } catch { /* presentation only */ }
+    try { setBetaTheme(dark ? 'light' : 'dark'); setThemeError(false); }
+    catch { setThemeError(true); }
   };
-  return <header className="beta-now-top" data-testid="beta-now-header">
+  return <><header className="beta-now-top" data-testid="beta-now-header">
     <div className="beta-now-brand">
       <div className="beta-now-mark" aria-hidden="true">外</div>
       <div className="beta-now-brand-copy"><b>外心 · 记录</b><small>{profileName || '未打开档案'} · {dateSubtitle(now)}</small></div>
@@ -61,7 +63,18 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
         ? <button type="button" className="beta-now-icon-btn" data-testid="beta-now-settings"
           aria-label="设置" title="设置" onClick={onSettings}><Settings size={17} aria-hidden="true" /></button>
         : null}
-      <details className="beta-now-menu">
+      <details className="beta-now-menu" onKeyDown={event => {
+        if (event.key !== 'Escape' || !event.currentTarget.open) return;
+        event.preventDefault();
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector('summary')?.focus({ preventScroll: true });
+      }} onBlur={event => {
+        if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+      }} onClickCapture={event => {
+        if (!(event.target instanceof Element) || !event.target.closest('button')) return;
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector('summary')?.focus({ preventScroll: true });
+      }}>
         <summary className="beta-now-icon-btn" data-testid="beta-now-more" aria-label="更多" title="更多">
           <Ellipsis size={17} aria-hidden="true" />
         </summary>
@@ -72,5 +85,7 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
         </div>
       </details>
     </div>
-  </header>;
+  </header>
+    {themeError && <p className="px-4 py-1 text-xs text-destructive" role="alert">主题未能保存，请检查本机存储后再点主题按钮重试。</p>}
+  </>;
 }
