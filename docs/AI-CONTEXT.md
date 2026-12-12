@@ -1,10 +1,14 @@
 # ExoMind 0.6 · 版本与维护入口
 
-核对日期 2026-12-04。本页回答三个问题：应该运行哪条产品线、哪个候选包含这项改动、该从哪里验证。首次开发从[快速上手](development/quickstart.md)进入；按功能查资料使用[文档导航](README.md)。
+多端同步核对日期为 2026-12-13，公开分发记录沿用 2026-12-04 的快照。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
 
 ## 当前阶段
 
-`dev-0.6` 的日用反馈基线是 **β27**（#31，实际构建提交 `2d4e166f`）。**β28** 输入区已出包：构建 `46802456854`，源码 `232fd29a`（含 `f9a76e35`），版本 `0.6.0-beta28` / versionCode `6028`。**β29** 主面板与提醒规则已出包：构建 `47130788036`（attempt 2），源码 `bc9ade66`，版本 `0.6.0-beta29` / versionCode `6029`。**β30**「当下」页已按 integrated-final 重建并出包：构建 `47181910083`，源码 `452bed08`，版本 `0.6.0-beta30` / versionCode `6030`；β29 的旧「当下」页已被用户打回，β30 取代其 UI。**β31** 宽屏与计时条已出包：构建 `47205948558`（Linux/macOS attempt 2），源码 `bcacf650`，版本 `0.6.0-beta31` / versionCode `6031`；恢复可折叠桌面侧栏与满宽日志，计时条支持底栏/顶栏与展开/忽略，桌面图片预览改为下载。**β32** 搜索、计时反馈与 journal 分享已出包：构建 `47385123064`，源码 `33e731b5`，版本 `0.6.0-beta32` / versionCode `6032`；顶栏搜索入口、计时卡结束/反馈、journal native share。**β33** 横幅恢复与附件校验提速已出包：构建 `47764880893`，源码 `dcc8d89d`，版本 `0.6.0-beta33` / versionCode `6033`；横幅重试/忽略、Ready 源跳过重算，并钉住 `@noble/hashes` 与 `@types/node` 修复 CI 无锁解析导致的构建漂移。**β34** 依赖可复现性已出包：构建 `47776209221`，源码 `000fc49d`，版本 `0.6.0-beta34` / versionCode `6034`；根 `bun.lock` 恢复跟踪，CI 缺锁即失败。**β35** 到点机制已出包：构建 `48038495536`（android/windows/linux 成功，macos 在队列中取消），源码 `c74ad66f`，版本 `0.6.0-beta35` / versionCode `6035`；soft 到点显示「到点继续」并在计时卡就地结束、空闲计时条就地快速启动、Android 前台原生播放到点音并在启动成功时静音系统通知、同步页区分请求中与正在同步并给脱敏诊断。**β35 已由用户实测确认**：时间块反馈就地表单正常、桌面与手机均已升级。七版 Windows/Android 制品均已下载核验。产品优先级、32 条批注及验收条件由[批注后迭代计划](plans/2026-11-25-beta-iteration-after-user-review.md)维护。β27 第一轮已收束；#31 已包含第二批四个主要提交，`a47974cf` 与 β28 输入区已随 β28 构建出包。见[第一轮实测清单](plans/2026-11-25-beta27-round1-closeout.md)。
+`dev-0.6` 的日用基线是 **β41**，应用源码 `58013d26`。三端同版重配后已恢复记录同步。保持现有安装和配对，下一步观察关机重开、分时上线和原件续传。设备名修复在后续源码中，随下一次常规迭代出包。[多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md) · [制品与现场](plans/2026-12-11-beta40-easytier-device-validation.md#β41-三端首次恢复)
+
+## 候选与验收入口
+
+产品优先级与 32 条批注见[批注后迭代计划](plans/2026-11-25-beta-iteration-after-user-review.md)。β27 第一轮已收束，β35 时间块反馈就地表单已由用户确认。[第一轮实测清单](plans/2026-11-25-beta27-round1-closeout.md) · [β35 到点机制](plans/2026-12-07-beta-feedback-archive.md#β35-到点机制2026-12-08)
 
 | 核对对象 | 可复查的版本 | 证据能回答的问题 |
 |---|---|---|
@@ -24,7 +28,7 @@
 
 **β40 配对恢复候选（2026-12-11）**已通过构建和源码合同。应用源码为 `53058b1c`，构建请求 `5b8255de`，Android versionCode `6040`。Windows x64 和 Android APK 已下载并校验。手机与 Windows 实测通过身份核验并写入成员，最终确认中断后手机缺路由，双端资料读回待验。[制品与实测记录](plans/2026-12-11-beta40-easytier-device-validation.md) · [配对故障与源码修复](plans/2026-12-11-peer-pairing-delete-and-repair.md#五β39-复查后的验收修订)
 
-**β41 双端验收候选（2026-12-12）**。应用源码 `58013d26`，构建请求 `a495483b`，[四平台构建 #49](https://github.com/exomind-team/exomind/actions/runs/48961885999) 通过。Windows 已运行 β41，Android ARM64 包名和签名与 β40 一致，versionCode `6041`。已从内网地址回读 APK，手机安装及双端资料读回待验。升级时保留原配对，先观察自动恢复。[制品摘要及验收边界](plans/2026-12-11-beta40-easytier-device-validation.md#β41-候选交付)
+**β41 三端实测（2026-12-12）**。应用源码 `58013d26`，构建请求 `a495483b`，[四平台构建 #49](https://github.com/exomind-team/exomind/actions/runs/48961885999) 通过。Android ARM64 包名和签名与 β40 一致，versionCode `6041`。电脑、手机、平板同版，用户清空历史配对、重新配对并放行 Windows 入站后，首次确认记录同步恢复。电脑侧两份配对均收到最终确认，首轮复制水位一致。后续电脑新增事实已获平板确认，另一端确认仍落后。小原件续传和旧配对原地升级待验。[现场证据与边界](plans/2026-12-11-beta40-easytier-device-validation.md#β41-三端首次恢复) · [后续源码的设备名修订](development/beta-nearby-discovery.md#按名称识别设备)
 
 源码版本看 [Beta 配置](../src-tauri/tauri.beta.conf.json)，请求打包的应用提交看[构建锁](../.github/beta-build-candidate.json)，已构建的包以对应 run 的产物及 build-info 为准。日用验收看具体设备、操作和回读。公开分发单独查 [GitHub Releases](https://github.com/exomind-team/exomind/releases)：在上述核对日，Latest 标记为 `v0.4.23`，`v0.5.1` 标记为 prerelease，β27/β28/β29/β30/β31/β32 通过 Actions 分发验证制品。跨批次更新时应同时核对这四类证据。
 

@@ -35,6 +35,4 @@ Windows 上真实 Host/PeerNetwork 的代理邀请、旧 V1 TLS Join、错误 pi
 取消写入，以及 256 个 Solo 档案后的共享原件均已通过。关键来源读取会建立新的
 固定身份 TLS 会话，不能用 plain TCP 通或文字到达代替这层证明。
 
-这部分是 Beta19 之后的源码增量。最终同版本 PC/Android 包、真实 EasyTier 路由、
-切网与后台恢复仍须另验；Core11 严格拒绝 Core10 peer 事实交换，升级时两端版本
-必须匹配。外部 Agent HTTP `exomind-beta/1` 和旧 Runtime `/act/*` 没有因此改协议。
+β41 同版三端重配后已恢复记录同步。覆盖网问候核对过平板身份，尚未隔离局域网证明所有业务只走覆盖网。切网、整机重启及后台恢复见[恢复矩阵](../plans/2026-12-13-beta-sync-roadmap.md#关机再开后哪一步会自己恢复)。Core11 仍拒绝 Core10 peer 事实交换。后续 `+ready-ack+alias` 协商保留回执能力，名称验证不改变权限和复制水位。外部 Agent HTTP `exomind-beta/1` 和旧 Runtime `/act/*` 不受影响。

@@ -71,6 +71,8 @@ node ./node_modules/vitest/vitest.mjs run tests/unit/beta/peers-page.test.tsx te
 ```
 
 - 邀请码和直送邀请都走到双方持久 Ready。完整握手后读回两端各自产生的事实，按事件 ID 检查去重，并在第三端读取可解释的时间块。
+- `three_hosts_catch_up_concurrent_offline_batches_after_restart_without_manual_sync` 模拟两个移动端分别向电脑单向拨号。每轮断开链路，三端并发各写 64 条，再开放链路，第二轮只用磁盘上的启动设置。两轮共 384 条，逐来源核对代次、序号、链哈希及已验证前缀，并在每轮重启后按固定水位翻页，检查所有事件 ID 唯一且齐全。
+- `device_names_travel_with_an_invitation_and_pairing_without_udp` 从无广播的直送、预览、加入开始，检查双向名称、记录读回、重启保留、无新记录时的改名和错误签名拒绝。[名称与身份边界](beta-nearby-discovery.md#按名称识别设备)
 - 断线后以原数据根重启并增量补齐。加入方应用 Ready 前断线，仍须继续原申请。应用后丢失 `Finished`，双方各自保留可用地址。双方支持补交回执时，首次完整同步核对同一 claim 的 Ready 摘要，无需重发邀请。
 - 换址重配同时检查当前地址和复制水位。删除后代次可能重用，最终资格门通过双方 claim 拒绝旧会话。
 - 核对清除后的审批、收据和拓扑，确认其他档案及设备的有效连接仍可使用。用与现存授权一致的签名收据恢复。原件以接收端读回的字节为准。
