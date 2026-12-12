@@ -24,7 +24,7 @@
 
 **β40 配对恢复候选（2026-12-11）**已通过构建和源码合同。应用源码为 `53058b1c`，构建请求 `5b8255de`，Android versionCode `6040`。Windows x64 和 Android APK 已下载并校验。手机与 Windows 实测通过身份核验并写入成员，最终确认中断后手机缺路由，双端资料读回待验。[制品与实测记录](plans/2026-12-11-beta40-easytier-device-validation.md) · [配对故障与源码修复](plans/2026-12-11-peer-pairing-delete-and-repair.md#五β39-复查后的验收修订)
 
-**β41 实测目标（2026-12-12）**。源码版本 `0.6.0-beta41`，Android versionCode `6041`。先保留原配对验证自动恢复，再测独立档案新配对。实际打包进度以构建锁和制品为准。[β40 停点及 β41 验收条件](plans/2026-12-11-beta40-easytier-device-validation.md#12-月-12-日复查与-β41-实测目标)
+**β41 双端验收候选（2026-12-12）**。应用源码 `58013d26`，构建请求 `a495483b`，[四平台构建 #49](https://github.com/exomind-team/exomind/actions/runs/48961885999) 通过。Windows 已运行 β41，Android ARM64 包名和签名与 β40 一致，versionCode `6041`。已从内网地址回读 APK，手机安装及双端资料读回待验。升级时保留原配对，先观察自动恢复。[制品摘要及验收边界](plans/2026-12-11-beta40-easytier-device-validation.md#β41-候选交付)
 
 源码版本看 [Beta 配置](../src-tauri/tauri.beta.conf.json)，请求打包的应用提交看[构建锁](../.github/beta-build-candidate.json)，已构建的包以对应 run 的产物及 build-info 为准。日用验收看具体设备、操作和回读。公开分发单独查 [GitHub Releases](https://github.com/exomind-team/exomind/releases)：在上述核对日，Latest 标记为 `v0.4.23`，`v0.5.1` 标记为 prerelease，β27/β28/β29/β30/β31/β32 通过 Actions 分发验证制品。跨批次更新时应同时核对这四类证据。
 

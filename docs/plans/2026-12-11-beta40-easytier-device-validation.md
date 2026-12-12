@@ -1,6 +1,6 @@
-# β40 Windows 与 Android 实机验收
+# β40 故障复查与 β41 Windows、Android 实机验收
 
-2026-12-11。β40 已完成源码门禁和候选构建。用户已在 Windows 与 Android 手机上运行 β40。手机能完成邀请地址的身份预检，加入在最终确认处中断，资料读回待验。
+2026-12-12 更新。当前同源候选为 [β41](#β41-候选交付)。β40 的 Windows 与手机配对通过身份预检后在最终确认处中断，保留原配对用于升级恢复验证。
 
 ## 候选和停点
 
@@ -60,6 +60,28 @@ Windows 运行中的 EXE 版本和 SHA-256 与上表一致。只读复查同一�
 过去只测试了完整握手、手动换址或重启时回填，漏掉了最后一帧丢失后的自动对账。正式控制器和双端 SQLite 的回归入口见[配对与复制回归](../development/beta-multiorigin-sync.md#配对与复制回归)，地址来源与旧版协议兼容条件见[返拨地址](../development/beta-peer-return-routes.md)。
 
 实测先保留原配对和原档案，升级双方后让加入方上线，先不点「立即同步」，从两端分别读回对方的新记录，再查回执和实际拨号地址。若加入方当初只用过临时手填地址且签名邀请中没有可达地址，可在已有设备上用「使用其他地址」补充。另用独立档案验新配对。Windows 主动返拨、原件下载和 Android 后台存活各自取证。
+
+## β41 候选交付
+
+[Beta Build Validation #49](https://github.com/exomind-team/exomind/actions/runs/48961885999) 在 Windows、Android、Linux 和 macOS 上构建成功。应用源码为 `58013d26f7d87c65da498562a9dd21c6b3d2311d`，构建请求为 `a495483b96a3a4cd9af80e089dd85a256c6be30d`。Windows 和 Android 归档摘要、`build-info.json`、配置与依赖锁摘要均已核对。该批为内部验收制品。
+
+| 制品 | 字节数 | SHA-256 |
+|---|---:|---|
+| `ExoMind-0.6.0-beta41-windows-x64.exe` | 52,338,688 | `e1533fa4450ea290e03bb7ab72c6b19ba44e9d5e35540356e2cd140386f6d931` |
+| `ExoMind-0.6.0-beta41-debug-arm64-v8a-58013d26f7d8.apk` | 62,285,886 | `8f1d386d3a93f166ad4cb74ac1e525d7cbcb09bfc3a65fa285a58de2107aeed0` |
+| `ExoMind-0.6.0-beta41-debug-x86_64-58013d26f7d8.apk` | 70,805,563 | `51a6efd0e1d8a49b297a8260d95cfdbfcb2badb793ceda78330d6b0f7e7ea6a0` |
+
+- Android 清单为 `com.exomind.app`、`0.6.0-beta41`、`6041`。两种 ABI 均通过 SDK 验签和对齐检查，签名与 β40 相同。从 Windows 本机访问 EasyTier 单文件下载地址，完整回读 ARM64 APK，核对摘要、v2/v3 签名和 HTTP 206 分段字节。移动端访问、覆盖安装和原配对恢复仍待实测。
+- Windows 已核对 PE 版本、隔离启动与日用启动。重启前后只读比对设备身份、成员、配对回执和复制水位，内容相同。原有配对仍待加入端上线。本机另起临时 Host，通过覆盖网地址进行 TLS Greet，返回的设备和运行实例与日用 Host 一致。`Greet` 的 `listen_port` 在这次检查中返回 0，Native 查找使用实际拨号地址。以实际监听端口作为验收输入。
+- Windows 可能按新 EXE 路径生成独立的入站阻止规则。本机观察到了这项限制。下载服务和同步服务由不同进程提供。确认应用入站许可后，仍须从移动端验证同步端口。只读探测不会创建配对。
+
+### 源码检查和制品的对应关系
+
+构建请求上的[源码检查 #153](https://github.com/exomind-team/exomind/actions/runs/48961886011)暴露了两处测试环境依赖。macOS 的临时目录可能经过符号链接，Linux 同机测试写入的本机地址会被正式路由策略过滤。`838f92b7` 解析临时目录真实路径，并让 256 个独立档案后的共享档案通过模拟网络地址完成真实配对，直接检查邀请候选和保存的路由。
+
+[复验 #154](https://github.com/exomind-team/exomind/actions/runs/48963865149) 的三平台配对检查通过，双向原件用例在反向取回时超时。原测试只设定一个方向的地址，另一个方向依赖运行环境。`6a2aa51c` 给两个 Host 独立端点，要求从空返程路由开始，通过认证会话取得返程地址，再核对反向原件字节。保留原时限、大小限制及档案隔离断言。
+
+[源码检查 #155](https://github.com/exomind-team/exomind/actions/runs/48965275762) 在 `6a2aa51c` 全部通过。两次修订只改测试文件和 `cfg(test)` 分支。上表中的 Windows 和 Android 制品仍来自 `58013d26`，没有重新打包。
 
 ## 实测顺序
 
