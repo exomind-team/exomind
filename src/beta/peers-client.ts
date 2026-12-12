@@ -114,6 +114,8 @@ export interface BetaPeerTransportScanCandidate {
   address: string;
   fingerprint_sha256: string;
   service_version: 'v1' | 'v2';
+  device_id?: string;
+  effective_alias?: string;
 }
 export interface BetaInvitation {
   invitation_text: string; invitation_id: string; expires_at_ms: number; local_addresses: string[];
@@ -126,6 +128,7 @@ export interface BetaInvitationEndpointReport {
 }
 export interface BetaInvitationPreview {
   profile_id: string; profile_name: string; issuer_device_id: string;
+  issuer_alias?: string;
   fingerprint_sha256: string; expires_at_ms: number; compatible: boolean;
   endpoints: BetaInvitationEndpointReport[];
   requires_replacement?: boolean;
@@ -153,6 +156,7 @@ export class BetaPeerJoinError extends BetaApiError {
 export interface BetaPeerGreeting {
   address: string;
   device_id: string;
+  effective_alias?: string;
   fingerprint_sha256: string;
   service_version: string;
   schema: number;
@@ -333,11 +337,14 @@ function networkScan(value: unknown): BetaNetworkScan {
   const rawPeerCandidates=item.peer_transport_candidates??[];
   if(!Array.isArray(rawPeerCandidates)||rawPeerCandidates.length>64)return invalid();
   const peer_transport_candidates=rawPeerCandidates.map(raw=>{
-    const candidate=object(raw,['address','fingerprint_sha256','service_version']);
+    const candidate=object(raw,['address','fingerprint_sha256','service_version'],['device_id','effective_alias']);
     const address=endpointAddress(candidate.address);
     const fingerprint_sha256=text(candidate.fingerprint_sha256,64);
     if(!/^[a-f0-9]{64}$/.test(fingerprint_sha256)||!discovered_addresses.includes(address))return invalid();
-    return {address,fingerprint_sha256,service_version:choice(candidate.service_version,['v1','v2'] as const)};
+    if ('effective_alias' in candidate && !('device_id' in candidate)) return invalid();
+    return {address,fingerprint_sha256,service_version:choice(candidate.service_version,['v1','v2'] as const),
+      ...('device_id' in candidate ? {device_id:uuid(candidate.device_id)} : {}),
+      ...('effective_alias' in candidate ? {effective_alias:aliasText(candidate.effective_alias)} : {})};
   });
   if(new Set(peer_transport_candidates.map(candidate=>candidate.address)).size!==peer_transport_candidates.length)return invalid();
   const cancelled=boolean(item.cancelled);
@@ -589,9 +596,10 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     },
     async inspectInvitation(invitationText) {
       const value = await call('beta_peer_inspect_invitation', { invitationText });
-      const extra = !!value && typeof value === 'object' && 'requires_replacement' in value;
-      const raw = object(value, ['profile_id','profile_name','issuer_device_id','fingerprint_sha256','expires_at_ms','compatible','endpoints', ...(extra ? ['requires_replacement'] : [])]);
-      return { profile_id:uuid(raw.profile_id),profile_name:text(raw.profile_name,256),issuer_device_id:uuid(raw.issuer_device_id),fingerprint_sha256:hash(raw.fingerprint_sha256),expires_at_ms:integer(raw.expires_at_ms),compatible:boolean(raw.compatible),endpoints:endpointReports(raw.endpoints), ...(extra ? {requires_replacement:boolean(raw.requires_replacement)} : {}) };
+      const raw = object(value, ['profile_id','profile_name','issuer_device_id','fingerprint_sha256','expires_at_ms','compatible','endpoints'], ['requires_replacement','issuer_alias']);
+      return { profile_id:uuid(raw.profile_id),profile_name:text(raw.profile_name,256),issuer_device_id:uuid(raw.issuer_device_id),fingerprint_sha256:hash(raw.fingerprint_sha256),expires_at_ms:integer(raw.expires_at_ms),compatible:boolean(raw.compatible),endpoints:endpointReports(raw.endpoints),
+        ...('issuer_alias' in raw ? {issuer_alias:aliasText(raw.issuer_alias)} : {}),
+        ...('requires_replacement' in raw ? {requires_replacement:boolean(raw.requires_replacement)} : {}) };
     },
     async joinInvitation(invitationText, dialAddress) {
       let value: unknown;
@@ -648,8 +656,9 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
       await call('beta_peer_repair_pairing', { profileId, claimId });
     },
     async greetAddress(address) {
-      const raw = object(await call('beta_peer_greet_address', { address }), ['address','device_id','fingerprint_sha256','service_version','schema']);
-      return { address:text(raw.address,64), device_id:uuid(raw.device_id), fingerprint_sha256:hash(raw.fingerprint_sha256), service_version:text(raw.service_version,16), schema:integer(raw.schema,0,1_000_000) };
+      const raw = object(await call('beta_peer_greet_address', { address }), ['address','device_id','fingerprint_sha256','service_version','schema'], ['effective_alias']);
+      return { address:text(raw.address,64), device_id:uuid(raw.device_id), fingerprint_sha256:hash(raw.fingerprint_sha256), service_version:text(raw.service_version,16), schema:integer(raw.schema,0,1_000_000),
+        ...('effective_alias' in raw ? {effective_alias:aliasText(raw.effective_alias)} : {}) };
     },
   };
 }

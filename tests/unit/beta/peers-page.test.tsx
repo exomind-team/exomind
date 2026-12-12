@@ -22,7 +22,7 @@ function peers(){return{
   scanStatus:vi.fn(async()=>({scan_id:B,started_at_ms:1000,finished_at_ms:2000,stage:'complete',scopes:[],attempted:0,discovered:0,skipped:0,cancelled:false,discovered_addresses:[],peer_transport_count:0,peer_transport_candidates:[]})),
   cancelScan:vi.fn(async()=>({scan_id:B,started_at_ms:1000,finished_at_ms:2000,stage:'cancelled',scopes:[],attempted:0,discovered:0,skipped:0,cancelled:true,discovered_addresses:[],peer_transport_count:0,peer_transport_candidates:[]})),
   createInvitation:vi.fn(async()=>({invitation_text:'opaque-secret',invitation_id:B,expires_at_ms:2000,local_addresses:[]})),
-  inspectInvitation:vi.fn(async()=>({profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),expires_at_ms:Date.now()+20_000,compatible:true,endpoints:[]})),
+  inspectInvitation:vi.fn<BetaPeersClient['inspectInvitation']>(async()=>({profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),expires_at_ms:Date.now()+20_000,compatible:true,endpoints:[]})),
   joinInvitation:vi.fn<BetaPeersClient['joinInvitation']>(async()=>({profile_id:P,peer_device_id:B,state:'pending'})),
   sync:vi.fn(async()=>{}),revoke:vi.fn(async()=>{}),
   forgetPairing:vi.fn<NonNullable<BetaPeersClient['forgetPairing']>>(async()=>{}),
@@ -33,6 +33,19 @@ function peers(){return{
 const props={profileId:Q,profileName:'原档案Q',runtimeId:R,deviceId:D};
 
 describe('Beta device joining UI',()=>{
+  it('shows the issuer name and fingerprint before accepting an invitation',async()=>{
+    const client=peers();
+    client.inspectInvitation.mockResolvedValue({
+      profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),
+      expires_at_ms:Date.now()+20_000,compatible:true,endpoints:[],issuer_alias:'客厅电脑',
+    });
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
+    fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
+    expect(await screen.findByText('来自 客厅电脑')).toBeInTheDocument();
+    expect(screen.getByText(/TLS 指纹 aaaaaaaaaaaaaaaa/)).toBeInTheDocument();
+    expect(client.joinInvitation).not.toHaveBeenCalled();
+  });
   it('reads the clipboard in one click, with the explanation on hover instead of a dialog',async()=>{
     const client=peers();
     const readClipboardText=vi.fn(async()=>'clipboard-invitation');
@@ -306,7 +319,7 @@ describe('Nearby device selection',()=>{
     render(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
 
     expect(await screen.findByText('潜在设备')).toBeInTheDocument();
-    expect(screen.getByText(/名称签名有效，但尚未完整同步确认/)).toBeInTheDocument();
+    expect(screen.getByText(/名称签名有效，尚未核对配对身份/)).toBeInTheDocument();
     expect(screen.getByText(/广播地址仍未验证/)).toBeInTheDocument();
     const invitation=screen.getByLabelText('另一设备的完整邀请');
     fireEvent.click(screen.getByRole('button',{name:/选择设备/}));
@@ -370,6 +383,41 @@ describe('Recovery for an already paired device', () => {
     last_sync_at_ms: 900, last_error_code: null, event_sync: 'complete', originals_sync: 'unknown',
     join_evidence: 'ready_receipt',
   } satisfies BetaPeerStatus['peers'][number];
+
+  it('keeps a paired name visible offline without inventing a data confirmation',async()=>{
+    const client=peers();
+    client.status.mockResolvedValue({...status(Q),network_enabled:true,peers:[{
+      ...connected,effective_alias:'随身平板',alias_source:'custom',alias_verification:'confirmed',
+      alias_confirmed_at_ms:1000,connection_state:'waiting',last_sync_at_ms:null,
+      event_sync:'pending',originals_sync:'pending',
+    }]});
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    const card=await screen.findByRole('region',{name:'随身平板 的同步与恢复操作'});
+    expect(within(card).getByText('等待设备恢复连接')).toBeVisible();
+    expect(within(card).getByText(/数据同步：尚未确认/)).toBeVisible();
+    expect(within(card).queryByText('记录与原件已补齐')).not.toBeInTheDocument();
+    expect(client.sync).not.toHaveBeenCalled();
+  });
+
+  it('does not borrow the paired name or local remark for a different TLS key',async()=>{
+    const client = peers();
+    client.status.mockResolvedValue({...status(Q),network_enabled:true,peers:[connected]});
+    localStorage.setItem(`exomind:beta:device-names:${D}`,JSON.stringify({[B]:'我的平板'}));
+    try {
+      client.greetAddress.mockResolvedValue({address:'192.0.2.1:43344',device_id:B,fingerprint_sha256:'b'.repeat(64),service_version:'v2',schema:11,effective_alias:'另一台平板'});
+      render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+      expect(await screen.findByRole('heading',{name:'我的平板'})).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('按地址查找设备'),{target:{value:'192.0.2.1:43344'}});
+      fireEvent.click(screen.getByRole('button',{name:'查找此地址'}));
+      const answer=await screen.findByTestId('beta-greeting-result');
+      expect(answer).toHaveTextContent('另一台平板');
+      expect(answer).not.toHaveTextContent('我的平板');
+      expect(answer).not.toHaveTextContent('远端设备');
+      expect(client.joinInvitation).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(`exomind:beta:device-names:${D}`);
+    }
+  });
 
   it('takes a paired user straight to the right device and explains a TLS failure before opening details', async () => {
     const client = peers();
@@ -664,10 +712,20 @@ describe('Invitation preview connectivity and membership labels',()=>{
     // The alias now appears in both the topology and the device card, so this
     // asserts presence rather than uniqueness.
     expect(screen.getAllByText('Tablet').length).toBeGreaterThan(0);
+    expect(await screen.findByText('本机 · Studio PC')).toBeInTheDocument();
+    expect(screen.queryByText(/未命名设备/)).not.toBeInTheDocument();
     expect(screen.getByText(/实例名来源：自定义名称/)).toBeInTheDocument();
-    expect(screen.getAllByText(/名称与设备身份已通过完整同步确认/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/名称与配对身份一致/).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByText('连接详情'));
     expect(screen.getByText(/实例名来源：自定义名称/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'命名 Tablet'}));
+    fireEvent.change(screen.getByRole('textbox',{name:'设备备注'}),{target:{value:'旅行平板'}});
+    fireEvent.click(screen.getByRole('button',{name:'保存备注'}));
+    expect(await screen.findByRole('heading',{name:'旅行平板'})).toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'查看 旅行平板 的同步与恢复操作'})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'命名 旅行平板'}));
+    fireEvent.click(screen.getByRole('button',{name:'清除备注'}));
+    expect(await screen.findByRole('heading',{name:'Tablet'})).toBeInTheDocument();
     expect(screen.queryByText('连接成功')).not.toBeInTheDocument();
   });
   it('shows the manual request until the peer status confirms an actual sync stage', async () => {
@@ -722,7 +780,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
     });
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     expect(await screen.findByText('成员资格已接受')).toBeInTheDocument();
-    expect(screen.getByText('名称签名有效，尚未通过下一次完整同步确认')).toBeInTheDocument();
+    expect(screen.getByText('名称签名有效，等待与配对设备核对')).toBeInTheDocument();
     expect(screen.getByText('正在连接')).toBeInTheDocument();
     expect(screen.getByText(/上次数据同步确认/)).toBeInTheDocument();
   });
@@ -903,18 +961,24 @@ describe('Nearby network scan',()=>{
   });
   it('shows Beta transport fingerprints before unverified open ports without calling them joined devices',async()=>{
     const client=peers();
+    const sendInvitation=vi.fn(async()=>({invitation_text:'opaque-secret',invitation_id:B,expires_at_ms:2000,local_addresses:[]}));
+    Object.assign(client,{sendInvitation});
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     const address='192.168.1.7:43344';
     client.scanNearby.mockResolvedValue(completed({
       discovered_addresses:[address,'192.168.1.8:43344'],
       peer_transport_count:1,
-      peer_transport_candidates:[{address,fingerprint_sha256:'a'.repeat(64),service_version:'v2'}],
+      peer_transport_candidates:[{address,fingerprint_sha256:'a'.repeat(64),service_version:'v2',device_id:B,effective_alias:'随身手机'}],
     }));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
     expect(await screen.findByLabelText('Beta 对等传输候选')).toHaveTextContent('TLS 指纹 aaaaaaaaaaaa…');
+    expect(screen.getByLabelText('Beta 对等传输候选')).toHaveTextContent('随身手机');
+    expect(sendInvitation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:`邀请 随身手机 ${address}`}));
+    await waitFor(()=>expect(sendInvitation).toHaveBeenCalledWith(Q,B,'a'.repeat(64),address));
     const unverifiedDisclosure=screen.getByRole('button',{name:'查看未验证开放端口（1）'});
     expect(unverifiedDisclosure).toHaveAttribute('aria-expanded','false');
     expect(screen.queryByRole('list',{name:'未验证开放端口地址'})).not.toBeInTheDocument();
@@ -1269,18 +1333,21 @@ describe('A blocked pairing must offer a way out',()=>{
 describe('A typed address reaches devices that broadcast cannot',()=>{
   it('names the device at the address and offers to invite it',async()=>{
     const client=peers();
+    const address='192.0.2.41:43344';
+    client.greetAddress.mockResolvedValue({address,device_id:B,fingerprint_sha256:'b'.repeat(64),service_version:'v2',schema:11,effective_alias:'客厅电脑'});
     const sendInvitation=vi.fn(async()=>({invitation_text:'opaque-secret',invitation_id:B,expires_at_ms:2000,local_addresses:[]}));
     Object.assign(client,{sendInvitation});
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={vi.fn(async()=>{})}/>);
-    fireEvent.change(screen.getByLabelText('按地址查找设备'),{target:{value:'10.137.0.2:43344'}});
+    fireEvent.change(screen.getByLabelText('按地址查找设备'),{target:{value:address}});
     fireEvent.click(screen.getByRole('button',{name:'查找此地址'}));
     const result=await screen.findByTestId('beta-greeting-result');
-    expect(client.greetAddress).toHaveBeenCalledWith('10.137.0.2:43344');
-    expect(result).toHaveTextContent('10.137.0.2:43344');
+    expect(client.greetAddress).toHaveBeenCalledWith(address);
+    expect(result).toHaveTextContent(address);
+    expect(result).toHaveTextContent('客厅电脑');
     expect(result).toHaveTextContent(B);
     // The invitation goes to the device that answered, with the key it proved.
     fireEvent.click(screen.getByRole('button',{name:'向此设备发出邀请'}));
-    await waitFor(()=>expect(sendInvitation).toHaveBeenCalledWith(Q,B,'b'.repeat(64),'10.137.0.2:43344'));
+    await waitFor(()=>expect(sendInvitation).toHaveBeenCalledWith(Q,B,'b'.repeat(64),address));
   });
   it('reports an address that does not answer instead of silently doing nothing',async()=>{
     const client=peers();

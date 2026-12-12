@@ -101,6 +101,8 @@ enum Message {
         catalog: SourceCatalog,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ready_ack: Option<PeerReadyAcknowledgement>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias: Option<serde_json::Value>,
     },
     SourceCursor {
         origin: exomind_core::OriginIdentity,

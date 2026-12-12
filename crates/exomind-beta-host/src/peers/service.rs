@@ -47,6 +47,8 @@ struct HeaderV1 {
     device_id: DeviceId,
     target_device: Option<DeviceId>,
     listen_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias: Option<serde_json::Value>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +69,7 @@ struct DecodedHeader {
     listen_port: u16,
     version: PeerServiceVersion,
     candidates: Vec<SocketAddr>,
+    alias: Option<serde_json::Value>,
 }
 pub(super) struct JoinRoutes {
     pub device: DeviceId,
@@ -206,6 +209,7 @@ fn decode_header(bytes: &[u8], negotiated: PeerServiceVersion) -> Result<Decoded
                 listen_port: header.listen_port,
                 version: PeerServiceVersion::V1,
                 candidates: vec![],
+                alias: header.alias,
             })
         }
         Some(PROTOCOL_V2) if negotiated == PeerServiceVersion::V2 => {
@@ -228,6 +232,7 @@ fn decode_header(bytes: &[u8], negotiated: PeerServiceVersion) -> Result<Decoded
                 listen_port: header.listen_port,
                 version: PeerServiceVersion::V2,
                 candidates,
+                alias: None,
             })
         }
         Some(PROTOCOL_V2) => Err(HostError::PeerProtocolMismatch),
@@ -293,6 +298,8 @@ pub struct PeerProbe {
     pub head: Option<exomind_core::OriginCursor>,
     #[serde(default)]
     pub history_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias: Option<serde_json::Value>,
 }
 pub enum PeerServiceOutcome {
     Joined(PeerJoinStatus),
@@ -328,11 +335,46 @@ pub struct PeerGreeting {
     pub runtime_id: Uuid,
     pub device_id: DeviceId,
     pub fingerprint_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_alias: Option<String>,
     pub service_version: String,
     /// The answering listener's own port, so a caller that reached it through a
     /// forwarded or proxied address learns the port its invitation must target.
     pub listen_port: u16,
 }
+pub(super) fn ephemeral_greeting() -> Result<Vec<u8>, HostError> {
+    serde_json::to_vec(&HeaderV1 {
+        protocol: PROTOCOL_V1.into(),
+        service: PeerServiceKind::Greet,
+        profile_id: None,
+        device_id: DeviceId::new(),
+        target_device: None,
+        listen_port: 0,
+        alias: None,
+    })
+    .map_err(|_| HostError::InvalidRequest)
+}
+
+pub(super) fn decode_greeting(
+    bytes: &[u8],
+    pin: PeerPin,
+    names_supported: bool,
+) -> Result<PeerGreeting, HostError> {
+    if bytes.len() > MAX_SERVICE_FRAME_BYTES {
+        return Err(HostError::PayloadTooLarge);
+    }
+    let mut greeting: PeerGreeting =
+        serde_json::from_slice(bytes).map_err(|_| HostError::PeerProtocolMismatch)?;
+    if greeting.fingerprint_sha256 != pin.as_sha256() {
+        return Err(HostError::PeerPinMismatch);
+    }
+    greeting.effective_alias = greeting
+        .effective_alias
+        .filter(|_| names_supported)
+        .and_then(|name| super::network_management::normalize_environment_alias(&name).ok());
+    Ok(greeting)
+}
+
 fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(ip) => ip
@@ -501,15 +543,11 @@ impl BetaHost {
         self.select_peer_service(owner, channel, PeerServiceKind::Greet, None, None, 0)
             .await?;
         let bytes = channel.read_frame().await?;
-        let greeting: PeerGreeting =
-            serde_json::from_slice(&bytes).map_err(|_| HostError::PeerProtocolMismatch)?;
-        // The fingerprint must be the key this very channel proved, or the
-        // caller would address an invitation to a device it never reached.
-        let proven = channel.binding_pin(self)?.as_sha256();
-        if greeting.fingerprint_sha256 != proven {
-            return Err(HostError::PeerPinMismatch);
-        }
-        Ok(greeting)
+        decode_greeting(
+            &bytes,
+            channel.binding_pin(self)?,
+            channel.supports_signed_alias(),
+        )
     }
 
     pub(super) async fn select_peer_service_with_candidates(
@@ -572,15 +610,26 @@ impl BetaHost {
             })
             .map_err(|_| HostError::InvalidRequest)?
         } else {
-            serde_json::to_vec(&HeaderV1 {
+            let mut header = HeaderV1 {
                 protocol: PROTOCOL_V1.into(),
                 service,
                 profile_id: profile,
                 device_id: self.device_id,
                 target_device: target,
                 listen_port,
-            })
-            .map_err(|_| HostError::InvalidRequest)?
+                alias: if service == PeerServiceKind::Probe {
+                    channel.signed_alias()
+                } else {
+                    None
+                },
+            };
+            let bytes = serde_json::to_vec(&header).map_err(|_| HostError::InvalidRequest)?;
+            if bytes.len() > MAX_SERVICE_FRAME_BYTES && header.alias.is_some() {
+                header.alias = None;
+                serde_json::to_vec(&header).map_err(|_| HostError::InvalidRequest)?
+            } else {
+                bytes
+            }
         };
         if bytes.len() > MAX_SERVICE_FRAME_BYTES {
             return Err(HostError::PayloadTooLarge);
@@ -624,6 +673,11 @@ impl BetaHost {
             return Err(HostError::PayloadTooLarge);
         }
         let header = decode_header(&bytes, channel.service_version())?;
+        if header.alias.is_some()
+            && (!channel.supports_signed_alias() || header.service != PeerServiceKind::Probe)
+        {
+            return Err(HostError::PeerProtocolMismatch);
+        }
         if header.version == PeerServiceVersion::V2 {
             channel.mark_service_v2_join();
         }
@@ -674,11 +728,18 @@ impl BetaHost {
                     runtime_id: self.runtime_id,
                     device_id: self.device_id,
                     fingerprint_sha256: identity.info.fingerprint_sha256.clone(),
+                    effective_alias: if channel.supports_signed_alias() {
+                        self.environment_alias(owner)
+                            .ok()
+                            .map(|view| view.effective_alias)
+                    } else {
+                        None
+                    },
                     service_version: match channel.service_version() {
                         PeerServiceVersion::V1 => "v1".to_string(),
                         PeerServiceVersion::V2 => "v2".to_string(),
                     },
-                    listen_port: header.listen_port,
+                    listen_port: channel.listener_port().unwrap_or_default(),
                 };
                 channel
                     .send_frame(
@@ -747,6 +808,7 @@ impl BetaHost {
                         origin: source.as_ref().map(|s| s.0.clone()),
                         head: source.as_ref().map(|s| s.1.clone()),
                         history_fingerprint: source.map(|s| s.2),
+                        alias: channel.signed_alias(),
                     };
                     channel
                         .send_frame(
@@ -754,6 +816,7 @@ impl BetaHost {
                         )
                         .await?;
                     self.peer_sync_permissions(&channel, &scope)?;
+                    self.confirm_channel_alias(&channel, &scope, header.alias.as_ref());
                     self.save_observed_peer_route(
                         owner,
                         profile,
@@ -848,6 +911,7 @@ impl BetaHost {
                 return Err(HostError::PeerMembershipDenied);
             }
         }
+        self.confirm_channel_alias(&channel, &scope, response.alias.as_ref());
         Ok(response)
     }
 }

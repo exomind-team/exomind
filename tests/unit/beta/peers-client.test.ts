@@ -153,6 +153,19 @@ describe('Invitation preview endpoint reports',()=> {
     const client=nativeBetaPeersClient(vi.fn(async()=>reply));
     await expect(client.inspectInvitation('invite')).resolves.toMatchObject({endpoints:expect.any(Array)});
   });
+  it('reads public names on compatible Hosts and rejects malformed names',async()=>{
+    const greeting={address:'192.0.2.1:43344',device_id:D,fingerprint_sha256:'a'.repeat(64),service_version:'v2',schema:11};
+    const preview={profile_id:P,profile_name:'P',issuer_device_id:D,fingerprint_sha256:greeting.fingerprint_sha256,expires_at_ms:10,compatible:true,endpoints:[]};
+    const call=vi.fn().mockResolvedValueOnce({...greeting,effective_alias:'客厅电脑'})
+      .mockResolvedValueOnce({...preview,issuer_alias:'客厅电脑'})
+      .mockResolvedValueOnce(greeting)
+      .mockResolvedValueOnce({...preview,issuer_alias:'坏\n名称'});
+    const client=nativeBetaPeersClient(call);
+    await expect(client.greetAddress!(greeting.address)).resolves.toMatchObject({effective_alias:'客厅电脑'});
+    await expect(client.inspectInvitation('invite')).resolves.toMatchObject({issuer_alias:'客厅电脑'});
+    await expect(client.greetAddress!(greeting.address)).resolves.toEqual(greeting);
+    await expect(client.inspectInvitation('invite')).rejects.toMatchObject({code:'invalid_peer_response'});
+  });
   it('accepts an empty endpoint report list when no shareable route exists',async()=>{
     const reply={profile_id:P,profile_name:'P',issuer_device_id:D,fingerprint_sha256:'a'.repeat(64),expires_at_ms:10,compatible:true,endpoints:[]};
     const client=nativeBetaPeersClient(vi.fn(async()=>reply));

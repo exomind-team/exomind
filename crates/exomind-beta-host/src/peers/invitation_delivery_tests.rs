@@ -135,6 +135,12 @@ async fn a_delivered_invitation_lands_in_the_inbox_and_authorizes_nothing() {
     assert_eq!(entry.invitation_id, invite.offer.invitation_id);
     assert_eq!(entry.profile_id, profile);
     assert_eq!(entry.sender_device_id, a.device_id);
+    let local_name = a.environment_alias(&owner_a).unwrap();
+    assert_eq!(
+        entry.sender_alias.as_ref(),
+        Some(&local_name.effective_alias)
+    );
+    assert!(b.peer_alias_claims(&owner_b).unwrap().is_empty());
     assert_eq!(
         entry.sender_fingerprint_sha256,
         a.device_identity(&owner_a).unwrap().fingerprint_sha256

@@ -25,7 +25,8 @@ use tokio::{
 const ALPN_V1: &[u8] = b"exomind-peer-transport/1";
 const ALPN_V2: &[u8] = b"exomind-peer-transport/2";
 const ALPN_READY_ACK: &[u8] = b"exomind-peer-transport/2+ready-ack";
-const SUPPORTED_ALPN: [&[u8]; 3] = [ALPN_READY_ACK, ALPN_V2, ALPN_V1];
+const ALPN_ALIAS: &[u8] = b"exomind-peer-transport/2+ready-ack+alias";
+const SUPPORTED_ALPN: [&[u8]; 4] = [ALPN_ALIAS, ALPN_READY_ACK, ALPN_V2, ALPN_V1];
 pub(super) const MAX_SERVICE_CANDIDATES: usize = 8;
 pub(super) const MAX_FRAME: usize = 256 * 1024;
 
@@ -391,12 +392,14 @@ struct VerifiedTransportPeer {
     pin: PeerPin,
     service_version: PeerServiceVersion,
     sync_ready_ack: bool,
+    signed_alias: bool,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct PeerTransportScanIdentity {
     pub fingerprint_sha256: String,
     pub service_version: &'static str,
+    pub greeting: Option<super::PeerGreeting>,
 }
 
 #[derive(Debug, Clone)]
@@ -416,7 +419,6 @@ impl PeerServiceVersion {
     }
 }
 
-/// Identifies only the service protocol and the peer's current TLS public key.
 /// Each probe uses a fresh, non-persistent client key; it sends no invitation,
 /// profile id, membership request or durable device identity.
 ///
@@ -487,21 +489,44 @@ where
     let Ok(Ok(stream)) = result else {
         return PeerTransportScanProbe::OpenUnverified;
     };
-    let stream: tokio_rustls::TlsStream<TcpStream> = stream.into();
-    match verified(&stream) {
-        Ok(peer) => PeerTransportScanProbe::PeerTransport(PeerTransportScanIdentity {
-            fingerprint_sha256: peer.pin.as_sha256(),
-            service_version: peer.service_version.label(),
-        }),
-        Err(_) => PeerTransportScanProbe::OpenUnverified,
-    }
+    let mut stream: tokio_rustls::TlsStream<TcpStream> = stream.into();
+    let Ok(peer) = verified(&stream) else {
+        return PeerTransportScanProbe::OpenUnverified;
+    };
+    let greeting = if peer.signed_alias {
+        let query = async {
+            let request = super::service::ephemeral_greeting().ok()?;
+            stream.write_u32(request.len() as u32).await.ok()?;
+            stream.write_all(&request).await.ok()?;
+            stream.flush().await.ok()?;
+            let length = stream.read_u32().await.ok()? as usize;
+            if length > 1024 {
+                return None;
+            }
+            let mut bytes = vec![0; length];
+            stream.read_exact(&mut bytes).await.ok()?;
+            super::service::decode_greeting(&bytes, peer.pin, peer.signed_alias).ok()
+        };
+        tokio::select! {
+            _ = cancel.cancelled() => return PeerTransportScanProbe::Cancelled,
+            result = tokio::time::timeout_at(handshake_deadline, query) => result.ok().flatten(),
+        }
+    } else {
+        None
+    };
+    PeerTransportScanProbe::PeerTransport(PeerTransportScanIdentity {
+        fingerprint_sha256: peer.pin.as_sha256(),
+        service_version: peer.service_version.label(),
+        greeting,
+    })
 }
 fn verified<S>(stream: &tokio_rustls::TlsStream<S>) -> Result<VerifiedTransportPeer, HostError> {
     let connection = stream.get_ref().1;
     if connection.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
         return Err(HostError::PeerTls);
     }
-    let sync_ready_ack = connection.alpn_protocol() == Some(ALPN_READY_ACK);
+    let signed_alias = connection.alpn_protocol() == Some(ALPN_ALIAS);
+    let sync_ready_ack = signed_alias || connection.alpn_protocol() == Some(ALPN_READY_ACK);
     let service_version = if sync_ready_ack || connection.alpn_protocol() == Some(ALPN_V2) {
         PeerServiceVersion::V2
     } else if connection.alpn_protocol() == Some(ALPN_V1) {
@@ -517,6 +542,7 @@ fn verified<S>(stream: &tokio_rustls::TlsStream<S>) -> Result<VerifiedTransportP
         pin: PeerPin::of(keys[0].as_ref()),
         service_version,
         sync_ready_ack,
+        signed_alias,
     })
 }
 fn client_handshake_error(error: &std::io::Error, pin_mismatch: bool) -> HostError {
@@ -597,10 +623,23 @@ impl PeerChannel {
     pub(super) fn supports_sync_ready_ack(&self) -> bool {
         self.peer.sync_ready_ack
     }
+    pub(super) fn supports_signed_alias(&self) -> bool {
+        self.peer.signed_alias
+    }
+    pub(super) fn signed_alias(&self) -> Option<serde_json::Value> {
+        if !self.supports_signed_alias() {
+            return None;
+        }
+        self.binding_pin(&self.host).ok()?;
+        super::network::channel_alias::sign(&self.host, &self.owner)
+    }
     pub(super) fn listener_candidates(&self) -> Vec<SocketAddr> {
         self.listener_address
             .map(listener_service_candidates)
             .unwrap_or_default()
+    }
+    pub(super) fn listener_port(&self) -> Option<u16> {
+        self.listener_address.map(|address| address.port())
     }
     pub(super) fn mark_service_v2_join(&self) {
         self.service_v2_join.store(true, Ordering::Release);
@@ -1062,6 +1101,7 @@ impl BetaHost {
         address: SocketAddr,
         options: PeerTransportOptions,
         version: PeerServiceVersion,
+        ready_ack: bool,
     ) -> Result<PeerTransportListener, HostError> {
         options.validate()?;
         self.qualify_transport(owner)?;
@@ -1074,6 +1114,7 @@ impl BetaHost {
         let mut config = server_config(&identity)?;
         let protocol = match version {
             PeerServiceVersion::V1 => ALPN_V1,
+            PeerServiceVersion::V2 if ready_ack => ALPN_READY_ACK,
             PeerServiceVersion::V2 => ALPN_V2,
         };
         Arc::get_mut(&mut config)

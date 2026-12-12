@@ -38,6 +38,11 @@ fn transport_options() -> PeerTransportOptions {
     }
 }
 async fn listener(host: &Arc<BetaHost>, owner: &Session) -> PeerTransportListener {
+    let previous = host.clone();
+    tokio::task::spawn_blocking(move || previous.peers.wait_empty(Duration::from_secs(3)))
+        .await
+        .unwrap()
+        .unwrap();
     host.listen_peer_transport(owner, "127.0.0.1:0".parse().unwrap(), transport_options())
         .await
         .unwrap()
@@ -1108,6 +1113,7 @@ async fn manual_session(
     io.send(&Message::Inventory {
         catalog,
         ready_ack: None,
+        alias: None,
     })
     .await
     .unwrap();

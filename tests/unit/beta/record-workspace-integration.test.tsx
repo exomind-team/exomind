@@ -11,6 +11,7 @@ import type { BetaTimelinePage } from '@/beta/timeblocks-types';
 import { asyncDraftLocks, chooseBetaProfile, deferred, fakeClient, openBetaRecordsDrawer } from './fixtures';
 import { selectField } from './select-field';
 import { memoryIntentJournal } from './timeblock-ui-fixtures';
+import { nativeBetaPeersClient, type BetaPeerStatus } from '@/beta/peers-client';
 
 const EVENT = '22222222-2222-4222-8222-222222222222';
 const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
@@ -59,6 +60,31 @@ afterEach(() => {
 });
 
 describe('Beta record workspace organization', () => {
+  it('labels incoming records from this profile without opening sync or saving a remark', async () => {
+    const client = fakeClient();
+    client.eventsPage.mockResolvedValue({items:[{...eventRecord(),device_id:'device-b'}],next_before:null,highwater:1});
+    const peers = nativeBetaPeersClient(vi.fn());
+    let name = '书房平板';
+    peers.status = vi.fn(async (profileId:string): Promise<BetaPeerStatus> => ({
+      runtime_id:'runtime-a',device_id:'device-a',profile_id:profileId,network_enabled:true,local_addresses:[],
+      peers:[{
+        device_id:'device-b',fingerprint_sha256:'a'.repeat(64),effective_alias:name,
+        alias_source:'os_default',alias_verification:'confirmed',alias_confirmed_at_ms:1000,
+        member_generation:1,member_state:'ready',connection_state:'idle',endpoints:[],
+        last_sync_at_ms:1000,last_error_code:null,event_sync:'complete',originals_sync:'pending',
+      }],
+    }));
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client} peers={peers}/>);
+    const history = await screen.findByLabelText('记录历史');
+    expect(await within(history).findByText(/书房平板/)).toBeInTheDocument();
+    name = '旅行平板';
+    fireEvent.click(screen.getByRole('button',{name:'设置'}));
+    fireEvent.click(screen.getByRole('button',{name:'当下'}));
+    expect(await within(history).findByText(/旅行平板/)).toBeInTheDocument();
+    expect(within(history).queryByText(/书房平板/)).not.toBeInTheDocument();
+    expect(localStorage.getItem('exomind:beta:device-names:device-a')).toBeNull();
+  });
+
   it('keeps local recovery uncertainty separate from whether an immutable command was sent', async () => {
     const command: BetaRecordCorrectionCommand = {
       command_id: '11111111-1111-4111-8111-111111111111', event_id: '33333333-3333-4333-8333-333333333333',

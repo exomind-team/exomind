@@ -251,7 +251,8 @@ async fn discovery_probe_identifies_a_peer_whose_tcp_handshake_is_slow() {
             result,
             PeerTransportScanProbe::PeerTransport(PeerTransportScanIdentity {
                 fingerprint_sha256,
-                service_version: "v2"
+                service_version: "v2",
+                ..
             }) if fingerprint_sha256 == expected_fingerprint
         ),
         "a peer that answered TCP must still be identified after a slow TCP handshake; \
@@ -294,7 +295,8 @@ async fn discovery_probe_verifies_beta_transport_key_without_profile_or_invitati
         result,
         PeerTransportScanProbe::PeerTransport(PeerTransportScanIdentity {
             fingerprint_sha256,
-            service_version: "v2"
+            service_version: "v2",
+            greeting: None,
         }) if fingerprint_sha256 == expected_fingerprint
     ));
     tokio::time::timeout(Duration::from_secs(2), server)
@@ -302,6 +304,38 @@ async fn discovery_probe_verifies_beta_transport_key_without_profile_or_invitati
         .unwrap()
         .unwrap();
     assert!(remote.profiles(&remote_owner).unwrap().is_empty());
+    stop(remote).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discovery_probe_reads_a_public_name_without_creating_a_pairing() {
+    let (_root, remote, owner) = host();
+    remote
+        .set_environment_alias(&owner, Some("Studio tablet".into()))
+        .unwrap();
+    let mut listener = remote
+        .listen_peer_transport(&owner, address(), options())
+        .await
+        .unwrap();
+    let endpoint = listener.addr();
+    let serve = async {
+        let channel = listener.accept(PeerCancellation::new()).await.unwrap();
+        remote.accept_peer_service(&owner, channel).await.unwrap()
+    };
+    let cancel = PeerCancellation::new();
+    let (result, _) = tokio::join!(
+        probe_peer_transport(endpoint, Duration::from_secs(2), &cancel),
+        serve
+    );
+    let PeerTransportScanProbe::PeerTransport(identity) = result else {
+        panic!("the listening peer must answer");
+    };
+    let greeting = identity.greeting.unwrap();
+    assert_eq!(greeting.device_id, remote.device_id);
+    assert_eq!(greeting.effective_alias.as_deref(), Some("Studio tablet"));
+    assert!(remote.peer_routes(&owner).unwrap().is_empty());
+    assert!(remote.profiles(&owner).unwrap().is_empty());
+    drop(listener);
     stop(remote).await;
 }
 

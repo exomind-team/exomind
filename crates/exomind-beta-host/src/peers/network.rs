@@ -26,6 +26,8 @@ use tokio::{
 #[cfg(test)]
 use tokio::net::TcpStream;
 use uuid::Uuid;
+#[path = "channel_alias.rs"]
+pub(super) mod channel_alias;
 #[path = "original_network.rs"]
 mod original_network;
 use original_network::auto_queue::{AutoCompletion, AutoQueue};
@@ -537,6 +539,10 @@ pub struct ScanPeerTransportCandidate {
     pub address: String,
     pub fingerprint_sha256: String,
     pub service_version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<DeviceId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_alias: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1124,6 +1130,8 @@ async fn run_scan_probe(
             address: address.to_string(),
             fingerprint_sha256: identity.fingerprint_sha256.clone(),
             service_version: identity.service_version,
+            device_id: identity.greeting.as_ref().map(|greeting| greeting.device_id),
+            effective_alias: identity.greeting.as_ref().and_then(|greeting| greeting.effective_alias.clone()),
         }))
         .take(MAX_SCAN_PEER_TRANSPORT_CANDIDATES)
         .collect::<Vec<_>>();
@@ -2686,12 +2694,19 @@ impl PeerNetwork {
         self: &Arc<Self>,
         invitation: &PeerInvitation,
     ) -> Result<Vec<serde_json::Value>, HostError> {
+        Ok(self.inspect_invitation(invitation).await?.0)
+    }
+
+    pub async fn inspect_invitation(
+        self: &Arc<Self>,
+        invitation: &PeerInvitation,
+    ) -> Result<(Vec<serde_json::Value>, Option<String>), HostError> {
         let offer = invitation.verified_offer()?;
         let pin = PeerPin::from_sha256(&offer.issuer.fingerprint_sha256)?;
-        let reports = self
-            .probe_invitation_endpoints(&offer.candidates, pin, false)
+        let (reports, alias) = self
+            .probe_invitation_endpoints(invitation, pin, false)
             .await?;
-        Ok(serialize_endpoint_reports(reports))
+        Ok((serialize_endpoint_reports(reports), alias))
     }
 
     #[cfg(test)]
@@ -2701,18 +2716,20 @@ impl PeerNetwork {
     ) -> Result<Vec<serde_json::Value>, HostError> {
         let offer = invitation.verified_offer()?;
         let pin = PeerPin::from_sha256(&offer.issuer.fingerprint_sha256)?;
-        let reports = self
-            .probe_invitation_endpoints(&offer.candidates, pin, true)
+        let (reports, _) = self
+            .probe_invitation_endpoints(invitation, pin, true)
             .await?;
         Ok(serialize_endpoint_reports(reports))
     }
 
     async fn probe_invitation_endpoints(
         self: &Arc<Self>,
-        candidates: &[SocketAddr],
+        invitation: &PeerInvitation,
         pin: PeerPin,
         allow_loopback: bool,
-    ) -> Result<Vec<InvitationEndpointReport>, HostError> {
+    ) -> Result<(Vec<InvitationEndpointReport>, Option<String>), HostError> {
+        let candidates = &invitation.offer.candidates;
+        let mut alias = None;
         let budget = Duration::from_secs(5);
         let budget_start = Instant::now();
         let mut reports = Vec::with_capacity(candidates.len().min(MAX_INVITATION_ENDPOINT_REPORTS));
@@ -2762,6 +2779,16 @@ impl PeerNetwork {
             let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
             match result {
                 Ok(channel) => {
+                    if alias.is_none() && channel.supports_signed_alias() {
+                        let time_left = budget.saturating_sub(budget_start.elapsed());
+                        let fetch = self.host.greet_over_transport(&self.owner, &channel);
+                        if let Ok(Ok(greeting)) =
+                            tokio::time::timeout(time_left.min(Duration::from_millis(700)), fetch).await
+                            && greeting.device_id == invitation.offer.issuer.device_id
+                        {
+                            alias = greeting.effective_alias;
+                        }
+                    }
                     let _ = channel.close().await;
                     push_endpoint_report(
                         &mut reports,
@@ -2787,7 +2814,7 @@ impl PeerNetwork {
                 }
             }
         }
-        Ok(reports)
+        Ok((reports, alias))
     }
     pub async fn sync_now(
         self: &Arc<Self>,

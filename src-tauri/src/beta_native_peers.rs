@@ -60,6 +60,8 @@ pub(super) struct Inspection {
     profile_id: ProfileId,
     profile_name: String,
     issuer_device_id: DeviceId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issuer_alias: Option<String>,
     fingerprint_sha256: String,
     expires_at_ms: i64,
     compatible: bool,
@@ -377,15 +379,16 @@ pub(super) async fn beta_peer_inspect_invitation(
         Ok((invite, replacement))
     })
     .await?;
-    let endpoints = state
+    let (endpoints, issuer_alias) = state
         .peers
-        .inspect_invitation_endpoint_reports(&invite)
+        .inspect_invitation(&invite)
         .await
         .map_err(Failure::from)?;
     Ok(Inspection {
         profile_id: invite.offer.profile_id,
         profile_name: invite.offer.profile_name.clone(),
         issuer_device_id: invite.offer.issuer.device_id,
+        issuer_alias,
         fingerprint_sha256: invite.offer.issuer.fingerprint_sha256.clone(),
         expires_at_ms: invite.offer.expires_at_unix_ms,
         compatible: compatible_offer(invite.offer.schema, &invite.offer.protocol),
@@ -546,6 +549,7 @@ pub(super) async fn beta_peer_greet_address(
     Ok(GreetingView {
         address: address.to_string(),
         device_id: greeting.device_id,
+        effective_alias: greeting.effective_alias,
         fingerprint_sha256: greeting.fingerprint_sha256,
         service_version: greeting.service_version,
         schema: greeting.schema,
@@ -556,6 +560,8 @@ pub(super) async fn beta_peer_greet_address(
 pub(super) struct GreetingView {
     address: String,
     device_id: DeviceId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_alias: Option<String>,
     fingerprint_sha256: String,
     service_version: String,
     schema: i64,
@@ -928,6 +934,26 @@ pub(super) async fn beta_peer_original_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn greeting_exposes_the_name_but_no_profile_and_accepts_legacy_peers() {
+        let mut greeting = GreetingView {
+            address: "192.0.2.1:43344".into(),
+            device_id: DeviceId::new(),
+            effective_alias: Some("Study PC".into()),
+            fingerprint_sha256: "a".repeat(64),
+            service_version: "v2".into(),
+            schema: 11,
+        };
+        let view = serde_json::to_value(&greeting).unwrap();
+        assert_eq!(view["effective_alias"], "Study PC");
+        assert!(view.get("profile_id").is_none());
+        greeting.effective_alias = None;
+        let legacy = serde_json::to_value(&greeting).unwrap();
+        assert!(legacy.get("effective_alias").is_none());
+        assert_eq!(legacy["device_id"], view["device_id"]);
+        assert_eq!(legacy["fingerprint_sha256"], view["fingerprint_sha256"]);
+    }
+
     #[test]
     fn retry_claim_is_stable_but_a_new_invitation_is_distinct() {
         let device = DeviceId::new();

@@ -14,7 +14,7 @@ import { useBetaViewActive } from './view-activity';
 import { errorMessage } from './drafts';
 import { useBetaDateDisplayMode } from './preferences';
 import { BetaPeerJoinError, joinFailureEndpointReports } from './peers-client';
-import type { BetaNearbyCandidate, BetaInvitation, BetaInvitationEndpointReport, BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPairingRepair, BetaPeer, BetaPeerGreeting, BetaPeerStatus, BetaPeersClient, BetaReceivedInvitation, BetaScanScope } from './peers-client';
+import type { BetaEnvironmentAlias, BetaNearbyCandidate, BetaInvitation, BetaInvitationEndpointReport, BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPairingRepair, BetaPeer, BetaPeerGreeting, BetaPeerStatus, BetaPeersClient, BetaReceivedInvitation, BetaScanScope } from './peers-client';
 import { BetaNearbyDevices } from './NearbyDeviceCandidates';
 import { BetaDeviceName } from './BetaDeviceName';
 import { BetaEnvironmentAliasSetting } from './BetaEnvironmentAliasSetting';
@@ -80,10 +80,10 @@ function peerAliasState(peer: BetaPeer): string {
   if (peer.alias_verification === 'confirmed') {
     const at = peer.alias_confirmed_at_ms === null
       ? ''
-      : `，上次确认 ${new Date(peer.alias_confirmed_at_ms).toLocaleString()}`;
-    return `名称与设备身份已通过完整同步确认${at}`;
+      : `，确认于 ${new Date(peer.alias_confirmed_at_ms).toLocaleString()}`;
+    return `名称与配对身份一致${at}`;
   }
-  if (peer.alias_verification === 'signed') return '名称签名有效，尚未通过下一次完整同步确认';
+  if (peer.alias_verification === 'signed') return '名称签名有效，等待与配对设备核对';
   return '尚未收到签名名称，当前显示稳定短标识';
 }
 const ENDPOINT_DISPOSITION_LABEL: Record<BetaInvitationEndpointReport['disposition'], string> = {
@@ -209,10 +209,19 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   readClipboardText?: () => Promise<string>;
 }) {
   const scope = useMemo(() => ({ peers, profileId, runtimeId, deviceId }), [peers, profileId, runtimeId, deviceId]);
-  const names=useBetaDeviceNames(deviceId),peerLabel=(peer:BetaPeer)=>names.label(peer.device_id);
+  const names = useBetaDeviceNames(deviceId);
+  const [localAlias, setLocalAlias] = useState<BetaEnvironmentAlias | null>(null);
+  const localName = names.label(deviceId, localAlias?.device_id === deviceId ? localAlias.effective_alias : undefined);
+  const peerLabel = (peer: BetaPeer) => names.label(peer.device_id, peer.effective_alias);
   const currentScope = useRef(scope); currentScope.current = scope;
   const lifecycle = useRef<Life | null>(null);
   const [status, setStatus] = useState<BetaPeerStatus | null>(null);
+  function publicName(id: string, fingerprint: string, alias?: string | null) {
+    const member = status?.peers.find(peer => peer.device_id === id && peer.fingerprint_sha256 === fingerprint
+      && peer.member_state === 'ready' && !peer.member_issue);
+    if (member) return names.label(id, alias ?? member.effective_alias);
+    return alias ?? `外心 ${id.slice(0, 8)}`;
+  }
   const [statusReadAt, setStatusReadAt] = useState<number | null>(null);
   const [syncRequests, setSyncRequests] = useState<Record<string, ManualSyncRequest>>({});
   const greetingRevision = useRef(0);
@@ -375,10 +384,8 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   }
   /** The direct path: one click on a discovered device hands it the invitation.
    * The click is the authorization; the recipient still confirms on its side. */
-  async function sendDirectInvitation(life: Life, selection: NearbySelection) {
+  async function sendDirectInvitation(life: Life, selection: NearbySelection, candidate: { fingerprint_sha256: string; effective_alias?: string }) {
     if (!peers?.sendInvitation || !profileId) return;
-    const candidate = nearbyCandidate;
-    if (!candidate) return;
     setSendingTo(selection.device_id);
     try {
       const invitation = await peers.sendInvitation(
@@ -394,7 +401,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
       setCreated(invitation);
       await copyInvitation(life, invitation, true);
       if (!isCurrent(life)) return;
-      setNotice(`邀请已直接送达 ${candidate.effective_alias}；对方确认后才会建立同步。`);
+      setNotice(`邀请已直接送达 ${publicName(selection.device_id, candidate.fingerprint_sha256, candidate.effective_alias)}；对方确认后才会建立同步。`);
       await refreshNearby(life);
     } finally {
       if (isCurrent(life)) setSendingTo(null);
@@ -417,6 +424,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
   }
   async function acceptReceived(life: Life, invitationId: string) {
     if (!peers?.acceptReceivedInvitation) return;
+    const sender = received.find(item => item.invitation_id === invitationId);
     const invitation = await peers.acceptReceivedInvitation(invitationId);
     if (!isCurrent(life)) return;
     // Hand the text to the ordinary inspect path; joining still needs the
@@ -429,7 +437,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
     setPendingJoin(null);
     setNearbySelection(null); setNearbyCandidate(null); setScanSelection(null); setDialAddress(''); setShowDialAddress(false);
     await refreshReceived(life);
-    await inspectInvitationText(life, invitation.invitation_text, revision);
+    await inspectInvitationText(life, invitation.invitation_text, revision, sender);
     if (isCurrent(life) && revision === inputRevision.current) {
       setNotice('已接受这份邀请的文字；成员资格尚未接受，加入仍需单独确认。');
     }
@@ -478,7 +486,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
     const life = lifecycle.current;
     if (life) void loadScanScopes(life);
   }
-  async function inspectInvitationText(life: Life, text: string, revision: number) {
+  async function inspectInvitationText(life: Life, text: string, revision: number, sender?: BetaReceivedInvitation) {
     let result: BetaInvitationPreview;
     try { result = await peers!.inspectInvitation(text.trim()); }
     catch (failure) {
@@ -489,6 +497,10 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
     if (nearbySelection && nearbySelection.device_id !== result.issuer_device_id) {
       setNearbySelection(null); setDialAddress(''); setShowDialAddress(false);
       setNotice('所选候选设备与完整邀请的身份不一致，已清除候选地址。');
+    }
+    if (!result.issuer_alias && sender?.sender_alias && sender.sender_device_id === result.issuer_device_id
+      && sender.sender_fingerprint_sha256 === result.fingerprint_sha256) {
+      result = { ...result, issuer_alias: sender.sender_alias };
     }
     setPreview(result);
     setJoinFailure(null);
@@ -858,7 +870,8 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
         {status && <details className="px-4 pb-4 text-xs text-muted"><summary className="cursor-pointer">本机设备与同步地址</summary><dl className="mt-3 space-y-3 select-text"><div><dt>设备身份</dt><dd className="break-all">{status.device_id}</dd></div><div><dt>当前同步地址</dt><dd data-testid="beta-local-sync-addresses" className="mt-1 space-y-1 break-all">{status.local_addresses.length ? status.local_addresses.map(address => <p key={address}>{address}</p>) : status.network_enabled ? '尚未确认可用的同步地址' : '设备同步已关闭'}</dd></div></dl><p className="mt-3">这些地址供已授权设备连接；本机 HTTP 服务地址可在「当下」标题上方查看。</p></details>}
       </SettingsSection>
       {!!status?.peers.length && <PeerTopology
-        localLabel={`本机 · ${names.label(deviceId)}`}
+        localLabel={localName === '本机' ? localName : `本机 · ${localName}`}
+        peerLabel={peerLabel}
         peers={status.peers} now={now} paused={!status.network_enabled} stale={!!statusError}
         onSelect={id => {
           const card = peerCards.current.get(id);
@@ -866,7 +879,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
           card?.scrollIntoView?.({ block: 'start' });
         }}
       />}
-      <BetaEnvironmentAliasSetting peers={peers} deviceId={deviceId} copyText={copyText}/>
+      <BetaEnvironmentAliasSetting peers={peers} deviceId={deviceId} onAlias={setLocalAlias} copyText={copyText}/>
       <SettingsSection title="潜在设备">
         <div className="space-y-3 px-4 pb-4">
           <p className="text-xs leading-relaxed text-secondary">
@@ -923,7 +936,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
           {peers.greetAddress && <div className="space-y-2 rounded-lg border border-border-card p-3" data-testid="beta-greet-address">
             <label htmlFor="beta-greet-address" className="text-xs font-medium text-foreground">按地址查找设备</label>
             <p className="text-xs leading-relaxed text-secondary">
-              局域网广播穿不过 EasyTier、VPN 这类覆盖网，所以那边的设备不会被「附近」发现。直接填写它的同步地址，外心会问它是谁；这一步只读取身份，不建立任何授权。
+              附近没有找到设备时，填写对方的同步地址即可查看设备名称和身份。查找不会授权访问档案。
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Input id="beta-greet-address" value={typedAddress} maxLength={64} placeholder="设备 IP:端口，如 10.137.0.2:43344"
@@ -938,18 +951,12 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
             </div>
             {greetingError && <p role="alert" className="text-xs leading-relaxed text-destructive">{greetingError}</p>}
             {greeting && <div className="space-y-1 rounded-lg border border-border-card p-2" data-testid="beta-greeting-result">
+              <p className="break-words text-sm font-medium text-foreground">{publicName(greeting.device_id, greeting.fingerprint_sha256, greeting.effective_alias)}</p>
               <p className="break-all font-mono text-[11px] text-secondary">{greeting.address} · Beta Peer Transport {greeting.service_version}</p>
-              <p className="break-all text-[11px] text-secondary">设备身份 {greeting.device_id}</p>
               <p className="break-all text-[11px] text-secondary">TLS 指纹 {greeting.fingerprint_sha256.slice(0, 16)}…</p>
+              <details className="text-xs text-muted"><summary className="cursor-pointer">设备身份</summary><p className="break-all">{greeting.device_id}</p><p className="break-all">{greeting.fingerprint_sha256}</p></details>
               {profileId && peers.sendInvitation ? <Button variant="outline" size="sm" className="min-h-9" disabled={!!operation || !!sendingTo}
-                onClick={() => void perform('send', async life => {
-                  const invitation = await peers.sendInvitation!(profileId, greeting.device_id, greeting.fingerprint_sha256, greeting.address);
-                  if (!isCurrent(life)) return;
-                  setCreated(invitation);
-                  await copyInvitation(life, invitation, true);
-                  if (!isCurrent(life)) return;
-                  setNotice('邀请已直接送达该地址；对方确认后才会建立同步。');
-                })}><Send size={14}/>向此设备发出邀请</Button>
+                onClick={() => void perform('send', life => sendDirectInvitation(life, greeting, greeting))}><Send size={14}/>向此设备发出邀请</Button>
                 : <p className="text-xs leading-relaxed text-secondary">{profileId ? '此版本的本机服务只支持生成邀请后手动发送。' : '先创建或加入一个档案，才能邀请其他设备。'}</p>}
             </div>}
           </div>}
@@ -997,10 +1004,19 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
                   <ul aria-label="Beta 对等传输候选" className="space-y-1">
                     {scan.peer_transport_candidates.map(candidate => {
                       const adopted = dialAddress.trim() === candidate.address;
+                      const id = candidate.device_id;
+                      const name = id && publicName(id, candidate.fingerprint_sha256, candidate.effective_alias);
                       return (
                       <li key={candidate.address} className="space-y-1 text-xs">
+                        {name && <p className="break-words text-sm font-medium text-foreground">{name}</p>}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="min-w-0 break-all font-mono text-secondary">{candidate.address} · Beta Peer Transport {candidate.service_version} · TLS 指纹 {candidate.fingerprint_sha256.slice(0, 12)}…</span>
+                          {id && id !== deviceId && profileId && peers.sendInvitation &&
+                            <Button variant="outline" size="sm" disabled={!!operation || !!sendingTo}
+                              aria-label={`邀请 ${name} ${candidate.address}`}
+                              onClick={() => void perform('send', life => sendDirectInvitation(life, {device_id:id,address:candidate.address}, candidate))}>
+                              <Send size={14}/>发出邀请
+                            </Button>}
                           <Button variant={adopted ? 'default' : 'outline'} size="sm" disabled={!!operation}
                             aria-pressed={adopted}
                             onClick={() => selectScannedAddress(candidate.address, candidate.fingerprint_sha256)}>
@@ -1091,11 +1107,11 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
               : `已选中设备 ${nearbySelection.device_id} · ${nearbySelection.address}。`}
           </p>
           <div className="flex flex-wrap gap-2">
-            {profileId && peers.sendInvitation && <Button
+            {profileId && peers.sendInvitation && nearbyCandidate && <Button
               data-testid="beta-send-invitation"
               className="min-h-11"
               disabled={!!operation || !!sendingTo}
-              onClick={() => void perform('send', life => sendDirectInvitation(life, nearbySelection))}
+              onClick={() => void perform('send', life => sendDirectInvitation(life, nearbySelection, nearbyCandidate))}
             >
               <Send size={14}/>{sendingTo ? '正在送达…' : '发出邀请'}
             </Button>}
@@ -1202,9 +1218,9 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
             <ul role="list" aria-label="收到的邀请" className="space-y-2">
               {received.map(item => <li key={item.invitation_id} data-testid={`beta-received-${item.invitation_id}`} className="space-y-2 rounded-lg bg-surface p-2">
                 <div className="min-w-0">
-                  <p className="break-words text-sm font-medium text-foreground">{item.sender_alias ?? item.profile_name}</p>
+                  <p className="break-words text-sm font-medium text-foreground">{publicName(item.sender_device_id, item.sender_fingerprint_sha256, item.sender_alias)}</p>
                   <p className="mt-1 text-xs text-secondary">邀请加入「{item.profile_name}」 · 有效至 {new Date(item.expires_at_unix_ms).toLocaleString()}</p>
-                  <p className="mt-1 text-xs text-secondary">来自 {names.label(item.sender_device_id)} · 收到于 {new Date(item.received_at_ms).toLocaleString()}</p>
+                  <p className="mt-1 text-xs text-secondary">收到于 {new Date(item.received_at_ms).toLocaleString()}</p>
                   <details className="mt-1 text-xs text-muted"><summary className="cursor-pointer">身份与指纹</summary><dl className="mt-1 space-y-1"><div><dt>设备身份</dt><dd className="break-all font-mono">{item.sender_device_id}</dd></div><div><dt>身份指纹</dt><dd className="break-all font-mono">{item.sender_fingerprint_sha256}</dd></div></dl></details>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -1251,6 +1267,10 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
           {clipboardReadError && <p role="alert" className="text-sm text-destructive">{clipboardReadError}</p>}
           {preview && <div className="space-y-3 rounded-xl bg-surface p-3 text-sm">
             <p className="font-medium text-foreground">加入「{preview.profile_name}」</p>
+            <p className="break-words font-medium text-foreground">来自 {publicName(preview.issuer_device_id, preview.fingerprint_sha256, preview.issuer_alias)}</p>
+            <details className="text-xs text-muted"><summary className="cursor-pointer">TLS 指纹 {preview.fingerprint_sha256.slice(0, 16)}…</summary>
+              <p className="break-all">设备身份 {preview.issuer_device_id}</p><p className="break-all">{preview.fingerprint_sha256}</p>
+            </details>
             <p className="text-xs leading-relaxed text-secondary">{profileId && profileId !== preview.profile_id ? `当前「${profileName}」会保留，加入确认后才切换档案。` : '加入成功后才会进入同步阶段；记录与原件是否完成以设备卡的最后确认为准。'}</p>
             {preview.requires_replacement && <p className="text-xs leading-relaxed text-secondary">这次确认会替换原连接授权，保留档案和已保存记录。旧连接的请求将不再继续。</p>}
             <p className="text-xs text-muted">有效期至 {new Date(preview.expires_at_ms).toLocaleString()}</p>
@@ -1296,6 +1316,7 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
       </SettingsSection>
       {status && <SettingsSection title="已授权设备">
         {status.peers.length === 0 ? <p className="px-4 py-4 text-sm text-secondary">还没有其他设备加入。</p> : status.peers.map((peer, index) => {
+          const label = peerLabel(peer);
           const manual = syncRequestFor(peer);
           const syncDisabled = !!operation || !!statusError || !status.network_enabled || (!!manual && !manual.outcome)
             || peer.member_state !== 'ready' || peer.connection_state === 'connecting' || peer.connection_state === 'syncing';
@@ -1305,25 +1326,26 @@ export function BetaPeersPage({ peers, profileId, profileName, runtimeId, device
           return <div key={`${profileId}:${peer.device_id}:${peer.fingerprint_sha256}:${peer.member_generation}`}>
           {index > 0 && <Divider/>}
           <div className="scroll-mt-3 space-y-2 px-4 py-4 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            role="region" tabIndex={-1} aria-label={`${peer.effective_alias} 的同步与恢复操作`}
+            role="region" tabIndex={-1} aria-label={`${label} 的同步与恢复操作`}
             ref={node => { if (node) peerCards.current.set(peer.device_id, node); else peerCards.current.delete(peer.device_id); }}>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0 flex-1 basis-36">
-                <h3 className="break-all text-base font-semibold text-foreground">{peer.effective_alias}</h3>
+                <h3 className="break-all text-base font-semibold text-foreground">{label}</h3>
+                {label !== peer.effective_alias && <p className="break-words text-xs text-secondary">设备名称 {peer.effective_alias}</p>}
                 <p className="mt-1 text-sm text-foreground">{peerState(peer, status.network_enabled, !!statusError)}</p>
                 <p className="mt-1 text-xs text-secondary">{membershipState(peer)}</p>
               </div>
               <Button variant="outline" size="sm" className="min-h-10 shrink-0" disabled={syncDisabled}
                 onClick={() => void requestSync(peer)}>立即同步</Button>
             </div>
-            <p className="text-xs text-secondary">本机备注：<BetaDeviceName localDeviceId={deviceId} deviceId={peer.device_id}/></p>
+            <p className="text-xs text-secondary">本机备注：<BetaDeviceName localDeviceId={deviceId} deviceId={peer.device_id} alias={peer.effective_alias}/></p>
             {failure && <p className="break-words rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{failure}</p>}
             {manual?.outcome === 'failed' ? <p role="status" className="text-xs text-secondary">上次手动请求：<span>{manual.error}</span> · {renderTime(manual.startedAt)}</p>
               : manual && !manual.outcome && <p role="status" className="text-xs text-secondary">同步请求处理中</p>}
             {!status.network_enabled && peer.member_state === 'ready' && <p className="text-xs text-secondary">设备同步已暂停。开启本页顶部的「设备同步」后可以重试。</p>}
-            <PeerStageTimeline peer={peer} renderTime={renderTime} paused={!status.network_enabled} stale={!!statusError} canUseAddress={canUseAddress}/>
+            <PeerStageTimeline peer={peer} label={label} renderTime={renderTime} paused={!status.network_enabled} stale={!!statusError} canUseAddress={canUseAddress}/>
             <PeerSyncDetails peer={peer} renderTime={renderTime} historical={!status.network_enabled || !!statusError}/>
-            {canUseAddress && <PeerSyncAddressInput label={peer.effective_alias} disabled={syncDisabled} onSync={address => requestSync(peer, address)}/>}
+            {canUseAddress && <PeerSyncAddressInput label={label} disabled={syncDisabled} onSync={address => requestSync(peer, address)}/>}
             <PeerAddressList
               peerDeviceId={peer.device_id}
               fingerprint={peer.fingerprint_sha256}

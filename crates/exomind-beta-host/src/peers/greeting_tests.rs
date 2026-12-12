@@ -45,6 +45,8 @@ async fn a_typed_address_greets_with_the_answering_device_identity() {
     let (b, ob) = host_at(&b_root);
     let listener = listener(&b, &ob).await;
     let expected = b.device_identity(&ob).unwrap();
+    b.set_environment_alias(&ob, Some("随身平板".into()))
+        .unwrap();
     let addr = listener.addr();
     let server = spawn_greeting_server(b.clone(), ob.clone(), listener);
 
@@ -62,6 +64,9 @@ async fn a_typed_address_greets_with_the_answering_device_identity() {
         "the fingerprint shown to the user must be the key the channel proved"
     );
     assert_eq!(greeting.service_version, "v2");
+    assert_eq!(greeting.effective_alias.as_deref(), Some("随身平板"));
+    assert_eq!(greeting.listen_port, addr.port());
+    assert!(a.peer_alias_claims(&oa).unwrap().is_empty());
 
     server.await.unwrap();
     stop(a).await;

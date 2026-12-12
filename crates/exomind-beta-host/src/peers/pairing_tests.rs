@@ -148,14 +148,20 @@ async fn real_tls_claim_ready_and_final_ack_loss_recover_after_both_hosts_restar
         };
         if fault != "claim_reply" {
             let confirmation = b.accept_peer_claim_verified(&client, &receipt).unwrap();
-            send(&client, &Request::Confirm { confirmation })
-                .await
-                .unwrap();
+            send(
+                &client,
+                &Request::Confirm {
+                    confirmation,
+                    alias: None,
+                },
+            )
+            .await
+            .unwrap();
             // The issuer has durably reached ready, but its last response is
             // either not applied, or the final observation acknowledgement is
             // lost after the joiner durably applies it.
             let ready = match read::<Response>(&client).await.unwrap() {
-                Response::Ready { receipt } => receipt,
+                Response::Ready { receipt, .. } => receipt,
                 _ => panic!("expected fixed ready receipt"),
             };
             if fault == "finished_ack" {

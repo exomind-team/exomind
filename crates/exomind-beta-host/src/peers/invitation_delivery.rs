@@ -43,6 +43,8 @@ struct InvitationDelivery {
     invitation_id: Uuid,
     expires_at_unix_ms: i64,
     sender_device_id: DeviceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias: Option<serde_json::Value>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +206,7 @@ impl BetaHost {
             invitation_id: offer.invitation_id,
             expires_at_unix_ms: offer.expires_at_unix_ms,
             sender_device_id: sender,
+            alias: channel.signed_alias(),
         };
         if delivery.invitation_text.len() > MAX_INVITATION_TEXT_BYTES {
             return Err(HostError::PayloadTooLarge);
@@ -282,17 +285,17 @@ impl BetaHost {
         // self-reported in the offer, and only the pin was authenticated by the
         // channel. Keying on the id would let a device with a fresh key claim a
         // known id and have this row show that device's old alias.
-        let alias = self
-            .peer_alias_claims(owner)
-            .ok()
-            .and_then(|claims| {
-                claims
-                    .into_iter()
-                    .find(|((device, pin), _)| {
-                        *device == offer.issuer.device_id
-                            && pin == &offer.issuer.fingerprint_sha256
-                    })
-                    .map(|(_, claim)| claim.effective_alias)
+        let alias = channel
+            .invitation_alias(offer.issuer.device_id, delivery.alias.as_ref())
+            .or_else(|| {
+                self.peer_alias_claim(
+                    owner,
+                    offer.issuer.device_id,
+                    &offer.issuer.fingerprint_sha256,
+                )
+                .ok()
+                .flatten()
+                .map(|claim| claim.effective_alias)
             });
         let entry = InboxEntry {
             view: ReceivedInvitation {

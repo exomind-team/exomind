@@ -75,7 +75,7 @@ import { BetaAudioRecordingController } from './beta-audio-recording';
 import { BetaAudioRecorder } from './BetaAudioRecorder';
 import { BetaCaptureTagsEditor, BetaRecordCorrectionDialog, BetaRecordTagFilter } from './BetaRecordOrganization';
 import { BetaRecordCorrectionOwner } from './record-correction-owner';
-import { useBetaDeviceNames } from './device-names';
+import { DeviceAliases, DeviceNameSource, useBetaDeviceNames, useWorkspaceDeviceAliases } from './device-names';
 import { BetaMessageLocationBoundary, BetaMessageReferenceDraft, type BetaMessageLocationNotice } from './BetaMessageActions';
 import { locateBetaMessageReference } from './beta-message-locator';
 import { buildBetaMessageReferenceUri, insertBetaMessageReference, removeBetaMessageReference } from './message-references';
@@ -351,7 +351,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   return <><BetaAppShell section={section} onSectionChange={setSection} profileName={profileName} onProfileClick={()=>setProfileDialog(true)}
     sync={<BetaPeersPage peers={peers} visible={section==='sync'} profileId={profileId} profileName={profileName} runtimeId={status?.runtime_id??''} deviceId={status?.device_id??''} onJoined={joined} onEventsChanged={changed=>{if(changed===profileId)setEventRevision(value=>value+1);}}/>}
     settings={<BetaSettingsPage profileName={profileName} profileId={profileId} deviceId={status?.device_id??''} endpoint={endpoint} onManageProfile={()=>setProfileDialog(true)} summaryModel={client.summaryModel} onDisconnect={persistenceBusy?undefined:onDisconnect} visible={section==='settings'}/>}
-    now={<PageShell title="当下" hideHeader={!!status&&!!profileId} className="min-h-0 overflow-hidden" headerClassName="shrink-0" contentClassName="flex min-h-0 flex-1 flex-col overflow-hidden"
+    now={<DeviceNameSource.Provider value={peers}><PageShell title="当下" hideHeader={!!status&&!!profileId} className="min-h-0 overflow-hidden" headerClassName="shrink-0" contentClassName="flex min-h-0 flex-1 flex-col overflow-hidden"
     headerAction={<div className="flex max-w-[15rem] items-center gap-1">{status&&profileId&&<>
       <label className="sr-only" htmlFor="beta-profile">当前档案</label>
       <FieldSelect id="beta-profile" label="当前档案" className="max-w-36" value={profileId} disabled={!switchGuardReady||switching||creating} onValueChange={value=>{void changeProfile(value);}} options={profiles.map(profile=>({value:profile.profile_id,label:profileLabels.get(profile.profile_id)?.text??profile.display_name}))}/>
@@ -378,7 +378,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     {error && <div role="alert" className="flex items-center gap-2 px-5 py-3 text-sm text-destructive">{error}
       {!status && <Button variant="outline" onClick={() => setReload(value => value + 1)}>重新连接</Button>}</div>}
      {status && <DeviceWorkspace key={`${status.device_id}`} workspace={workspace} tools={workspaceTools} profileControl={profileControl} active={section==='now'} eventRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue.state} refreshShareHandoffs={shareQueue.refresh} deviceId={status.device_id} profileId={profileId} profiles={profiles} status={status} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor} onPersistenceBusy={setPersistenceBusy} prepareSwitch={prepareSwitch} deadlineLocation={deadlineLocation} onDeadlineLocated={(id,hint,attempt)=>{const waiter=locationWaiter.current;if(waiter?.id===id&&waiter.attempt===attempt)waiter.finish(undefined,hint);}} onConfigureSummary={()=>setSection('settings')} onOpenSettings={()=>setSection('settings')} onOpenProfileDialog={()=>setProfileDialog(true)} onOpenSync={()=>setSection('sync')} onReturnToProfile={target=>{void changeProfile(target);}} />}
-  </PageShell>}/><BetaProfileDialog open={profileDialog} onOpenChange={setProfileDialog} profiles={profiles} profileId={profileId} loading={loading} disabled={persistenceBusy||switching||!switchGuardReady} creating={creating} name={name} onNameChange={setName} onCreate={create} onSelect={changeProfile} error={error} archiveActions={<BetaProfileArchiveEntry client={client.profileArchives} profileId={profileId} profileName={profileName} onProfilesChanged={refreshArchiveProfiles} />}/></>;
+  </PageShell></DeviceNameSource.Provider>}/><BetaProfileDialog open={profileDialog} onOpenChange={setProfileDialog} profiles={profiles} profileId={profileId} loading={loading} disabled={persistenceBusy||switching||!switchGuardReady} creating={creating} name={name} onNameChange={setName} onCreate={create} onSelect={changeProfile} error={error} archiveActions={<BetaProfileArchiveEntry client={client.profileArchives} profileId={profileId} profileName={profileName} onProfilesChanged={refreshArchiveProfiles} />}/></>;
 }
 
 function DeviceWorkspace({ workspace, tools, profileControl, client, deviceId, profileId, profiles, status, sourceStore, intentJournal, intentPredecessor, onPersistenceBusy, prepareSwitch, active, eventRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onOpenSettings,onOpenProfileDialog,onReturnToProfile,shareHandoffs,shareQueue,refreshShareHandoffs }: { workspace: BetaWorkspacePresentation; tools?: ReactNode; profileControl?: ReactNode; client: BetaClient; deviceId: string; profileId: string; profiles:BetaProfile[]; status:BetaStatus; sourceStore?: FileSourceStore; intentJournal?:LocalIntentJournal; intentPredecessor?:IntentPredecessor; onPersistenceBusy:(busy:boolean)=>void; prepareSwitch:ProfileSwitchGuardGate; active:boolean;eventRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync:()=>void;onOpenSettings:()=>void;onOpenProfileDialog:()=>void;onReturnToProfile:(profileId:string)=>void;shareHandoffs:BetaShareHandoffsClient|null;shareQueue:BetaShareHandoffQueueSnapshot;refreshShareHandoffs:()=>Promise<void> }) {
@@ -519,7 +519,6 @@ async function readTimeline(client:BetaClient,profileId:string,query:BetaQuery,t
 }
 function ProfileWorkspace({ workspace, tools, profileControl, client, shareHandoffs, shareQueue, refreshShareHandoffs, status, controller, focus, deviceId,profileId,profileName,profileNameFor, visible, externalRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onOpenSettings,onOpenProfileDialog,onReturnToProfile,audioRecorder,correctionOwner,correctionOwnerError,addRecordedFile,intentJournal,summaryOwner }: { workspace: BetaWorkspacePresentation; tools?: ReactNode; profileControl?: ReactNode; client: BetaClient; shareHandoffs:BetaShareHandoffsClient|null; shareQueue:BetaShareHandoffQueueSnapshot; refreshShareHandoffs:()=>Promise<void>; status:BetaStatus; controller: BetaDraftController; focus:BetaTimeblockController|null; deviceId:string;profileId: string;profileName:string;profileNameFor:(profileId:string)=>string;visible:boolean;externalRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync:()=>void;onOpenSettings:()=>void;onOpenProfileDialog:()=>void;onReturnToProfile:(profileId:string)=>void;audioRecorder:BetaAudioRecordingController;correctionOwner:BetaRecordCorrectionOwner|null;correctionOwnerError:string;addRecordedFile:(profileId:string,file:File,sourceId:string)=>Promise<void>;intentJournal?:LocalIntentJournal;summaryOwner:MutableRefObject<SummaryTasksController|null> }) {
   const drafts = useSyncExternalStore(controller.subscribe, controller.snapshot);
-  const deviceNames=useBetaDeviceNames(deviceId);
   const { layout, change: changeLayout } = workspace;
   const [homeMode, setHomeMode] = useBetaHomeMode();
   const [nowDrawer, setNowDrawer] = useState<null | 'records' | 'timer'>(null);
@@ -572,6 +571,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const inputSendMode = useBetaInputSendMode();
   const desktopShell = useDesktopNavigation();
   const [page, setPage] = useState<BetaTimelinePage | null>(null);
+  const deviceAliases = useWorkspaceDeviceAliases(deviceId, status.runtime_id ?? '', profileId, recordsActive, page?.highwater);
+  const deviceNames = useBetaDeviceNames(deviceId, deviceAliases);
   const [timelineMode, setTimelineMode] = useState<'browse' | 'select-export'>('browse');  const pageRef=useRef(page);pageRef.current=page;
   const pageOwner=useRef<BetaTimelinePageOwner>({client,profileId,query:'',tag:'',mode:'all',from_ms:null,to_ms:null});
   const tagReturnView=useRef<TagReturnView|null>(null);
@@ -1152,7 +1153,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     onReturnToReadingPosition={()=>closeMessageLocation('reading')}
     onReturnToLatest={()=>closeMessageLocation('latest')}
   />:null;
-  return <div ref={dropRoot} data-beta-workspace className="beta-now-app relative"
+  return <DeviceAliases.Provider value={deviceAliases}><div ref={dropRoot} data-beta-workspace className="beta-now-app relative"
     onDragOver={event=>{if(workspaceActive&&Array.from(event.dataTransfer.types).includes('Files')){event.preventDefault();event.dataTransfer.dropEffect=client.originals?'copy':'none';}}}
     onDrop={event=>{
       const files=clipboardImageFiles(event.dataTransfer);if(!files.length)return;
@@ -1415,7 +1416,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
         ? null
         : <><BetaCaptureStatus state={captureStatus} confirmedAt={latestConfirmation?.confirmed_at_ms} message={preparingPreSendCurrent?.clipboardAttempt?'预发送排队 · 剪贴板读取中':clipboardBusy?'剪贴板读取中 · 可预发送':drafts.persistenceState==='pending'?'正在暂存记录草稿…':drafts.persistenceState==='failed'?'暂存失败，请保留窗口并重试':preparingPreSendCurrent?'预发送排队中；附件校验完成后提交，继续输入会取消':pending.some(item=>item.state==='pending'&&item.capture_attempted===false)?'上一条尚未提交；继续输入会取消预发送并恢复原文与附件':pending.some(item=>item.state==='pending')?'上一条已进入发送和回执确认；当前输入属于下一条记录':pending.length?'上一条提交仍待查证；当前输入不会改写原命令':currentCommitted ? '本机已保存' : hasDraftContent?'记录草稿已暂存 · 尚未提交':`${inputSendShortcutLabel(inputSendMode)} · 支持粘贴图片`}/>{latestConfirmation && <BetaDeliveryFeedback key={latestConfirmation.receipt.command_id} receipt={latestConfirmation.receipt}/>}</>}
     />
-  </div>;
+  </div></DeviceAliases.Provider>;
 }
 
 function formatBytes(bytes: number): string {

@@ -70,6 +70,7 @@ function syncLine(peer: BetaPeer, now: number): string {
 
 export function PeerTopology({
   localLabel,
+  peerLabel,
   peers,
   now,
   onSelect,
@@ -80,6 +81,7 @@ export function PeerTopology({
   paused?: boolean;
   stale?: boolean;
   localLabel: string;
+  peerLabel?: (peer: BetaPeer) => string;
   peers: readonly BetaPeer[];
   now: number;
   onSelect?: (deviceId: string) => void;
@@ -97,6 +99,7 @@ export function PeerTopology({
     <p className="text-xs font-medium text-secondary">设备关系 · 记录同步</p>
     <ul className="space-y-1" aria-label="设备拓扑">
       {peers.map(peer => {
+        const label = peerLabel?.(peer) ?? peer.effective_alias;
         const kind = stale ? 'stale' : paused && peer.member_state !== 'revoked' ? 'paused' : peerEdge(peer);
         const open = expanded === peer.device_id;
         return <li key={peer.device_id} className="space-y-1">
@@ -106,13 +109,13 @@ export function PeerTopology({
             <span className={EDGE_TONE[kind]}>{EDGE_LABEL[kind]}</span>
             <button type="button" className="min-h-9 min-w-0 break-all rounded px-1 text-left font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               aria-expanded={open}
-              aria-label={`${open ? '收起' : '展开'} ${peer.effective_alias} 的连接阶段`}
+              aria-label={`${open ? '收起' : '展开'} ${label} 的连接阶段`}
               onClick={() => select(peer.device_id)}>
-              {peer.effective_alias}
+              {label}
             </button>
             <span className="text-muted">{syncLine(peer, now)}</span>
             {onSelect && <Button type="button" variant="ghost" size="sm" className="min-h-9 shrink-0 gap-1 px-2"
-              aria-label={`查看 ${peer.effective_alias} 的同步与恢复操作`} onClick={() => onSelect(peer.device_id)}>
+              aria-label={`查看 ${label} 的同步与恢复操作`} onClick={() => onSelect(peer.device_id)}>
               查看设备<ArrowRight size={14} aria-hidden="true"/>
             </Button>}
           </p>

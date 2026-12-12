@@ -107,29 +107,27 @@ impl Replica {
             .host
             .native_human_session(&self.owner, profile)
             .unwrap();
-        let page = self
-            .host
-            .events_page(
-                &human,
-                profile,
-                &EventQuery {
-                    limit: 100,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let count = page.items.len();
-        let events = page
-            .items
-            .into_iter()
-            .map(|event| event.event_id)
-            .collect::<HashSet<_>>();
-        assert_eq!(
-            events.len(),
-            count,
-            "a replica must not store a record twice"
-        );
-        events
+        let mut query = EventQuery::default();
+        let mut events = HashSet::new();
+        loop {
+            let page = self.host.events_page(&human, profile, &query).unwrap();
+            query.through.get_or_insert(page.highwater);
+            for event in page.items {
+                assert!(events.insert(event.event_id), "duplicate replicated event");
+            }
+            let Some(before) = page.next_before else {
+                return events;
+            };
+            assert!(query.before.is_none_or(|previous| before < previous));
+            query.before = Some(before);
+        }
+    }
+
+    fn inventory(&self, profile: ProfileId) -> Vec<exomind_core::OriginSnapshot> {
+        let state = self.host.active_state().unwrap();
+        let core = &crate::resources(&state).unwrap().core;
+        let reader = core.local_human(profile).unwrap();
+        core.origin_inventory(&reader, profile, 3).unwrap()
     }
 
     fn timer_action(&self, profile: ProfileId, action: TimeblockAction) {
@@ -310,6 +308,11 @@ async fn direct_invitation(
     );
     let inbox = PeerNetwork::new(joiner.host.clone(), joiner.owner.clone()).unwrap();
     assert_eq!(inbox.received_invitations().len(), 1);
+    let advertised = issuer.host.environment_alias(&issuer.owner).unwrap();
+    assert_eq!(
+        inbox.received_invitations()[0].sender_alias,
+        Some(advertised.effective_alias)
+    );
     let invitation = serde_json::from_str(
         &inbox
             .take_received_invitation(invite.offer.invitation_id)
@@ -572,6 +575,117 @@ async fn a_new_pairing_syncs_without_discovery_or_a_manual_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_names_travel_with_an_invitation_and_pairing_without_udp() {
+    let mut desktop = Replica::new("192.0.2.91:43344");
+    let mut phone = Replica::new("192.0.2.92:43344");
+    let profile = ProfileId::new();
+    desktop
+        .host
+        .provision_profile(&desktop.owner, profile, "Name propagation")
+        .unwrap();
+    desktop
+        .host
+        .set_environment_alias(&desktop.owner, Some("Study PC".into()))
+        .unwrap();
+    phone
+        .host
+        .set_environment_alias(&phone.owner, Some("Travel phone".into()))
+        .unwrap();
+    let invitation = direct_invitation(&desktop, &phone, profile).await;
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    let link = test_transport::DialTable::install(&phone.host, phone.address);
+    link.serve(desktop.address, &desktop.host, &desktop.owner);
+    let (reports, preview) = network.inspect_invitation(&invitation).await.unwrap();
+    assert_eq!(reports[0]["disposition"], "reachable");
+    assert_eq!(preview.as_deref(), Some("Study PC"));
+    let claims = phone.host.peer_alias_claims(&phone.owner).unwrap();
+    assert!(claims.is_empty());
+    assert!(phone.host.peer_routes(&phone.owner).unwrap().is_empty());
+    assert!(phone.host.profiles(&phone.owner).unwrap().is_empty());
+    let revoked = desktop.invite(profile);
+    let revoked_id = revoked.offer.invitation_id;
+    desktop
+        .host
+        .revoke_peer_invitation(&desktop.owner, revoked_id)
+        .unwrap();
+    let (reports, preview) = network.inspect_invitation(&revoked).await.unwrap();
+    assert_eq!(reports[0]["disposition"], "reachable");
+    assert_eq!(preview.as_deref(), Some("Study PC"));
+    let revoked_status = desktop
+        .host
+        .peer_invitation_status(&desktop.owner, revoked_id)
+        .unwrap();
+    assert_eq!(revoked_status.state, PeerInvitationState::Revoked);
+    link.drain().await;
+    join(&phone, &desktop, &invitation).await;
+    let desktop_network = PeerNetwork::new(desktop.host.clone(), desktop.owner.clone()).unwrap();
+    let after_join = network.status(profile).unwrap();
+    assert_eq!(after_join.peers[0].effective_alias, "Study PC");
+    assert_eq!(after_join.peers[0].alias_verification, "confirmed");
+    assert!(after_join.peers[0].last_exchange.is_none());
+    let record = desktop.record(profile, "Name check");
+    sync(&phone, &desktop, profile).await;
+    assert_eq!(phone.facts(profile), HashSet::from([record]));
+    let after_sync = network.status(profile).unwrap();
+    let remote = desktop_network.status(profile).unwrap();
+    assert_eq!(after_sync.peers[0].effective_alias, "Study PC");
+    assert_eq!(remote.peers[0].effective_alias, "Travel phone");
+    drop(network);
+    drop(desktop_network);
+    phone.restart_at("192.0.2.92:43344").await;
+    desktop.restart_at("192.0.2.91:43344").await;
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    let desktop_network = PeerNetwork::new(desktop.host.clone(), desktop.owner.clone()).unwrap();
+    let persisted = network.status(profile).unwrap();
+    let remote = desktop_network.status(profile).unwrap();
+    assert_eq!(persisted.peers[0].effective_alias, "Study PC");
+    assert_eq!(persisted.peers[0].alias_verification, "confirmed");
+    assert_eq!(remote.peers[0].alias_verification, "confirmed");
+    desktop
+        .host
+        .set_environment_alias(&desktop.owner, Some("New PC".into()))
+        .unwrap();
+    phone
+        .host
+        .set_environment_alias(&phone.owner, Some("New phone".into()))
+        .unwrap();
+    let (client, server, link) = phone
+        .dial(desktop.address, &desktop, Some(desktop.pin()))
+        .await
+        .unwrap();
+    let mut forged = server.signed_alias().unwrap();
+    let wrong_device = client.invitation_alias(phone.host.device_id, Some(&forged));
+    let wrong_pin = server.invitation_alias(desktop.host.device_id, Some(&forged));
+    assert!(wrong_device.is_none());
+    assert!(wrong_pin.is_none());
+    forged["effective_alias"] = "Forged".into();
+    let tampered = client.invitation_alias(desktop.host.device_id, Some(&forged));
+    assert!(tampered.is_none());
+    let (probe, served) = tokio::join!(
+        phone.host.probe_peer_over_transport(
+            &phone.owner,
+            profile,
+            desktop.host.device_id,
+            client,
+            phone.address.port()
+        ),
+        desktop.host.accept_peer_service(&desktop.owner, server)
+    );
+    probe.unwrap();
+    served.unwrap();
+    link.disconnect().await;
+    let renamed = network.status(profile).unwrap();
+    let remote = desktop_network.status(profile).unwrap();
+    assert_eq!(renamed.peers[0].effective_alias, "New PC");
+    assert_eq!(remote.peers[0].effective_alias, "New phone");
+    assert_eq!(renamed.peers[0].alias_verification, "confirmed");
+    assert_eq!(phone.facts(profile), HashSet::from([record]));
+    for device in [&desktop, &phone] {
+        device.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_finished_is_acknowledged_by_automatic_sync_without_replaying_join() {
     let desktop = Replica::new("192.0.2.73:43344");
     let phone = Replica::new("192.0.2.74:43344");
@@ -761,6 +875,106 @@ async fn a_ready_pairing_with_a_missing_route_recovers_bidirectional_sync() {
             device.facts(profile),
             HashSet::from([from_desktop, from_phone])
         );
+        device.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_hosts_catch_up_concurrent_offline_batches_after_restart_without_manual_sync() {
+    let mut desktop = Replica::new("192.0.2.81:43344");
+    let mut phone = Replica::new("192.0.2.82:43344");
+    let mut tablet = Replica::new("192.0.2.83:43344");
+    let profile = ProfileId::new();
+    desktop
+        .host
+        .provision_profile(&desktop.owner, profile, "Offline batches")
+        .unwrap();
+    join(&phone, &desktop, &desktop.invite(profile)).await;
+    join(&tablet, &desktop, &desktop.invite(profile)).await;
+
+    let mut expected = HashSet::new();
+    for round in 1..=2 {
+        let [first, later] = if round == 1 {
+            [&phone, &tablet]
+        } else {
+            [&tablet, &phone]
+        };
+        let devices = [&desktop, first, later];
+        let links = [first, later].map(|device| {
+            let link = test_transport::DialTable::install(&device.host, device.address);
+            let network = PeerNetwork::new(device.host.clone(), device.owner.clone()).unwrap();
+            (link, network)
+        });
+        for (_, network) in &links {
+            if round == 1 {
+                network.set_enabled(true).await.unwrap();
+            } else {
+                network.restore().await.unwrap();
+            }
+        }
+        let batches = std::thread::scope(|scope| {
+            let batches = devices.map(|device| {
+                scope.spawn(move || {
+                    (0..64)
+                        .map(|index| device.record(profile, &format!("Batch {round} / {index}")))
+                        .collect::<Vec<_>>()
+                })
+            });
+            batches.map(|batch| batch.join().unwrap())
+        });
+        for (device, batch) in devices.into_iter().zip(&batches) {
+            let mut offline = expected.clone();
+            offline.extend(batch);
+            assert_eq!(device.facts(profile), offline);
+        }
+        let [desktop_batch, first_batch, later_batch] = batches;
+        let mut isolated = expected.clone();
+        isolated.extend(&later_batch);
+        expected.extend(desktop_batch);
+        expected.extend(first_batch);
+        let [(first_link, _), (later_link, _)] = &links;
+        first_link.serve(desktop.address, &desktop.host, &desktop.owner);
+        wait_for_replication(&desktop, first, profile, expected.clone()).await;
+        assert_eq!(later.facts(profile), isolated);
+
+        expected.extend(later_batch);
+        assert_eq!(expected.len(), round * 192);
+        later_link.serve(desktop.address, &desktop.host, &desktop.owner);
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                let inventory = desktop.inventory(profile);
+                if inventory.len() == 3
+                    && inventory.iter().all(|source| {
+                        source.head.seq == (round * 64) as u64
+                            && source.verified_head.as_ref() == Some(&source.head)
+                    })
+                    && phone.inventory(profile) == inventory
+                    && tablet.inventory(profile) == inventory
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("all three source chains must converge through the desktop");
+        for (link, network) in links {
+            assert!(
+                network.status(profile).unwrap().peers[0]
+                    .last_manual_attempt
+                    .is_none()
+            );
+            network.stop().await.unwrap();
+            link.drain().await;
+        }
+        for device in [&mut desktop, &mut phone, &mut tablet] {
+            device.restart_at(&device.address.to_string()).await;
+            assert_eq!(device.facts(profile), expected);
+        }
+        assert_eq!(desktop.inventory(profile), phone.inventory(profile));
+        assert_eq!(desktop.inventory(profile), tablet.inventory(profile));
+    }
+    for device in [&desktop, &phone, &tablet] {
         device.stop().await;
     }
 }

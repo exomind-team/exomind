@@ -227,8 +227,9 @@ export function peerStageSummary(stages: StageRow[]): { ok: number; total: numbe
 
 /** One peer's stage timeline. Collapsed by default so the list stays scannable,
  * but the summary line always states how far it got and which stage failed. */
-export function PeerStageTimeline({ peer, renderTime, paused = false, stale = false, canUseAddress = false }: {
+export function PeerStageTimeline({ peer, label, renderTime, paused = false, stale = false, canUseAddress = false }: {
   peer: BetaPeer;
+  label?: string;
   renderTime: (timestamp: number) => ReactNode;
   paused?: boolean;
   stale?: boolean;
@@ -241,7 +242,7 @@ export function PeerStageTimeline({ peer, renderTime, paused = false, stale = fa
       {stale ? '连接阶段 · 上次读回' : paused ? '连接阶段 · 已暂停'
         : `连接阶段${failed ? ` · 卡在「${PEER_STAGES.find(stage => stage.id === failed.id)?.label}」` : ''}`}
     </summary>
-    <ol className="mt-2 space-y-1" aria-label={`${peer.effective_alias} 的连接阶段`}>
+    <ol className="mt-2 space-y-1" aria-label={`${label ?? peer.effective_alias} 的连接阶段`}>
       {stages.map(stage => {
         const meta = PEER_STAGES.find(item => item.id === stage.id);
         return <li key={stage.id} className="flex flex-wrap items-start gap-2">

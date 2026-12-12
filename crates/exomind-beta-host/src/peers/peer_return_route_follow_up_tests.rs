@@ -286,15 +286,20 @@ async fn shared_profile_after_256_healthy_solo_profiles_is_fetched_by_controlled
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v1_only_peer_alpn_completes_pinned_signed_join() {
-    legacy_peer_join(PeerServiceVersion::V1).await;
+    legacy_peer_join(PeerServiceVersion::V1, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_v2_join_does_not_negotiate_sync_ready_ack() {
-    legacy_peer_join(PeerServiceVersion::V2).await;
+    legacy_peer_join(PeerServiceVersion::V2, false).await;
 }
 
-async fn legacy_peer_join(expected_version: PeerServiceVersion) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beta41_join_keeps_ready_ack_without_sending_names() {
+    legacy_peer_join(PeerServiceVersion::V2, true).await;
+}
+
+async fn legacy_peer_join(expected_version: PeerServiceVersion, ready_ack: bool) {
     let _discovery = crate::peers::test_discovery::lease().await;
     let (_issuer_root, issuer, issuer_owner) = super::host();
     let (_joiner_root, joiner, joiner_owner) = super::host();
@@ -309,6 +314,7 @@ async fn legacy_peer_join(expected_version: PeerServiceVersion) {
             "127.0.0.1:0".parse().unwrap(),
             super::transport_options(),
             expected_version,
+            ready_ack,
         )
         .await
         .unwrap();
@@ -331,7 +337,9 @@ async fn legacy_peer_join(expected_version: PeerServiceVersion) {
     let service_owner = issuer_owner.clone();
     let mut service_task = tokio::spawn(async move {
         let channel = legacy_listener.accept(PeerCancellation::new()).await?;
-        assert!(!channel.supports_sync_ready_ack());
+        assert_eq!(channel.supports_sync_ready_ack(), ready_ack);
+        assert!(!channel.supports_signed_alias());
+        assert!(channel.signed_alias().is_none());
         let negotiated = channel.service_version();
         let outcome = service_host
             .accept_peer_service(&service_owner, channel)

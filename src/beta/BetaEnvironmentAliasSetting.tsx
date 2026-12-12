@@ -38,10 +38,12 @@ function diagnostic(deviceId: string, action: AliasAction, code: string, observe
 export function BetaEnvironmentAliasSetting({
   peers,
   deviceId,
+  onAlias,
   copyText = writeBetaMessageClipboard,
 }: {
   peers: BetaPeersClient;
   deviceId: string;
+  onAlias?: (value: BetaEnvironmentAlias) => void;
   copyText?: (value: string) => Promise<void>;
 }) {
   const [alias, setAlias] = useState<BetaEnvironmentAlias | null>(null);
@@ -81,6 +83,7 @@ export function BetaEnvironmentAliasSetting({
       if (token !== scopeToken.current) return;
       if (value.device_id !== deviceId) throw new Error('本机服务已切换，请重新读取实例名');
       setAlias(value);
+      onAlias?.(value);
       setDraft(value.effective_alias);
     } catch (failure) {
       if (token !== scopeToken.current) return;
@@ -106,6 +109,7 @@ export function BetaEnvironmentAliasSetting({
       if (token !== scopeToken.current) return;
       if (value.device_id !== deviceId) throw new Error('本机服务已切换，保存结果未应用');
       setAlias(value);
+      onAlias?.(value);
       setDraft(value.effective_alias);
       setEditing(false);
       setNotice(action === 'reset' ? '已恢复系统默认名称。' : '本机外心实例名已保存。');
@@ -145,7 +149,7 @@ export function BetaEnvironmentAliasSetting({
       {busy === 'load' && !alias && <p role="status" className="text-sm text-secondary">正在读取本机外心实例名…</p>}
       {alias && !editing && <div className="space-y-2">
         <p data-testid="beta-environment-alias" className="break-words text-lg font-medium text-foreground">{alias.effective_alias}</p>
-        <p className="text-xs text-secondary">来源：{SOURCE_LABEL[alias.source]} · 这是类似蓝牙名称的展示门面，不替代设备身份、TLS pin 或档案授权。</p>
+        <p className="text-xs text-secondary">来源：{SOURCE_LABEL[alias.source]} · 开启同步后，附近和按地址查找的设备在配对前就能看到此名称。改名会保留现有配对和授权。</p>
         {alias.source === 'custom' && <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void save(null)}>
           <RotateCcw size={14} />{busy === 'reset' ? '正在恢复…' : '恢复系统默认名称'}
         </Button>}
@@ -173,7 +177,7 @@ export function BetaEnvironmentAliasSetting({
             }
           }}
         />
-        <p className="text-xs text-secondary">最多 {alias.max_chars} 个字符。空白会合并；名称变化会在下一次完整同步后重新确认。</p>
+        <p className="text-xs text-secondary">最多 {alias.max_chars} 个字符。连续空白会合并。已配对的设备下次连接时会核对新名称。</p>
         {draft.trim().length === 0 && <p role="status" className="text-xs text-destructive">实例名不能为空；可以取消或恢复系统默认名称。</p>}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={saveDisabled} onClick={() => void save(draft)}>

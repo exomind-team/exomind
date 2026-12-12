@@ -10,10 +10,10 @@ const SOURCE_LABEL: Record<BetaNearbyCandidate['alias_source'], string> = {
 function aliasState(candidate: BetaNearbyCandidate): string {
   if (candidate.alias_verification === 'confirmed') {
     return candidate.alias_confirmed_at_ms === null
-      ? '名称已于上次完整同步确认'
-      : `名称已于 ${new Date(candidate.alias_confirmed_at_ms).toLocaleString()} 完整同步确认`;
+      ? '名称与配对身份一致'
+      : `名称与配对身份一致，确认于 ${new Date(candidate.alias_confirmed_at_ms).toLocaleString()}`;
   }
-  if (candidate.alias_verification === 'signed') return '名称签名有效，但尚未完整同步确认';
+  if (candidate.alias_verification === 'signed') return '名称签名有效，尚未核对配对身份';
   return '未收到签名名称，仅显示稳定短标识';
 }
 

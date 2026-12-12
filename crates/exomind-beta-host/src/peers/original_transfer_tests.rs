@@ -932,6 +932,46 @@ async fn automatic_small_originals_sync_both_directions_without_ui_and_keep_larg
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paired_name_survives_offline_restart_while_an_original_is_missing() {
+    let rig = rig(b"An original reserved for a later connection").await;
+    rig.a
+        .set_environment_alias(&rig.oa, Some("Offline tablet".into()))
+        .unwrap();
+    assert!(rig.b.peer_alias_claims(&rig.ob).unwrap().is_empty());
+    let (listener, client, server) = channels(&rig.a, &rig.oa, &rig.b, &rig.ob).await;
+    let (local, remote) = tokio::join!(
+        rig.b.synchronize_peer_profile_over_transport(
+            &rig.ob,
+            rig.p,
+            rig.a.device_id,
+            client,
+            Default::default(),
+        ),
+        rig.a.accept_peer_profile_sync_over_transport(server, Default::default())
+    );
+    assert!(local.unwrap().local_missing_originals);
+    assert!(remote.unwrap().peer_missing_originals);
+    drop(listener);
+    stop(rig.a).await;
+    stop(rig.b).await;
+
+    let (reopened, owner) = open(&rig.rb);
+    let network = crate::PeerNetwork::new(reopened.clone(), owner).unwrap();
+    let view = network.status(rig.p).unwrap();
+    assert_eq!(view.peers.len(), 1);
+    assert_eq!(view.peers[0].effective_alias, "Offline tablet");
+    assert_eq!(view.peers[0].alias_verification, "confirmed");
+    assert!(view.peers[0].alias_confirmed_at_ms.is_some());
+    assert!(view.peers[0].last_exchange.is_none());
+    assert!(matches!(
+        availability(&reopened, rig.p, rig.original.original_id),
+        OriginalAvailability::Missing { .. }
+    ));
+    drop(network);
+    stop(reopened).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_original_yields_after_four_chunks_then_resumes_same_durable_stage() {
     let _discovery = crate::peers::test_discovery::lease().await;
     let bytes: Vec<u8> = (0..1024 * 1024 + 17)

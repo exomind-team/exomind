@@ -551,7 +551,7 @@ pub(super) fn confirm_alias_claim(
             connection
                 .execute(
                     "UPDATE peer_environment_alias_claims SET confirmed_at_ms=?1
-                     WHERE device_id=?2 AND pin=?3",
+                     WHERE device_id=?2 AND pin=?3 AND confirmed_at_ms IS NULL",
                     params![confirmed_at_ms, device.to_string(), pin],
                 )
                 .map_err(unavailable)?;

@@ -273,6 +273,7 @@ export class MockPeerDevice {
         profile_id: this.view().profile_id,
         profile_name: '演示档案',
         issuer_device_id: this.peerDevice.id,
+        issuer_alias: this.peerDevice.alias,
         fingerprint_sha256: FP(this.peerDevice.id),
         expires_at_ms: this.now() + 600_000,
         compatible: true,
@@ -466,6 +467,7 @@ function scanResult(failure: InjectionKind | null, peer: MockDevice, scanId = '0
     peer_transport_count: discovered.length,
     peer_transport_candidates: discovered.map(address => ({
       address, fingerprint_sha256: FP(peer.id), service_version: 'v2' as const,
+      device_id: peer.id, effective_alias: peer.alias,
     })),
   };
 }

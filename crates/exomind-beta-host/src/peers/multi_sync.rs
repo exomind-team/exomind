@@ -144,6 +144,7 @@ impl SessionIo {
         self.send(&Message::Inventory {
             catalog: catalog.clone(),
             ready_ack,
+            alias: self.domain(|channel| Ok(channel.signed_alias()))?,
         })
         .await
     }
@@ -153,8 +154,13 @@ impl SessionIo {
         host: &BetaHost,
         scope: &PeerProfileScope,
         requested: Option<uuid::Uuid>,
-    ) -> Result<SourceCatalog, HostError> {
-        let Message::Inventory { catalog, ready_ack } = self.read().await? else {
+    ) -> Result<(SourceCatalog, Option<serde_json::Value>), HostError> {
+        let Message::Inventory {
+            catalog,
+            ready_ack,
+            alias,
+        } = self.read().await?
+        else {
             return Err(HostError::InvalidRequest);
         };
         if ready_ack.as_ref().map(|ack| ack.claim_id) != requested {
@@ -163,7 +169,19 @@ impl SessionIo {
         if let Some(ack) = ready_ack {
             self.domain(|channel| host.accept_sync_ready_ack(channel, scope, &ack))?;
         }
-        Ok(catalog)
+        Ok((catalog, alias))
+    }
+
+    fn confirm_alias(
+        &self,
+        host: &BetaHost,
+        scope: &PeerProfileScope,
+        alias: Option<&serde_json::Value>,
+    ) {
+        let _ = self.domain(|channel| {
+            host.confirm_channel_alias(channel, scope, alias);
+            Ok(())
+        });
     }
 }
 
@@ -215,8 +233,9 @@ pub(super) async fn client(
         SourceCatalog::default()
     };
     io.send_inventory(host, &scope, &own, peer_request).await?;
-    let remote = io.receive_inventory(host, &scope, ready_request).await?;
+    let (remote, alias) = io.receive_inventory(host, &scope, ready_request).await?;
     validate_catalog(&remote, profile, peer, host.device_id, allowed.send)?;
+    io.confirm_alias(host, &scope, alias.as_ref());
     let mut result = PeerSyncResult {
         local_member_generation: scope.local_generation(),
         peer_member_generation: scope.member_generation(),
@@ -470,8 +489,9 @@ pub(super) async fn server(
         ready_request,
     })
     .await?;
-    let remote = io.receive_inventory(host, &scope, ready_request).await?;
+    let (remote, alias) = io.receive_inventory(host, &scope, ready_request).await?;
     validate_catalog(&remote, profile, peer, host.device_id, allowed.receive)?;
+    io.confirm_alias(host, &scope, alias.as_ref());
     let own = if allowed.send {
         io.domain(|c| host.peer_source_catalog(c, &scope))?
     } else {

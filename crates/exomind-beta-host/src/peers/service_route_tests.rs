@@ -56,6 +56,7 @@ fn service_headers_keep_v1_strict_and_negotiate_v2_only_on_v2_transport() {
         device_id: device,
         target_device: None,
         listen_port: 43344,
+        alias: None,
     };
     let v1_bytes = serde_json::to_vec(&v1).unwrap();
     let decoded_v1 = decode_header(&v1_bytes, PeerServiceVersion::V2).unwrap();

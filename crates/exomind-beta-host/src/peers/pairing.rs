@@ -22,6 +22,8 @@ enum Request {
     },
     Confirm {
         confirmation: PeerJoinConfirmation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias: Option<serde_json::Value>,
     },
     Finished {
         acknowledgement: PeerReadyAcknowledgement,
@@ -30,9 +32,17 @@ enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Response {
-    Claimed { receipt: PeerClaimReceipt },
-    Ready { receipt: PeerReadyReceipt },
-    Rejected { code: Rejection },
+    Claimed {
+        receipt: PeerClaimReceipt,
+    },
+    Ready {
+        receipt: PeerReadyReceipt,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias: Option<serde_json::Value>,
+    },
+    Rejected {
+        code: Rejection,
+    },
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,7 +172,7 @@ impl BetaHost {
         // Ready transaction on timeout: only its result can decide whether a
         // retry may send another Claim or must resume an existing membership.
         let deadline = tokio::time::Instant::now() + JOIN_ROUTE_TIMEOUT;
-        let ready = tokio::time::timeout_at(deadline, async {
+        let (ready, alias) = tokio::time::timeout_at(deadline, async {
             let claim = step(self, &channel, move |host, channel| {
                 channel.binding_pin(host)?;
                 host.prepare_peer_join(&owner, &invitation, claim_id)
@@ -178,9 +188,16 @@ impl BetaHost {
                 host.accept_peer_claim_verified(channel, &receipt)
             })
             .await?;
-            send(&channel, &Request::Confirm { confirmation }).await?;
+            send(
+                &channel,
+                &Request::Confirm {
+                    confirmation,
+                    alias: channel.signed_alias(),
+                },
+            )
+            .await?;
             match read(&channel).await? {
-                Response::Ready { receipt } => Ok(receipt),
+                Response::Ready { receipt, alias } => Ok((receipt, alias)),
                 Response::Rejected { code } => Err(code.error()),
                 Response::Claimed { .. } => Err(HostError::InvalidRequest),
             }
@@ -189,7 +206,9 @@ impl BetaHost {
         .map_err(|_| HostError::PeerTimeout)??;
         let acknowledgement = ready.acknowledgement()?;
         let status = step(self, &channel, move |host, channel| {
-            host.finish_peer_join_verified(channel, &ready)
+            let status = host.finish_peer_join_verified(channel, &ready)?;
+            host.observe_join_alias(channel, &status, alias.as_ref());
+            Ok(status)
         })
         .await?;
         // After the commit, a lost acknowledgement is not a failed dial. Do
@@ -248,8 +267,11 @@ impl BetaHost {
         };
         let claim_id = receipt.evidence.claim_id;
         send(&channel, &Response::Claimed { receipt }).await?;
-        let confirmation = match read(&channel).await? {
-            Request::Confirm { confirmation } => confirmation,
+        let (confirmation, alias) = match read(&channel).await? {
+            Request::Confirm {
+                confirmation,
+                alias,
+            } => (confirmation, alias),
             Request::Claim { .. } | Request::Finished { .. } => {
                 return Err(reject(&channel, HostError::InvalidRequest).await);
             }
@@ -265,7 +287,14 @@ impl BetaHost {
             Ok(ready) => ready,
             Err(error) => return Err(reject(&channel, error).await),
         };
-        send(&channel, &Response::Ready { receipt: ready }).await?;
+        send(
+            &channel,
+            &Response::Ready {
+                receipt: ready,
+                alias: channel.signed_alias(),
+            },
+        )
+        .await?;
         let acknowledgement = match read(&channel).await? {
             Request::Finished { acknowledgement } => acknowledgement,
             Request::Claim { .. } | Request::Confirm { .. } => {
@@ -276,7 +305,9 @@ impl BetaHost {
             return Err(reject(&channel, HostError::PeerMembershipConflict).await);
         }
         let status = match step(self, &channel, move |host, channel| {
-            host.acknowledge_peer_ready_verified(channel, &acknowledgement)
+            let status = host.acknowledge_peer_ready_verified(channel, &acknowledgement)?;
+            host.observe_join_alias(channel, &status, alias.as_ref());
+            Ok(status)
         })
         .await
         {
