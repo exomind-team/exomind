@@ -242,7 +242,7 @@ describe('Beta build request validation', () => {
 
   it('validates the exact current Beta config file through the immutable request identity', () => {
     const request = resolveBetaBuildRequest(dispatchInput({
-      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta40' },
+      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta41' },
     }));
     const config = JSON.parse(readFileSync(resolve('src-tauri/tauri.beta.conf.json'), 'utf8')) as unknown;
     expect(validateBetaCandidateIdentity(request, CANDIDATE_SHA, config)).toBeUndefined();
@@ -391,13 +391,16 @@ describe('Beta build request validation', () => {
       }), 'version_code_mismatch');
     }
   });
-  it('accepts Beta40 only with Android versionCode 6040 and rejects adjacent codes', () => {
+  it.each([
+    ['0.6.0-beta40', 6040],
+    ['0.6.0-beta41', 6041],
+  ] as const)('accepts %s only with Android versionCode %i and rejects adjacent codes', (version, expectedCode) => {
     const request = resolveBetaBuildRequest(dispatchInput({
-      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta40' },
+      dispatchInputs: { ...candidateRequest, expected_version: version },
     }));
-    const config = { ...beta16Config(), version: '0.6.0-beta40', bundle: { android: { versionCode: 6040 } } };
+    const config = { ...beta16Config(), version, bundle: { android: { versionCode: expectedCode } } };
     expect(validateBetaCandidateIdentity(request, CANDIDATE_SHA, config)).toBeUndefined();
-    for (const versionCode of [6039, 6041]) {
+    for (const versionCode of [expectedCode - 1, expectedCode + 1]) {
       expectCode(() => validateBetaCandidateIdentity(request, CANDIDATE_SHA, {
         ...config, bundle: { android: { versionCode } },
       }), 'version_code_mismatch');
