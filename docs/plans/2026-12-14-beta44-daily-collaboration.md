@@ -50,4 +50,18 @@
 
 ## 交付记录
 
-基线为 `a8c6ac6f` 和构建 #52。修订制品未核验前，继续使用原下载入口和日用 β43。真实手机、平板不在本机 ADB 范围内，远端安装、系统语音服务、移动端功耗与真实跨人授权分别留证。
+2026-12-14，基线为 `a8c6ac6f` 和构建 #52。修订以应用源码 [`8312df44`](https://github.com/exomind-team/exomind/commit/8312df44055dd96e6e3b014a9a0a701b0cdf4098)、构建请求 [`3ab24a13`](https://github.com/exomind-team/exomind/commit/3ab24a13876ec22342baa5c457d5915a5bc20b87) 完成[四平台构建 #53](https://github.com/exomind-team/exomind/actions/runs/49142922008)。仍为内部验证制品，未创建公开 Release。
+
+[源码检查 #161](https://github.com/exomind-team/exomind/actions/runs/49142855108) 的 macOS 任务通过 17 个多 Host 场景后，两个新增写入者测试在建立临时根时遇到 `InvalidRoot`，整轮随后由新提交取代。测试夹具改为先解析系统临时目录的真实路径，生产目录保护不变。[源码检查 #162](https://github.com/exomind-team/exomind/actions/runs/49143575360) 在 `fc9b1646` 通过，包括 Windows、Linux 和 macOS 的多 Host 与写入者回归。与 `8312df44` 比较，只有构建请求和 `tests/profile_writer.rs` 测试夹具发生变化，安装包的应用代码未变。Windows [同源体积检查 #13](https://github.com/exomind-team/exomind/actions/runs/49142855201) 也已通过。
+
+| 制品 | 字节数 | SHA-256 |
+|---|---:|---|
+| Windows x64 | 52,946,432 | `52ac4f4ae0cfdb8394cbbf4c29061e7af245d41efa1716efa71d52f633326628` |
+| Android arm64-v8a | 63,023,225 | `bff7b1b09fbebbb11ed4d78559a06938b9c8fb9bc21c98f8a64c0fe43ca6bb65` |
+| Android x86_64 | 71,702,646 | `125c6b55d36f8f3d2f422db3f8d96cf6eaf1b11b97002d04b22236c205f6e37c` |
+
+已对照归档与文件摘要、Android 签名、包名、架构、对齐、版本码和打包内容。两份 APK 的清单包含相机与语音服务查询，DEX 内有听写插件。电脑通过内网下载端点完整回读 ARM64 字节，另验分段下载和旧版 `If-Range` 回退整包。
+
+Windows 实际制品用同一隔离目录两次启动，设备身份不变，运行实例变化。第一轮创建空测试档案、人类及 Agent 写入授权，按六步交接分别写入，每条命令重复提交并查证原编号。第二轮重新取得对应署名，按每页两条分页读回六条唯一记录和同一条验收结论。两轮均验证撤销后的 Agent 凭据被拒、进程退出与监听释放。未对日用档案追加测试内容。
+
+本机 146 个文件共 1,385 项 Web 和构建脚本测试、36 项 Edge 联调、17 项多 Host 回归、2 项署名、1 项听写桥接与 13 项 Native 回归通过。源码门禁实际执行 44 项 UI 与 3 项 Native 场景。测试组有交集，不合计。两台移动设备未接 ADB，未代装。日用电脑保留 β43。设备侧首次运行新版程序时须按实际环境核对入站许可。

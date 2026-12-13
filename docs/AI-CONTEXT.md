@@ -4,7 +4,9 @@
 
 ## 当前阶段
 
-**β44 已出内部验收包**。应用源码 `a8c6ac6f`，构建请求 `67d3ad5e`，Android versionCode `6044`。[四平台构建 #52](https://github.com/exomind-team/exomind/actions/runs/49131663751) 和[源码检查 #160](https://github.com/exomind-team/exomind/actions/runs/49131583388) 通过。此包包含提交唤醒、在途补查、当下拍照和相册入口、统一回复与设置搜索。Windows β44 已在独立目录重启验证。日用电脑仍为 β43，两台移动端的当前安装与功耗需单独取证。[β44 制品与实测边界](plans/2026-12-13-beta44-capture.md#候选制品) · [β43 制品](plans/2026-12-13-beta43-idle.md#候选制品) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
+**β44 听写与交接修订包已出**。应用源码 `8312df44`，构建请求 `3ab24a13`，Android versionCode `6044`。[四平台构建 #53](https://github.com/exomind-team/exomind/actions/runs/49142922008) 通过。与 [β44 首包](plans/2026-12-13-beta44-capture.md#候选制品) 同版本号，请按设置中的构建标识区分。修订保留提交唤醒、拍照、相册、回复和设置搜索，加入系统听写、协作署名、交接簿和按记录查证设备回执。Windows 制品已在独立档案用真实人类及 Agent 授权验证交接、去重、撤权和重启读回。日用电脑仍为 β43。远端设备安装、识别服务、跨人协作和息屏功耗另验。
+
+[β44 修订路线及制品](plans/2026-12-14-beta44-daily-collaboration.md#交付记录) · [交接与工具接入](development/beta-handoffs.md) · [β43 制品](plans/2026-12-13-beta43-idle.md#候选制品) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
 
 电脑异常重启后复核了原配对和移动端读回。**提交唤醒与在途补查属于 β43 之后的源码**。复测请区分[设备现场](plans/2026-12-13-beta43-idle.md#日用电脑异常重启后的回读)和[三端副本的时延对照](plans/2026-12-13-beta43-idle.md#β43-出包后的提交唤醒)。
 
