@@ -176,6 +176,107 @@ fn completed(host: &BetaHost, human: &Session, p: ProfileId) -> TimeblockId {
     );
     block
 }
+#[test]
+fn scan_waits_for_earliest_retry_and_finishes_a_full_pass_after_invalidation() {
+    let (_directory, host, _, _, profile, _) = setup();
+    let executor = host.summary_executor().unwrap();
+    let revision = {
+        let state = host.active_state().unwrap();
+        resources(&state).unwrap().core.summary_work_revision(&executor).unwrap()
+    };
+    let mut scan = Scan::default();
+    scan.observe(revision, false, 100);
+    scan.complete_page(profile, Some(Uuid::new_v4()), 1);
+    scan.observe(revision, true, 200);
+    scan.triggers_done = true;
+    scan.complete_page(profile, None, 1);
+    assert!(!scan.idle);
+    scan.schedule_retry(950);
+    scan.schedule_retry(600);
+    scan.schedule_retry(730);
+    scan.complete_page(profile, None, 1);
+    assert!(scan.idle);
+    assert_eq!(scan.delay(), Duration::from_millis(400));
+    scan.observe(revision, false, 599);
+    assert!(scan.idle);
+    scan.observe(revision, false, 600);
+    assert!(!scan.idle);
+    assert_eq!(scan.retry_at, None);
+    host.stop().unwrap();
+}
+
+#[test]
+fn idle_scan_revisits_newly_completed_work_before_a_saved_cursor_and_blocked_tail() {
+    let (directory, host, owner, _, first, second) = setup();
+    let mut profiles = [first, second];
+    profiles.sort_by_key(ToString::to_string);
+    let [earlier, later] = profiles;
+    let human = host.native_human_session(&owner, earlier).unwrap();
+    let other = host.native_human_session(&owner, later).unwrap();
+    let block = completed(&host, &human, earlier);
+    action(
+        &host,
+        &other,
+        later,
+        json!({"kind":"start","block_id":TimeblockId::new(),"name":"In progress","note":"","timer":{"mode":"count_up"}}),
+    );
+    let db = rusqlite::Connection::open_with_flags(
+        directory.path().join("host/core/beta-core.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE summary_auto_scan SET after_profile=?1,after_block=?2 WHERE singleton=1",
+            [earlier.to_string(), block.to_string()]
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let mut scan = Scan::default();
+    let executor = host.summary_executor().unwrap();
+    for _ in 0..12 {
+        assert!(host.claim_summary(&executor, &mut scan, &host.summary_jobs).unwrap().is_none());
+    }
+    assert!(scan.idle, "a blocked tail must not keep the worker awake");
+    let page = host.summary_tasks_page(&human, earlier, None, 25).unwrap();
+    assert_eq!(page.items.len(), 1, "the previous scan stopped before the completed block");
+    assert_eq!(page.items[0].state, SummaryState::WaitingConfiguration);
+    host.stop().unwrap();
+}
+
+#[test]
+fn idle_summary_scan_skips_unchanged_history_and_resumes_after_local_changes() {
+    let (_directory, host, owner, human, profile, _) = setup();
+    completed(&host, &human, profile);
+    let executor = host.summary_executor().unwrap();
+    let mut scan = Scan::default();
+    let poll = |scan: &mut Scan| {
+        for _ in 0..8 {
+            assert!(host.claim_summary(&executor, scan, &host.summary_jobs).unwrap().is_none());
+        }
+    };
+    poll(&mut scan);
+    let settled = scan.pages_read;
+    assert!(settled >= 2);
+    poll(&mut scan);
+    assert_eq!(scan.pages_read, settled, "idle worker reloaded the full task ledger");
+    configure_with_enabled(&host, &owner, profile, "http://127.0.0.1:1", None, false);
+    poll(&mut scan);
+    assert!(scan.pages_read > settled);
+    let configured = scan.pages_read;
+    poll(&mut scan);
+    assert_eq!(scan.pages_read, configured);
+    completed(&host, &human, profile);
+    poll(&mut scan);
+    let page = host.summary_tasks_page(&human, profile, None, 25).unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.items.iter().all(|task| task.state == SummaryState::WaitingConfiguration));
+    assert!(scan.pages_read > configured);
+    host.stop().unwrap();
+}
+
 async fn wait_task(
     host: &BetaHost,
     human: &Session,

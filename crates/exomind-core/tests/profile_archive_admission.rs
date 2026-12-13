@@ -100,6 +100,10 @@ fn archive_imported_summary_control_cannot_admit_an_unknown_paid_attempt() {
         .find(|item| item.task_id == task.task_id)
         .unwrap();
     assert_eq!(imported.owner_device_id, target_device);
+    let candidates = target
+        .summary_execution_candidates(&target.local_summary_executor(), profile, None, 8)
+        .unwrap();
+    assert!(candidates.items.is_empty(), "untrusted ownership reached the work queue");
     assert!(
         !target
             .summary_task_execution_admitted(

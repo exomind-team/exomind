@@ -241,6 +241,8 @@ struct Progress {
     last_manual_attempt: Option<PeerSyncAttempt>,
     failures: u32,
     retry: Option<Instant>,
+    quiet_probes: u8,
+    probe_after: Option<Instant>,
     busy_id: Option<Uuid>,
     attempt_cancel: Option<PeerCancellation>,
     last_seen: Option<i64>,
@@ -249,7 +251,18 @@ struct Progress {
     observed_history_fingerprint: Option<String>,
 }
 impl Progress {
+    fn schedule_probe(&mut self, at: Instant) {
+        self.quiet_probes = self.quiet_probes.saturating_add(1).min(3);
+        self.probe_after = Some(at + Duration::from_secs(2 << self.quiet_probes));
+    }
+
+    fn reset_probe(&mut self) {
+        self.quiet_probes = 0;
+        self.probe_after = None;
+    }
+
     fn record_exchange(&mut self, value: &PeerSyncResult) {
+        self.reset_probe();
         self.memo = Some(value.clone());
         self.observed_runtime = value.peer_runtime_id;
         self.observed_snapshot = value.received_snapshot.clone();
@@ -3381,6 +3394,7 @@ impl Worker {
                     }
                 }
                 Ok(None) => {
+                    p.schedule_probe(Instant::now());
                     p.last_seen = Some(now());
                     p.error = None;
                     p.failures = 0;
@@ -3390,11 +3404,13 @@ impl Worker {
                     }
                 }
                 Err(HostError::PeerCancelled) => {
+                    p.reset_probe();
                     p.error = None;
                     p.connection = "waiting";
                     p.retry = Some(Instant::now() + Duration::from_secs(30));
                 }
                 Err(error) => {
+                    p.reset_probe();
                     p.error = Some(error_code(error));
                     p.connection = "error";
                     p.failures = p.failures.saturating_add(1);
@@ -3502,6 +3518,32 @@ impl Worker {
     ) -> Result<Option<PeerSyncResult>, HostError> {
         let key = (route.profile, route.device);
         let (pin, pairing) = self.sync_members(key)?;
+        if !trigger.skips_probe() {
+            let quiet = {
+                let state = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
+                if state.generation != generation {
+                    return Err(HostError::PeerCancelled);
+                }
+                state.progress.get(&key).and_then(|progress| {
+                    if progress.busy
+                        || progress.pairing != Some(pairing)
+                        || !progress.probe_after.is_some_and(|until| until > Instant::now())
+                    {
+                        return None;
+                    }
+                    progress
+                        .memo
+                        .as_ref()
+                        .filter(|memo| memo.events_complete)
+                        .and_then(|memo| memo.sent_history_fingerprint.clone())
+                })
+            };
+            if let Some(previous) = quiet
+                && self.host.local_history_fingerprint(&self.owner, route.profile)? == previous
+            {
+                return Ok(None);
+            }
+        }
         let id = Uuid::new_v4();
         let attempt_cancel = PeerCancellation::new();
         let memo = {

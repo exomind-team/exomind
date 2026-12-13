@@ -20,18 +20,41 @@ impl Core {
         after: Option<OriginalId>,
         limit: usize,
     ) -> Result<MissingOriginalsPage, CoreError> {
+        self.original_fetch_candidates(context, profile, after, limit, Some(i64::MAX as u64))
+    }
+
+    pub fn original_fetch_candidates(
+        &self,
+        context: &WriterContext,
+        profile: ProfileId,
+        after: Option<OriginalId>,
+        limit: usize,
+        automatic_max_bytes: Option<u64>,
+    ) -> Result<MissingOriginalsPage, CoreError> {
         self.check_scope(context, profile)?;
         if limit == 0 || limit > 100 {
             return Err(CoreError::InvalidQuery("missing original limit"));
         }
         let connection = self.connection()?;
-        let mut query=connection.prepare("SELECT CASE WHEN typeof(m.original_id)='text' AND length(m.original_id)=36 THEN m.original_id END FROM original_manifests m WHERE m.profile_id=?1 AND (?2 IS NULL OR m.original_id>?2) AND EXISTS(SELECT 1 FROM event_originals r JOIN events e ON e.event_id=r.event_id WHERE r.original_id=m.original_id AND e.profile_id=?1) AND NOT EXISTS(SELECT 1 FROM original_stages s WHERE s.original_id=m.original_id AND s.profile_id=?1 AND s.state='verified' AND s.next_offset=s.byte_length) ORDER BY m.original_id LIMIT ?3")?;
+        let mut query = connection.prepare(
+            "SELECT CASE WHEN typeof(m.original_id)='text' AND length(m.original_id)=36 THEN m.original_id END
+             FROM original_manifests m WHERE m.profile_id=?1 AND m.original_id>?2
+             AND (m.byte_length<=?4 OR EXISTS(
+                 SELECT 1 FROM original_lifecycle_local_state l WHERE l.profile_id=m.profile_id
+                 AND l.original_id=m.original_id AND l.state='restore_pending'))
+             AND EXISTS(SELECT 1 FROM event_originals r JOIN events e ON e.event_id=r.event_id
+                        WHERE r.original_id=m.original_id AND e.profile_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM original_stages s WHERE s.original_id=m.original_id
+                            AND s.profile_id=?1 AND s.state='verified' AND s.next_offset=s.byte_length)
+             ORDER BY m.original_id LIMIT ?3",
+        )?;
         let ids = query
             .query_map(
                 params![
                     profile.to_string(),
-                    after.map(|id| id.to_string()),
-                    limit + 1
+                    after.map(|id| id.to_string()).unwrap_or_default(),
+                    limit + 1,
+                    automatic_max_bytes.map(|bytes| bytes.min(i64::MAX as u64)),
                 ],
                 |row| row.get::<_, Option<String>>(0),
             )?

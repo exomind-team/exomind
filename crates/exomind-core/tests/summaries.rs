@@ -1058,6 +1058,43 @@ fn byte_omissions_unknown_evidence_and_read_claims_are_explicit_and_retry_is_fin
 }
 
 #[test]
+fn execution_scan_advances_past_a_cancelled_page_and_rejects_foreign_executors() {
+    let (_left, _right, core, peer, profile) = pair();
+    let human = core.local_human(profile).unwrap();
+    for _ in 0..2 {
+        core.request_summary(
+            &human,
+            &SummaryRequestCommand {
+                command_id: CommandId::new(),
+                event_id: EventId::new(),
+                profile_id: profile,
+                purpose: SummaryPurpose::ManualCompressV1,
+                artifact_kind: SummaryArtifactKind::CompressedMessage,
+                selection: SummarySelection {
+                    block_ids: vec![TimeblockId::new()],
+                    from_ms: 1000,
+                    to_ms: 2000,
+                    selected_original_ids: vec![],
+                },
+            },
+        )
+        .unwrap();
+    }
+    let ordered = tasks(&core, profile);
+    assert_eq!(ordered.len(), 2);
+    control(&core, profile, &ordered[0], SummaryControlAction::Cancel);
+    let executor = core.local_summary_executor();
+    let head = core.summary_execution_candidates(&executor, profile, None, 1).unwrap();
+    assert!(head.items.is_empty());
+    assert_eq!(head.next_after, Some(ordered[0].task_id));
+    let tail = core.summary_execution_candidates(&executor, profile, head.next_after, 1).unwrap();
+    assert_eq!(tail.items.len(), 1);
+    assert_eq!(tail.items[0].task_id, ordered[1].task_id);
+    assert_eq!(tail.next_after, None);
+    assert!(peer.summary_execution_candidates(&executor, profile, None, 1).is_err());
+}
+
+#[test]
 fn manual_requests_are_scoped_and_internal_job_only_ranges_do_not_hide_older_visible_rows() {
     let root = tempfile::tempdir().unwrap();
     let core = Core::open(root.path()).unwrap();

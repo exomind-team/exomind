@@ -403,6 +403,9 @@ impl BetaHost {
                         through_signature: signed.through_signature.clone(),
                     },
                 )?;
+                if ack.inserted != 0 {
+                    self.summary_jobs.notify_work();
+                }
                 let position = resources.core.verified_origin_receive_state(&context)?;
                 Ok((ack, position.verified))
             },

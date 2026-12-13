@@ -6,6 +6,7 @@
 
 | 用途 | 阅读材料 |
 |---|---|
+| β43 空闲工作与真实重档案 | [三端联调和调度边界](2026-12-13-beta43-idle.md) · [可复跑的压力和功耗验收](../development/beta-heavy-profile-performance.md) |
 | β42 同档案直连与同步页 | [设计、工作顺序与验收矩阵](2026-12-13-beta42-sync.md) · [多端路线图](2026-12-13-beta-sync-roadmap.md) |
 | β27 第一轮收束与实测 | [可测构建 #31、实测清单与暂停](2026-11-25-beta27-round1-closeout.md) · [整体包与 β28 计划](2026-11-25-beta-iteration-after-user-review.md) |
 | β32 后续四范围（搜索、计时反馈、journal 分享、批量选择） | [范围、前三项交付状态与第四项给 GPT 的草案](2026-12-05-beta32-follow-up-scopes.md) |

@@ -12,11 +12,11 @@ use exomind_core::{
     Receipt, SummaryArtifactPage, SummaryBeginCommand, SummaryControlAction, SummaryControlCommand,
     SummaryExecutorContext, SummaryFailureKind, SummaryInputRecords, SummaryRequestCommand,
     SummaryRunTicket, SummarySelection, SummaryState, SummaryTaskPage, SummaryTaskView,
-    SummaryWork,
+    SummaryWork, SummaryWorkRevision,
 };
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -28,6 +28,8 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const POLL: Duration = Duration::from_millis(500);
+const IDLE_RECHECK: Duration = Duration::from_secs(10);
+const BLOCKED_RECHECK_MS: i64 = 10_000;
 const MAX_ATTEMPTS: u32 = 3;
 fn ensure_local_intents(
     resources: &mut crate::Resources,
@@ -60,6 +62,8 @@ struct WorkerState {
 }
 pub(crate) struct Services {
     cancelled: AtomicBool,
+    invalidated: AtomicBool,
+    wake: tokio::sync::Notify,
     stop: watch::Sender<bool>,
     state: Mutex<WorkerState>,
     changed: Condvar,
@@ -69,6 +73,8 @@ impl Default for Services {
         let (stop, _) = watch::channel(false);
         Self {
             cancelled: AtomicBool::new(false),
+            invalidated: AtomicBool::new(false),
+            wake: tokio::sync::Notify::new(),
             stop,
             state: Mutex::new(WorkerState::default()),
             changed: Condvar::new(),
@@ -76,6 +82,15 @@ impl Default for Services {
     }
 }
 impl Services {
+    pub(crate) fn notify_work(&self) {
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.invalidated.store(true, Ordering::Release);
+        self.notify_work();
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, WorkerState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -136,7 +151,58 @@ impl Drop for ExitGuard {
 struct Scan {
     profile: usize,
     after: HashMap<ProfileId, Option<Uuid>>,
+    revision: Option<SummaryWorkRevision>,
+    started: HashSet<ProfileId>,
+    finished: HashSet<ProfileId>,
+    triggers_started: bool,
+    triggers_done: bool,
+    idle: bool,
+    retry_at: Option<i64>,
+    observed_at: i64,
+    #[cfg(test)]
+    pages_read: usize,
 }
+
+impl Scan {
+    fn observe(&mut self, revision: SummaryWorkRevision, invalidated: bool, now: i64) {
+        self.observed_at = now;
+        if invalidated || self.revision != Some(revision) || self.retry_at.is_some_and(|at| at <= now)
+        {
+            self.revision = Some(revision);
+            self.started.clear();
+            self.finished.clear();
+            self.triggers_started = false;
+            self.triggers_done = false;
+            self.idle = false;
+            self.retry_at = None;
+        }
+    }
+
+    fn schedule_retry(&mut self, at: i64) {
+        self.retry_at = Some(self.retry_at.map_or(at, |previous| previous.min(at)));
+    }
+
+    fn complete_page(&mut self, profile: ProfileId, next: Option<Uuid>, profiles: usize) {
+        if self.after.insert(profile, next).flatten().is_none() {
+            self.started.insert(profile);
+        }
+        if next.is_none() && self.started.contains(&profile) {
+            self.finished.insert(profile);
+        }
+        self.idle = self.triggers_done && self.finished.len() == profiles;
+    }
+
+    fn delay(&self) -> Duration {
+        if !self.idle {
+            return POLL;
+        }
+        self.retry_at.map_or(IDLE_RECHECK, |at| {
+            let remaining = at.saturating_sub(self.observed_at).max(0) as u64;
+            Duration::from_millis(remaining).min(IDLE_RECHECK)
+        })
+    }
+}
+
 struct Claimed {
     task: SummaryTaskView,
     work: SummaryWork,
@@ -241,8 +307,11 @@ impl BetaHost {
         let state = self.active_state()?;
         let r = resources(&state)?;
         let authority = self.profile_authority(r, session, command.profile_id, true)?;
-        Ok(r.core
-            .request_summary(&context(&r.core, &authority)?, command)?)
+        let receipt = r
+            .core
+            .request_summary(&context(&r.core, &authority)?, command)?;
+        self.summary_jobs.notify_work();
+        Ok(receipt)
     }
     pub fn request_summary_with_material_consent(
         &self,
@@ -267,7 +336,9 @@ impl BetaHost {
         }
         let store = ensure_local_intents(r, self.device_id)?;
         summary_material_consent::store_request(store, command, consent)?;
-        Ok(r.core.request_summary(&core_context, command)?)
+        let receipt = r.core.request_summary(&core_context, command)?;
+        self.summary_jobs.invalidate();
+        Ok(receipt)
     }
     pub fn control_summary(
         &self,
@@ -290,7 +361,9 @@ impl BetaHost {
                 return Err(HostError::Forbidden);
             }
         }
-        Ok(r.core.control_summary(&core_context, command)?)
+        let receipt = r.core.control_summary(&core_context, command)?;
+        self.summary_jobs.notify_work();
+        Ok(receipt)
     }
     pub fn control_summary_with_material_consent(
         &self,
@@ -323,7 +396,9 @@ impl BetaHost {
         }
         let store = ensure_local_intents(r, self.device_id)?;
         summary_material_consent::store_control(store, command, selection, consent)?;
-        Ok(r.core.control_summary(&core_context, command)?)
+        let receipt = r.core.control_summary(&core_context, command)?;
+        self.summary_jobs.invalidate();
+        Ok(receipt)
     }
     pub fn summary_service_status(
         &self,
@@ -390,40 +465,58 @@ impl BetaHost {
         let sample = self.clock.sample()?;
         let mut state = self.active_state()?;
         let r = state.resources.as_mut().ok_or(HostError::Stopped)?;
-        r.core.reconcile_summary_triggers(executor)?;
+        scan.observe(
+            r.core.summary_work_revision(executor)?,
+            services.invalidated.swap(false, Ordering::AcqRel),
+            sample.wall_ms,
+        );
+        if scan.idle {
+            return Ok(None);
+        }
+        if !scan.triggers_done {
+            let page = r.core.reconcile_summary_triggers(executor)?;
+            scan.triggers_started |= page.started_at_head;
+            scan.triggers_done = scan.triggers_started && !page.has_more;
+        }
         let profiles = r.core.profiles()?;
         if profiles.is_empty() {
+            scan.idle = scan.triggers_done;
             return Ok(None);
         }
         if profiles.len() > 4096 {
             return Err(HostError::PayloadTooLarge);
         }
-        let p = profiles[scan.profile % profiles.len()].profile_id;
-        scan.profile = (scan.profile + 1) % profiles.len();
-        let read = r.core.local_human(p)?;
+        let Some(index) = (0..profiles.len())
+            .map(|offset| (scan.profile + offset) % profiles.len())
+            .find(|index| !scan.finished.contains(&profiles[*index].profile_id))
+        else {
+            scan.idle = scan.triggers_done;
+            return Ok(None);
+        };
+        let p = profiles[index].profile_id;
+        scan.profile = (index + 1) % profiles.len();
         let after = scan.after.get(&p).copied().flatten();
-        let tasks = r.core.summary_tasks_page(&read, p, after, 100)?;
-        scan.after.insert(p, tasks.next_after);
+        let tasks = r
+            .core
+            .summary_execution_candidates(executor, p, after, 100)?;
+        #[cfg(test)]
+        {
+            scan.pages_read += 1;
+        }
+        if tasks.items.is_empty() {
+            scan.complete_page(p, tasks.next_after, profiles.len());
+            return Ok(None);
+        }
         let configuration = model_config::load(&r.persistence.root, self.device_id, p)?;
         for task in tasks.items {
-            if task.owner_device_id != self.device_id
-                || !task.conflicts.is_empty()
-                || !matches!(
-                    task.state,
-                    SummaryState::Queued
-                        | SummaryState::WaitingConfiguration
-                        | SummaryState::RetryWait
-                )
-            {
-                continue;
-            }
-            if task
+            if let Some(retry) = task
                 .current_run
                 .as_ref()
                 .and_then(|run| run.attempt.as_ref())
                 .and_then(|attempt| attempt.retry_at_ms)
-                .is_some_and(|retry| retry > sample.wall_ms)
+                .filter(|retry| *retry > sample.wall_ms)
             {
+                scan.schedule_retry(retry);
                 continue;
             }
             let Some(configuration) = configuration.as_ref().filter(|value| value.enabled) else {
@@ -471,6 +564,11 @@ impl BetaHost {
                 Ok(value) => value,
                 Err(exomind_core::CoreError::SummaryBlocked("originals_missing")) => {
                     services.error("summary_original_missing");
+                    scan.schedule_retry(sample.wall_ms.saturating_add(BLOCKED_RECHECK_MS));
+                    continue;
+                }
+                Err(exomind_core::CoreError::SummaryBlocked("empty_sources")) => {
+                    scan.schedule_retry(sample.wall_ms.saturating_add(BLOCKED_RECHECK_MS));
                     continue;
                 }
                 Err(
@@ -486,6 +584,7 @@ impl BetaHost {
                 .summary_input_records(executor, &work.ticket)
                 .map_err(HostError::from);
             let owned = model_config::StoredConfiguration::for_worker(configuration);
+            scan.after.insert(p, tasks.next_after);
             return Ok(Some(Claimed {
                 task,
                 work,
@@ -495,6 +594,7 @@ impl BetaHost {
                 material_consent,
             }));
         }
+        scan.complete_page(p, tasks.next_after, profiles.len());
         Ok(None)
     }
     fn qualify_summary(
@@ -764,6 +864,7 @@ async fn async_worker(weak: Weak<BetaHost>, services: Arc<Services>) {
         };
         let claimed = host.claim_summary(&executor, &mut scan, &services);
         drop(host);
+        let delay = if claimed.is_err() { IDLE_RECHECK } else { scan.delay() };
         match claimed {
             Ok(Some(claim)) => process(&weak, &services, &executor, claim).await,
             Ok(None) => {}
@@ -777,7 +878,12 @@ async fn async_worker(weak: Weak<BetaHost>, services: Arc<Services>) {
                 _ => "summary_material_unavailable",
             }),
         }
-        tokio::select! {biased;_=stopped(&mut cancel)=>break,_=tokio::time::sleep(POLL)=>{}}
+        tokio::select! {
+            biased;
+            _ = stopped(&mut cancel) => break,
+            _ = services.wake.notified() => {},
+            _ = tokio::time::sleep(delay) => {},
+        }
     }
     if let Some(host) = weak.upgrade() {
         if let Ok(state) = host.state() {

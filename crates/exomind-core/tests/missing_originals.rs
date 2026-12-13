@@ -4,6 +4,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 fn ready(core: &Core, p: ProfileId, name: &str) -> OriginalRef {
+    ready_bytes(core, p, name, &[])
+}
+fn ready_bytes(core: &Core, p: ProfileId, name: &str, bytes: &[u8]) -> OriginalRef {
     let human = core.local_human(p).unwrap();
     let stage = StageId::new();
     core.begin_stage(
@@ -12,13 +15,16 @@ fn ready(core: &Core, p: ProfileId, name: &str) -> OriginalRef {
             stage_id: stage,
             original_id: OriginalId::new(),
             profile_id: p,
-            expected_sha256: format!("{:x}", Sha256::digest([])),
-            byte_length: 0,
+            expected_sha256: format!("{:x}", Sha256::digest(bytes)),
+            byte_length: bytes.len() as u64,
             file_name: name.into(),
             media_type: "unknown".into(),
         },
     )
     .unwrap();
+    if !bytes.is_empty() {
+        core.write_stage_chunk(&human, stage, 0, bytes).unwrap();
+    }
     let proof = core
         .freeze_stage(&human, stage)
         .unwrap()
@@ -41,6 +47,37 @@ fn capture(core: &Core, p: ProfileId, originals: Vec<OriginalRef>) {
     )
     .unwrap();
 }
+#[test]
+fn automatic_queue_excludes_ineligible_bytes_without_hiding_missing_originals() {
+    let left = tempfile::tempdir().unwrap();
+    let right = tempfile::tempdir().unwrap();
+    let source = Core::open(left.path()).unwrap();
+    let target = Core::open(right.path()).unwrap();
+    let profile = source.create_profile("P").unwrap();
+    target.provision_profile(profile, "P").unwrap();
+    let small = ready_bytes(&source, profile, "small", b"a");
+    let large = ready_bytes(&source, profile, "large", b"ab");
+    capture(&source, profile, vec![small.clone(), large]);
+    let page = source
+        .export_origin_page(
+            &source.local_human(profile).unwrap(),
+            profile,
+            &OriginPageQuery::default(),
+        )
+        .unwrap();
+    let peer = target
+        .trusted_replica_context(profile, source.device_id(), page.origin.restoration_epoch, 1)
+        .unwrap();
+    target.import_origin_page(&peer, &page).unwrap();
+    let human = target.local_human(profile).unwrap();
+    let automatic = target.original_fetch_candidates(&human, profile, None, 1, Some(1)).unwrap();
+    assert_eq!(automatic.items, vec![small]);
+    assert_eq!(automatic.next_after, None);
+    let disabled = target.original_fetch_candidates(&human, profile, None, 100, None).unwrap();
+    assert!(disabled.items.is_empty());
+    assert_eq!(target.missing_originals_page(&human, profile, None, 100).unwrap().items.len(), 2);
+}
+
 #[test]
 fn missing_query_is_bounded_deduplicated_profile_scoped_and_does_not_create_stages() {
     let a = tempfile::tempdir().unwrap();

@@ -233,6 +233,15 @@ fn ownership(
     out
 }
 pub(super) fn load(c: &Connection, p: ProfileId, id: SummaryTaskId) -> Result<Task, CoreError> {
+    load_with_anchors(c, p, id, &mut crate::timeblocks::SummaryAnchors::new(c, p))
+}
+
+pub(super) fn load_with_anchors(
+    c: &Connection,
+    p: ProfileId,
+    id: SummaryTaskId,
+    anchors: &mut crate::timeblocks::SummaryAnchors<'_>,
+) -> Result<Task, CoreError> {
     let jobs = load_jobs(c, p, id)?;
     let request = jobs
         .iter()
@@ -483,7 +492,7 @@ pub(super) fn load(c: &Connection, p: ProfileId, id: SummaryTaskId) -> Result<Ta
     }
     // The immutable creator, not the last end/feedback sender, owns first work.
     if *purpose == SummaryPurpose::FirstReviewV1 {
-        let anchor = crate::timeblocks::summary_anchor(c, p, selection.block_ids[0]);
+        let anchor = anchors.get(selection.block_ids[0]);
         if !matches!(anchor,Ok(ref a)if a.creator_event_id==*creator_event_id&&a.creator_device_id==*default_owner_device_id&&a.eligible&&super::first_id(p,selection.block_ids[0])==id)
         {
             state = SummaryState::Failed;

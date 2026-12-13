@@ -471,12 +471,47 @@ fn append(
     Ok(())
 }
 
+pub(crate) struct SummaryAnchors<'db> {
+    connection: &'db Connection,
+    profile: ProfileId,
+    projected: Option<State>,
+}
+
+impl<'db> SummaryAnchors<'db> {
+    pub(crate) fn new(connection: &'db Connection, profile: ProfileId) -> Self {
+        Self {
+            connection,
+            profile,
+            projected: None,
+        }
+    }
+
+    pub(crate) fn get(
+        &mut self,
+        block: TimeblockId,
+    ) -> Result<crate::summaries::BlockAnchor, CoreError> {
+        let projected = match &self.projected {
+            Some(current) => current,
+            None => self.projected.insert(state(self.connection, self.profile)?),
+        };
+        anchor_in_projection(self.connection, self.profile, block, projected)
+    }
+}
+
 pub(crate) fn summary_anchor(
     connection: &Connection,
     profile: ProfileId,
     block: TimeblockId,
 ) -> Result<crate::summaries::BlockAnchor, CoreError> {
-    let projected = state(connection, profile)?;
+    SummaryAnchors::new(connection, profile).get(block)
+}
+
+fn anchor_in_projection(
+    connection: &Connection,
+    profile: ProfileId,
+    block: TimeblockId,
+    projected: &State,
+) -> Result<crate::summaries::BlockAnchor, CoreError> {
     let current = projected
         .blocks
         .get(&block.to_string())

@@ -264,6 +264,11 @@ pub struct SummaryExecutorContext {
     pub(super) lifecycle: Uuid,
     pub(super) device_id: DeviceId,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SummaryWorkRevision {
+    pub(super) jobs: i64,
+    pub(super) blocks: i64,
+}
 /// Not serializable, constructible from DTOs or portable between Core openings.
 #[derive(Debug)]
 pub struct SummaryRunTicket {
@@ -303,6 +308,8 @@ pub struct SummaryReconcileResult {
     pub existing: Vec<SummaryTaskId>,
     pub blocked: Vec<TimeblockId>,
     pub has_more: bool,
+    #[serde(skip)]
+    pub started_at_head: bool,
 }
 
 /// Internal-only correction material with per-origin ordering. This is not an

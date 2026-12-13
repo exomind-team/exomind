@@ -13,6 +13,8 @@ on:
       - 'scripts/dev/beta-contract-*.ts'
       - 'scripts/dev/beta-peer-design*'
       - 'tests/unit/scripts/beta-peer-design.test.mjs'
+      - 'scripts/dev/beta-android-idle.mjs'
+      - 'tests/unit/scripts/beta-android-idle.test.mjs'
       - 'scripts/dev/beta-build-request.ts'
       - 'scripts/dev/beta-patch-preflight.mjs'
       - 'scripts/dev/beta-apk-identity.mjs'
@@ -145,6 +147,7 @@ jobs:
       - name: Check sync design and recovery controls
         run: |
           node --test tests/unit/scripts/beta-peer-design.test.mjs
+          node --test tests/unit/scripts/beta-android-idle.test.mjs
           bun run verify:beta:peer-design
           node node_modules/vitest/vitest.mjs run --maxWorkers=1 tests/unit/beta/{native-startup,mobile-display-warning,peers-page,peer-stage-timeline,peer-topology,peer-address-list}.test.tsx tests/unit/beta/{peers-client,sync-mock-contract}.test.ts
       - name: Run bounded Beta interface regressions
@@ -501,9 +504,42 @@ jobs:
               ],
             },
             {
+              name: 'idle-sync-probes',
+              args: ['test', '--locked', '-p', 'exomind-beta-host', '--lib', '--',
+                'unchanged_probe_sleeps', 'idle_probe_schedule', 'restore_pending_bypasses_auto_size_limit',
+                'restore_pending_resumes_after_host_restart_without_a_view', '--test-threads=1'],
+              expected: [
+                'unchanged_probe_sleeps_without_faking_an_attempt_and_a_new_fact_wakes_it',
+                'idle_probe_schedule_is_bounded_and_reset_by_an_exchange',
+                'restore_pending_bypasses_auto_size_limit_after_host_restart_without_a_view',
+                'restore_pending_resumes_after_host_restart_without_a_view_when_auto_policy_is_off',
+              ],
+            },
+            {
+              name: 'automatic-original-candidates',
+              args: ['test', '--locked', '-p', 'exomind-core', '--test', 'missing_originals'],
+              expected: ['automatic_queue_excludes_ineligible_bytes_without_hiding_missing_originals'],
+            },
+            {
+              name: 'summary-worker-idle',
+              args: ['test', '--locked', '-p', 'exomind-beta-host', '--lib', '--',
+                'summary_jobs::tests::idle_', 'summary_jobs::tests::scan_waits_', '--test-threads=1'],
+              expected: [
+                'idle_summary_scan_skips_unchanged_history_and_resumes_after_local_changes',
+                'idle_scan_revisits_newly_completed_work_before_a_saved_cursor_and_blocked_tail',
+                'scan_waits_for_earliest_retry_and_finishes_a_full_pass_after_invalidation',
+              ],
+            },
+            {
+              name: 'summary-coverage-query-plan',
+              args: ['test', '--locked', '-p', 'exomind-core', '--lib', 'summary_coverage_seeks_the_selected_event_inside_each_origin_epoch'],
+              expected: ['summary_coverage_seeks_the_selected_event_inside_each_origin_epoch'],
+            },
+            {
               name: 'core-summary-currentness',
               args: ['test', '--locked', '-p', 'exomind-core', '--test', 'summaries', '--', '--test-threads=1'],
               expected: [
+                'execution_scan_advances_past_a_cancelled_page_and_rejects_foreign_executors',
                 'post_snapshot_correction_marks_review_changed_without_rewriting_saved_artifact',
                 'pre_snapshot_and_unmatched_corrections_do_not_change_review_coverage',
                 'replicated_post_snapshot_correction_is_detected_with_lower_receiver_local_seq',

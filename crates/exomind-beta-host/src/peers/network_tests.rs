@@ -2107,6 +2107,79 @@ async fn manual_sync_respects_pause_and_explains_a_missing_route() {
     stopped(b).await;
 }
 
+#[test]
+fn idle_probe_schedule_is_bounded_and_reset_by_an_exchange() {
+    let mut progress = Progress::default();
+    let start = Instant::now();
+    for seconds in [4, 8, 16, 16] {
+        progress.schedule_probe(start);
+        assert_eq!(progress.probe_after, Some(start + Duration::from_secs(seconds)));
+    }
+    progress.record_exchange(&PeerSyncResult::default());
+    assert_eq!(progress.probe_after, None);
+    progress.schedule_probe(start);
+    assert_eq!(progress.probe_after, Some(start + Duration::from_secs(4)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unchanged_probe_sleeps_without_faking_an_attempt_and_a_new_fact_wakes_it() {
+    let (_root_a, first, first_owner) = host();
+    let (_root_b, second, second_owner) = host();
+    let profile = pair_hosts(&first, &first_owner, &second, &second_owner).await;
+    let (address, stop, service) = serve_only(&first, &first_owner).await;
+    let network = PeerNetwork::new(second.clone(), second_owner.clone()).unwrap();
+    network.shared.lock().unwrap().addresses = vec!["127.0.0.1:43344".parse().unwrap()];
+    let worker = network.worker();
+    let key = (profile, first.device_id);
+    let dial = |trigger| {
+        worker.attempt(
+            Route {
+                profile,
+                device: first.device_id,
+                endpoints: vec![address],
+            },
+            PeerCancellation::new(),
+            0,
+            trigger,
+        )
+    };
+    let attempt_id = || {
+        network.shared.lock().unwrap().progress[&key]
+            .last_outbound_attempt
+            .as_ref()
+            .unwrap()
+            .attempt_id
+    };
+    let automatic = SyncTrigger::Automatic { force: false };
+    let wait_for_probe = || async {
+        for _ in 0..4 {
+            if dial(automatic).await.unwrap().is_none() {
+                return;
+            }
+        }
+        panic!("inventory did not settle");
+    };
+    assert!(dial(automatic).await.unwrap().unwrap().events_complete);
+    wait_for_probe().await;
+    let unchanged = attempt_id();
+    assert!(dial(automatic).await.unwrap().is_none());
+    assert_eq!(attempt_id(), unchanged, "a quiet tick opened a new TLS session");
+    network.shared.lock().unwrap().progress.get_mut(&key).unwrap().probe_after = Some(Instant::now());
+    assert!(dial(automatic).await.unwrap().is_none());
+    assert_ne!(attempt_id(), unchanged);
+    let added = record(&second, &second_owner, profile, "wake on new history");
+    assert_eq!(dial(automatic).await.unwrap().unwrap().sent_facts, 1);
+    assert!(facts(&first, &first_owner, profile).contains_key(&added.to_string()));
+    wait_for_probe().await;
+    assert!(dial(SyncTrigger::Manual).await.unwrap().unwrap().events_complete);
+    wait_for_probe().await;
+    assert!(dial(SyncTrigger::Automatic { force: true }).await.unwrap().unwrap().events_complete);
+    stop.cancel();
+    service.await.unwrap();
+    stopped(first).await;
+    stopped(second).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pinned_address_that_drops_the_sync_does_not_block_the_working_address() {
     let (_root_a, a, oa) = host();

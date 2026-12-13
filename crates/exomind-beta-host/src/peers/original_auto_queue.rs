@@ -193,8 +193,13 @@ impl AutoQueue {
             let state = worker.host.active_state()?;
             worker.host.owner(&worker.owner)?;
             let r = crate::resources(&state)?;
-            r.core
-                .missing_originals_page(&r.core.local_human(profile)?, profile, after, 100)?
+            r.core.original_fetch_candidates(
+                &r.core.local_human(profile)?,
+                profile,
+                after,
+                100,
+                policy.enabled.then_some(policy.max_bytes),
+            )?
         };
         if let Some(after) = page.next_after {
             self.remember_page(profile, local_member_generation, after);

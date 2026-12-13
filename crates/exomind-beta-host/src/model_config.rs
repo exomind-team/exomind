@@ -443,12 +443,14 @@ impl BetaHost {
         {
             return Err(HostError::NotFound);
         }
-        save(
+        let saved = save(
             &resources.persistence.root,
             self.device_id,
             profile,
             command,
-        )
+        )?;
+        self.summary_jobs.invalidate();
+        Ok(saved)
     }
 }
 

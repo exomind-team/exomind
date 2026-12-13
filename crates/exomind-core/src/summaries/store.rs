@@ -6,6 +6,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
+enum TaskPagePurpose {
+    Display,
+    Execution,
+}
+
 fn summary_owner_has_local_receipt(
     connection: &Connection,
     profile: ProfileId,
@@ -208,7 +213,15 @@ fn checked_view(
     id: Uuid,
     lifecycle: Uuid,
 ) -> Result<projection::Task, CoreError> {
-    let mut task = projection::load(c, p, id)?;
+    checked_projection(c, p, projection::load(c, p, id)?, lifecycle)
+}
+
+fn checked_projection(
+    c: &Connection,
+    p: ProfileId,
+    mut task: projection::Task,
+    lifecycle: Uuid,
+) -> Result<projection::Task, CoreError> {
     if let Some(snapshot) = task
         .view
         .current_run
@@ -513,6 +526,27 @@ impl Core {
         limit: usize,
     ) -> Result<SummaryTaskPage, CoreError> {
         self.check_scope(context, p)?;
+        self.task_page(p, after, limit, TaskPagePurpose::Display)
+    }
+
+    pub fn summary_execution_candidates(
+        &self,
+        executor: &SummaryExecutorContext,
+        profile: ProfileId,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<SummaryTaskPage, CoreError> {
+        self.check_summary_executor(executor)?;
+        self.task_page(profile, after, limit, TaskPagePurpose::Execution)
+    }
+
+    fn task_page(
+        &self,
+        p: ProfileId,
+        after: Option<Uuid>,
+        limit: usize,
+        purpose: TaskPagePurpose,
+    ) -> Result<SummaryTaskPage, CoreError> {
         if limit == 0 || limit > MAX_SUMMARY_PAGE_SIZE {
             return Err(CoreError::InvalidQuery("summary page limit"));
         }
@@ -530,16 +564,35 @@ impl Core {
             )?
             .collect::<Result<Vec<_>, _>>()?
         };
-        let more = ids.len() > limit;
-        let mut items = vec![];
-        for value in ids.into_iter().take(limit) {
-            items.push(checked_view(&tx, p, Uuid::parse_str(&value)?, self.lifecycle())?.view);
-        }
-        let next_after = if more {
-            items.last().map(|i| i.task_id)
+        let next_after = if ids.len() > limit {
+            Some(Uuid::parse_str(&ids[limit - 1])?)
         } else {
             None
         };
+        let mut items = Vec::with_capacity(ids.len().min(limit));
+        let mut anchors = crate::timeblocks::SummaryAnchors::new(&tx, p);
+        for value in ids.into_iter().take(limit) {
+            let task = projection::load_with_anchors(&tx, p, Uuid::parse_str(&value)?, &mut anchors)?;
+            match purpose {
+                TaskPagePurpose::Display => {
+                    items.push(checked_projection(&tx, p, task, self.lifecycle())?.view);
+                }
+                TaskPagePurpose::Execution => {
+                    if task.view.owner_device_id == self.device_id()
+                        && task.view.conflicts.is_empty()
+                        && matches!(
+                            task.view.state,
+                            SummaryState::Queued
+                                | SummaryState::WaitingConfiguration
+                                | SummaryState::RetryWait
+                        )
+                        && summary_task_execution_admitted(&tx, &task, self.device_id())?
+                    {
+                        items.push(task.view);
+                    }
+                }
+            }
+        }
         tx.commit()?;
         Ok(SummaryTaskPage { items, next_after })
     }
@@ -615,6 +668,20 @@ impl Core {
             highwater,
         })
     }
+    pub fn summary_work_revision(
+        &self,
+        executor: &SummaryExecutorContext,
+    ) -> Result<SummaryWorkRevision, CoreError> {
+        self.check_summary_executor(executor)?;
+        let db = self.connection()?;
+        Ok(db.query_row(
+            "SELECT (SELECT coalesce(max(rowid),0) FROM summary_nodes),
+                    (SELECT coalesce(max(rowid),0) FROM summary_block_sources)",
+            [],
+            |row| Ok(SummaryWorkRevision { jobs: row.get(0)?, blocks: row.get(1)? }),
+        )?)
+    }
+
     pub fn reconcile_summary_triggers(
         &self,
         executor: &SummaryExecutorContext,
@@ -635,7 +702,8 @@ impl Core {
             .collect::<Result<Vec<_>, _>>()?)
         };
         let mut rows = query(&after)?;
-        if rows.is_empty() {
+        let started_at_head = after.0.is_empty() || rows.is_empty();
+        if rows.is_empty() && !after.0.is_empty() {
             rows = query(&(String::new(), String::new()))?;
         }
         let mut out = SummaryReconcileResult {
@@ -643,12 +711,20 @@ impl Core {
             existing: vec![],
             blocked: vec![],
             has_more: rows.len() > 100,
+            started_at_head,
         };
-        for (p, b, creator) in rows.into_iter().take(100) {
+        let next = if out.has_more {
+            (rows[99].0.as_str(), rows[99].1.as_str())
+        } else {
+            ("", "")
+        };
+        if next != (after.0.as_str(), after.1.as_str()) {
             tx.execute(
                 "UPDATE summary_auto_scan SET after_profile=?1,after_block=?2 WHERE singleton=1",
-                params![p, b],
+                params![next.0, next.1],
             )?;
+        }
+        for (p, b, creator) in rows.into_iter().take(100) {
             let p: ProfileId = p.parse()?;
             let block = b.parse()?;
             let task = super::first_id(p, block);

@@ -498,6 +498,17 @@ pub(super) fn input(
         encoded_bytes: bytes as u64,
     })
 }
+const NEWER_SOURCES: &str = "SELECT EXISTS(SELECT 1 FROM (
+    SELECT event_id FROM summary_capture_sources WHERE profile_id=?1 AND occurred_at_ms BETWEEN ?2 AND ?3
+    UNION SELECT event_id FROM summary_block_sources WHERE profile_id=?1 AND block_id IN (SELECT value FROM json_each(?4))
+) selected CROSS JOIN origin_heads roster CROSS JOIN origin_entries o
+WHERE roster.profile_id=?1 AND o.profile_id=roster.profile_id
+    AND o.origin_device=roster.origin_device AND o.restoration_epoch=roster.restoration_epoch
+    AND o.event_id=selected.event_id
+    AND NOT EXISTS(SELECT 1 FROM json_each(?5) h WHERE json_extract(h.value,'$.origin.device_id')=o.origin_device
+    AND json_extract(h.value,'$.origin.restoration_epoch')=o.restoration_epoch
+    AND json_extract(h.value,'$.cursor.seq')>=o.origin_seq))";
+
 pub(super) fn changed(
     connection: &Connection,
     p: ProfileId,
@@ -508,7 +519,11 @@ pub(super) fn changed(
     // another device), then metadata-only material/known-parent readiness.
     let blocks = serde_json::to_string(&snapshot.selection.block_ids)?;
     let heads = serde_json::to_string(&snapshot.origin_heads)?;
-    let newer:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM (SELECT event_id FROM summary_capture_sources WHERE profile_id=?1 AND occurred_at_ms BETWEEN ?2 AND ?3 UNION SELECT event_id FROM summary_block_sources WHERE profile_id=?1 AND block_id IN (SELECT value FROM json_each(?4))) selected JOIN origin_entries o ON o.event_id=selected.event_id AND o.profile_id=?1 WHERE NOT EXISTS(SELECT 1 FROM json_each(?5) h WHERE json_extract(h.value,'$.origin.device_id')=o.origin_device AND json_extract(h.value,'$.origin.restoration_epoch')=o.restoration_epoch AND json_extract(h.value,'$.cursor.seq')>=o.origin_seq))",params![p.to_string(),snapshot.selection.from_ms,snapshot.selection.to_ms,blocks,heads],|r|r.get(0))?;
+    let newer: bool = connection.query_row(
+        NEWER_SOURCES,
+        params![p.to_string(), snapshot.selection.from_ms, snapshot.selection.to_ms, blocks, heads],
+        |row| row.get(0),
+    )?;
     if newer {
         return Ok(true);
     }
@@ -557,4 +572,23 @@ pub(super) fn selected_ready(snapshot: &SummarySourceSnapshot) -> bool {
         .materials
         .iter()
         .all(|m| !m.selected || m.read_state == SummaryMaterialState::VerifiedAvailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_coverage_seeks_the_selected_event_inside_each_origin_epoch() {
+        let root = tempfile::tempdir().unwrap();
+        let core = crate::Core::open(root.path()).unwrap();
+        let db = core.connection().unwrap();
+        let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {NEWER_SOURCES}")).unwrap();
+        let plan = statement.query_map(params!["profile", 0, 100, "[]", "[]"], |row| {
+            row.get::<_, String>(3)
+        }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(plan.iter().any(|step| {
+            step.contains("SEARCH o ") && step.contains("profile_id=? AND origin_device=? AND restoration_epoch=? AND event_id=?")
+        }), "coverage scanned unrelated profile history: {plan:?}");
+    }
 }

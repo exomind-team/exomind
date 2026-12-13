@@ -276,6 +276,7 @@ impl BetaHost {
     }
     pub fn wake_services(&self) {
         self.services.wake();
+        self.summary_jobs.notify_work();
     }
     pub fn service_status(&self) -> Result<Option<ServiceStatus>, HostError> {
         let state = self
