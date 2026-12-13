@@ -3,9 +3,14 @@ use exomind_core::{
     AgentId, AuthorKind, CaptureCommand, CommandId, EventId, EventQuery, ProfileId,
 };
 
+fn isolated_root() -> tempfile::TempDir {
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    tempfile::tempdir_in(parent).unwrap()
+}
+
 #[tokio::test]
 async fn http_writer_exposes_only_the_authorized_public_attribution() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = isolated_root();
     let host = std::sync::Arc::new(BetaHost::open(&directory.path().join("http")).unwrap());
     let server = exomind_beta_host::serve(host.clone(), "127.0.0.1:0".parse().unwrap())
         .await
@@ -61,7 +66,7 @@ async fn http_writer_exposes_only_the_authorized_public_attribution() {
 
 #[test]
 fn writer_matches_persisted_attribution_and_cannot_outlive_the_grant() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = isolated_root();
     let host = BetaHost::open(&directory.path().join("host")).unwrap();
     let owner = host.owner_session().unwrap();
     let profile = ProfileId::new();
