@@ -36,6 +36,18 @@ function client(overrides: Partial<BetaPeersClient> = {}): BetaPeersClient {
 const addresses = ['10.0.0.9:43344', '10.0.0.10:43344'];
 
 describe('per-address actions', () => {
+  it('keeps another address actionable while waiting for one greeting', async () => {
+    const greetAddress = vi.fn(() => new Promise<never>(() => {}));
+    const onSync = vi.fn();
+    render(<PeerAddressList peerDeviceId="p" addresses={addresses} peers={client({ greetAddress })} disabled={false} onSync={onSync}/>);
+    fireEvent.click(screen.getByRole('button', { name: `探测 ${addresses[0]}` }));
+    expect(screen.getByRole('button', { name: `探测 ${addresses[0]}` })).toBeDisabled();
+    expect(screen.getByRole('button', { name: `探测 ${addresses[1]}` })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: `用 ${addresses[1]} 同步` }));
+    expect(onSync).toHaveBeenCalledWith(addresses[1]);
+    expect(greetAddress).toHaveBeenCalledOnce();
+  });
+
   it('copies one address and only confirms after the write succeeds', async () => {
     const copyText = vi.fn(async () => {});
     render(<PeerAddressList peerDeviceId="p" addresses={addresses} peers={client()} disabled={false} copyText={copyText}/>);

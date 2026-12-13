@@ -392,6 +392,84 @@ fn current_member(
     }
     Ok(member)
 }
+fn require_origin_pin(
+    core: &exomind_core::Core,
+    profile: ProfileId,
+    device: DeviceId,
+    pin: &str,
+) -> Result<(), HostError> {
+    let reader = core.local_human(profile)?;
+    if core.origin_provenance_key(&reader, profile, device)?
+        .is_some_and(|key| key.fingerprint_sha256 != pin)
+    {
+        return Err(HostError::PeerMemberPinMismatch);
+    }
+    Ok(())
+}
+
+fn has_ready_local_authority(
+    connection: &rusqlite::Connection,
+    local: &StoredMember,
+) -> Result<bool, HostError> {
+    if local.record.revoked || local.record.state != PeerJoinState::Ready {
+        return Ok(false);
+    }
+    let Some(id) = local.claim_id else {
+        return Ok(true);
+    };
+    let Some(anchor) = store::pending(connection, id)? else {
+        return Ok(false);
+    };
+    validate_pending(&anchor, id)?;
+    let Some(ready) = anchor.ready else {
+        return Ok(false);
+    };
+    let evidence = &ready.claim_receipt.evidence;
+    Ok(local.record == ready_member_from_receipt(
+        evidence, anchor.local_generation.unwrap_or(evidence.generation),
+    ).record)
+}
+
+pub(super) fn initial_link_pending(
+    connection: &rusqlite::Connection,
+    local: DeviceId,
+    member: &StoredMember,
+) -> Result<bool, HostError> {
+    let Some(id) = member.claim_id else {
+        return Ok(false);
+    };
+    if member.record.state != PeerJoinState::Pending
+        || member.record.generation != 1
+        || member.record.revoked
+        || member.record.device_id == local
+    {
+        return Ok(false);
+    }
+    if let Some(claim) = store::claim(connection, id)? {
+        validate_claim(&claim, id)?;
+        let evidence = &claim.receipt.evidence;
+        let Some(invitation) = store::invitation(connection, evidence.invitation_id)? else {
+            return Ok(false);
+        };
+        validate_invitation(&invitation, evidence.invitation_id)?;
+        return Ok(claim.ready.is_none()
+            && evidence.issuer.device_id == local
+            && invitation.claim_id == Some(id)
+            && !invitation.revoked
+            && invitation.replacement.is_none()
+            && current_member(connection, evidence)? == *member);
+    }
+    let Some(pending) = store::pending(connection, id)? else {
+        return Ok(false);
+    };
+    validate_pending(&pending, id)?;
+    Ok(pending.replacement.is_none()
+        && pending.binding.joiner_device_id == local
+        && pending.ready.is_none()
+        && pending.receipt.is_some()
+        && pending_members(connection, &pending)?.1 == *member)
+}
+
 fn pending_members(
     connection: &rusqlite::Connection,
     pending: &StoredPending,
@@ -413,7 +491,6 @@ fn pending_members(
         || local.record.generation != local_generation
         || local.record.pin != pending.binding.joiner_pin
         || local.record.capabilities != receipt.evidence.capabilities
-        || local.claim_id.is_some_and(|claim| claim != pending.binding.claim_id)
     {
         return Err(HostError::PeerMembershipDenied);
     }
@@ -436,8 +513,12 @@ fn pending_members(
     } else {
         PeerJoinState::Pending
     };
-    let local_expected = if local.claim_id.is_none() { PeerJoinState::Ready } else { expected };
-    if local.record.state != local_expected || issuer.record.state != expected {
+    let local_matches = if local.claim_id == Some(pending.binding.claim_id) {
+        local.record.state == expected
+    } else {
+        has_ready_local_authority(connection, &local)?
+    };
+    if !local_matches || issuer.record.state != expected {
         return Err(HostError::PeerMembershipRecoveryRequired);
     }
     Ok((local, issuer))
@@ -548,9 +629,7 @@ fn reserve_local_join_member(
             evidence.capabilities, evidence.claim_id, None,
         );
     };
-    if local.claim_id.is_some() || local.record.revoked
-        || local.record.state != PeerJoinState::Ready || local.record.pin != evidence.joiner_pin
-    {
+    if local.record.pin != evidence.joiner_pin || !has_ready_local_authority(connection, &local)? {
         return Err(HostError::PeerMembershipConflict);
     }
     if store::members(connection, profile)?.iter().any(|member| member.device_id != device) {
@@ -561,6 +640,9 @@ fn reserve_local_join_member(
             return Err(HostError::PeerMembershipConflict);
         }
         return Ok(local);
+    }
+    if local.claim_id.is_some() {
+        return Err(HostError::PeerMembershipRecoveryRequired);
     }
     local.record.generation = local.record.generation.checked_add(1)
         .filter(|generation| *generation <= i64::MAX as u64)
@@ -604,7 +686,7 @@ fn pairing_repair_members(
         }
         let mut local = ready_member_from_receipt(evidence, pending.local_generation.unwrap_or(evidence.generation));
         if let Some(current) = store::member(db, profile, local_device)? {
-            if current.claim_id.is_none() && current.record == local.record {
+            if current.record == local.record && has_ready_local_authority(db, &current)? {
                 local = current;
             }
         }
@@ -627,7 +709,7 @@ fn pairing_repair_members(
         if !has_local && !has_peer {
             return Err(HostError::PeerMembershipRecoveryRequired);
         }
-        if !has_peer && local.claim_id.is_none()
+        if !has_peer && local.claim_id != Some(id)
             && store::pending_pairing_targets(db, profile, local_device)?.iter()
                 .any(|(other, device)| *device == peer.record.device_id && *other != id)
         {
@@ -770,6 +852,87 @@ impl BetaHost {
         tx.commit().map_err(store::unavailable)?;
         Ok(result)
     }
+    pub fn preview_peer_join(
+        &self,
+        owner: &Session,
+        invitation: &PeerInvitation,
+        claim_id: Uuid,
+    ) -> Result<PeerJoinPlan, HostError> {
+        let offer = verified_invitation_offer(invitation)?;
+        let issuer = offer.issuer.device_id;
+        if issuer == self.device_id || claim_id.is_nil() {
+            return Err(HostError::PeerMembershipConflict);
+        }
+        let state = self.active_state()?;
+        self.owner(owner)?;
+        let resources = crate::resources(&state)?;
+        let db = &resources.persistence.auth;
+        let profile = offer.profile_id;
+        let existing = resources.core.profiles()?.into_iter().find(|entry| entry.profile_id == profile);
+        if let Some(entry) = &existing {
+            if entry.display_name != offer.profile_name {
+                return Err(HostError::Core(exomind_core::CoreError::ProfileConflict));
+            }
+            require_origin_pin(&resources.core, profile, issuer, &offer.issuer.fingerprint_sha256)?;
+        }
+        let local = store::member(db, profile, self.device_id)?;
+        let remote = store::member(db, profile, issuer)?;
+        let pending = store::pending(db, claim_id)?;
+        if let Some(attempt) = &pending {
+            validate_pending(attempt, claim_id)?;
+            if attempt.signed.offer != offer || attempt.binding.joiner_device_id != self.device_id {
+                return Err(HostError::PeerMembershipConflict);
+            }
+        }
+        let mut replacement = None;
+        let action = if let Some(member) = &remote {
+            if member.record.pin != offer.issuer.fingerprint_sha256 {
+                return Err(HostError::PeerMemberPinMismatch);
+            }
+            let previous = member.claim_id.ok_or(HostError::PeerMembershipRecoveryRequired)?;
+            if previous == claim_id {
+                let attempt = pending.as_ref().ok_or(HostError::PeerMembershipRecoveryRequired)?;
+                if attempt.ready.is_some() {
+                    pending_members(db, attempt)?;
+                    PeerJoinAction::AlreadyConnected
+                } else {
+                    PeerJoinAction::Resume
+                }
+            } else {
+                let current = local.as_ref().ok_or(HostError::PeerMembershipRecoveryRequired)?;
+                replacement = Some(PeerRejoinExpectation {
+                    previous_claim_id: previous,
+                    expected_local_generation: current.record.generation,
+                    expected_issuer_generation: member.record.generation,
+                });
+                PeerJoinAction::Replace
+            }
+        } else if store::member_has_history(db, profile, issuer)? {
+            return Err(HostError::PeerMembershipRecoveryRequired);
+        } else if pending.is_some() {
+            PeerJoinAction::Resume
+        } else if existing.is_some() {
+            PeerJoinAction::ConnectDevice
+        } else {
+            PeerJoinAction::JoinProfile
+        };
+        if action == PeerJoinAction::ConnectDevice {
+            if let Some(current) = &local {
+                if !has_ready_local_authority(db, current)? {
+                    return Err(HostError::PeerMembershipRecoveryRequired);
+                }
+                if current.record.capabilities != offer.capabilities
+                    && store::members(db, profile)?.iter().any(|row| row.device_id != self.device_id)
+                {
+                    return Err(HostError::PeerMembershipConflict);
+                }
+            }
+        }
+        let profile_exists = existing.is_some();
+        let revision = digest(&(self.runtime_id, claim_id, &offer, &local, &remote, profile_exists, action))?;
+        Ok(PeerJoinPlan { action, profile_exists, revision, replacement })
+    }
+
     pub fn prepare_peer_join(
         &self,
         owner: &Session,
@@ -881,6 +1044,7 @@ impl BetaHost {
             if invitation.revoked && existing.ready.is_none() {
                 return Err(HostError::PeerInvitationRevoked);
             }
+            require_origin_pin(&r.core, existing.receipt.evidence.profile_id, binding.joiner_device_id, &pin)?;
             current_member(&tx, &existing.receipt.evidence)?;
             require_local_member(&tx, existing.receipt.evidence.profile_id, &identity)?;
             channel.binding_pin(self)?;
@@ -909,6 +1073,7 @@ impl BetaHost {
         }
         let offer = &invitation.signed.offer;
         require_local_member(&tx, offer.profile_id, &identity)?;
+        require_origin_pin(&r.core, offer.profile_id, binding.joiner_device_id, &pin)?;
         store::reserve(&tx, "peer_claims", store::MAX_JOINS)?;
         let member = if invitation.replacement.is_some() {
             rejoin::issuer_reservation(&tx, &invitation, &binding)?
@@ -974,6 +1139,7 @@ impl BetaHost {
             return Err(HostError::PeerMembershipDenied);
         }
         check_receipt(&pending, receipt)?;
+        require_origin_pin(&r.core, receipt.evidence.profile_id, pending.signed.offer.issuer.device_id, &pin)?;
         if let Some(previous) = &pending.receipt {
             if previous != receipt {
                 return Err(HostError::PeerMembershipConflict);
@@ -1049,6 +1215,7 @@ impl BetaHost {
         }
         let mut member = current_member(&tx, &claim.receipt.evidence)?;
         require_local_member(&tx, member.record.profile_id, &identity)?;
+        require_origin_pin(&r.core, member.record.profile_id, member.record.device_id, &pin)?;
         let ready = if let Some(ready) = &claim.ready {
             if member.record.state != PeerJoinState::Ready {
                 return Err(HostError::PeerMembershipRecoveryRequired);
@@ -1120,6 +1287,7 @@ impl BetaHost {
             &ready.signature,
         )?;
         let (mut local, mut issuer) = pending_members(&tx, &pending)?;
+        require_origin_pin(&r.core, issuer.record.profile_id, issuer.record.device_id, &pin)?;
         if issuer.record.revoked || issuer.record.pin != pin || issuer.claim_id != Some(id) {
             return Err(HostError::PeerMembershipDenied);
         }
@@ -1612,6 +1780,35 @@ impl BetaHost {
         device: DeviceId,
         expected_generation: u64,
     ) -> Result<(), HostError> {
+        self.remove_member_if_current(owner, profile, device, expected_generation, None)
+    }
+
+    pub(super) fn pending_revision(&self, member: &StoredMember) -> Result<Option<String>, HostError> {
+        if member.record.state == PeerJoinState::Pending && !member.record.revoked && member.claim_id.is_some() {
+            return digest(&(self.runtime_id, member)).map(Some);
+        }
+        Ok(None)
+    }
+
+    pub fn cancel_pending_peer(
+        &self,
+        owner: &Session,
+        profile: ProfileId,
+        device: DeviceId,
+        expected_generation: u64,
+        revision: &str,
+    ) -> Result<(), HostError> {
+        self.remove_member_if_current(owner, profile, device, expected_generation, Some(revision))
+    }
+
+    fn remove_member_if_current(
+        &self,
+        owner: &Session,
+        profile: ProfileId,
+        device: DeviceId,
+        expected_generation: u64,
+        pending_revision: Option<&str>,
+    ) -> Result<(), HostError> {
         let mut state = self.active_state()?;
         self.owner(owner)?;
         if device == self.device_id {
@@ -1622,6 +1819,11 @@ impl BetaHost {
         let member = store::member(&tx, profile, device)?.ok_or(HostError::NotFound)?;
         if member.record.generation != expected_generation {
             return Err(HostError::PeerMembershipConflict);
+        }
+        if let Some(revision) = pending_revision {
+            if self.pending_revision(&member)?.as_deref() != Some(revision) {
+                return Err(HostError::PeerMemberGenerationStale);
+            }
         }
         store::delete_member(&tx, self.device_id, profile, device)?;
         tx.commit().map_err(store::unavailable)?;

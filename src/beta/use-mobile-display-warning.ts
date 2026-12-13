@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { applyBetaMobileDisplayPreference } from './initialization';
 import { errorMessage } from './drafts';
 
@@ -10,15 +10,21 @@ export function useMobileDisplayWarning(enabled: boolean) {
   const [error, setError] = useState('');
   const [retrying, setRetrying] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const applying = useRef(false);
   const retry = useCallback(async () => {
+    if (applying.current) return;
+    applying.current = true;
     setRetrying(true);
     try {
       await applyBetaMobileDisplayPreference();
       setError('');
     } catch (failure) {
-      setError(errorMessage(failure));
+      const detail = errorMessage(failure);
+      setError(detail.includes('Android fullscreen update timed out')
+        ? '系统栏暂未应答，可以继续使用档案，稍后重试。' : detail);
       setDismissed(false);
     } finally {
+      applying.current = false;
       setRetrying(false);
     }
   }, []);

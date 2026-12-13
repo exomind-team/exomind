@@ -11,6 +11,8 @@ on:
       - 'knowledge/**'
       - 'specs/**'
       - 'scripts/dev/beta-contract-*.ts'
+      - 'scripts/dev/beta-peer-design*'
+      - 'tests/unit/scripts/beta-peer-design.test.mjs'
       - 'scripts/dev/beta-build-request.ts'
       - 'scripts/dev/beta-patch-preflight.mjs'
       - 'scripts/dev/beta-apk-identity.mjs'
@@ -82,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1 | tee peer-recovery.log
-          grep -Eq '^test result: ok\. 11 passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Eq '^test result: ok\. 14 passed; 0 failed; 0 ignored;' peer-recovery.log
           cargo test --locked -p exomind-beta-host --lib peers::pairing::tests::losing_join_completion_keeps_the_dialed_route_with_ready_membership -- --exact | tee peer-join-interruption.log
           grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' peer-join-interruption.log
           cargo test --locked -p exomind-beta-host --lib -- --test-threads=1 message_budget_is_not_cut_short_by_the_tls_handshake_budget an_unavailable_remote_service_does_not_prove_a_local_database_error | tee peer-evidence.log
@@ -140,6 +142,11 @@ jobs:
           echo "CORE10_EVIDENCE=$CORE10_EVIDENCE" >> "$GITHUB_ENV"
       - name: Install frozen frontend dependencies
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check sync design and recovery controls
+        run: |
+          node --test tests/unit/scripts/beta-peer-design.test.mjs
+          bun run verify:beta:peer-design
+          node node_modules/vitest/vitest.mjs run --maxWorkers=1 tests/unit/beta/{native-startup,mobile-display-warning,peers-page,peer-stage-timeline,peer-topology,peer-address-list}.test.tsx tests/unit/beta/{peers-client,sync-mock-contract}.test.ts
       - name: Run bounded Beta interface regressions
         shell: bash
         run: |

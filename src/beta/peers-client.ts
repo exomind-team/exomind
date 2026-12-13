@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { BetaApiError } from './api-error';
 
 export type BetaEnvironmentAliasSource = 'custom' | 'os_default' | 'stable_id';
@@ -26,6 +26,9 @@ export interface BetaSyncEndpointAttempt {
   error_code: string | null;
 }
 export interface BetaSyncAttempt {
+  attempt_id?: string;
+  endpoint_index?: number | null;
+  endpoint_count?: number;
   started_at_ms: number;
   finished_at_ms: number | null;
   manual: boolean;
@@ -39,6 +42,8 @@ export interface BetaPeerExchange {
   observed_at_ms: number;
   sent_facts: number;
   received_facts: number;
+  declined_incoming?: string[];
+  declined_outgoing?: string[];
   events_complete: boolean;
   local_projection_complete: boolean | null;
   peer_projection_complete: boolean | null;
@@ -46,6 +51,11 @@ export interface BetaPeerExchange {
   peer_missing_originals: boolean;
 }
 export interface BetaPeer {
+  source_confirmations?: Array<{origin_device_id:string; held_seq:number; confirmed_seq:number|null}>;
+  retry_after_ms?: number | null;
+  failure_count?: number;
+  route_revision?: string | null;
+  pending_revision?: string | null;
   device_id: string;
   fingerprint_sha256: string;
   effective_alias: string;
@@ -126,7 +136,19 @@ export interface BetaInvitationEndpointReport {
   elapsed_ms: number;
   error_code: string | null;
 }
+const PAIRING_STAGES = ['dial', 'tls', 'service', 'claim', 'confirm', 'saving', 'saved'] as const;
+export interface PairingProgress {
+  endpoint: string;
+  index: number;
+  total: number;
+  stage: typeof PAIRING_STAGES[number];
+}
+type ObservePairing = (progress: PairingProgress) => void;
+
 export interface BetaInvitationPreview {
+  profile_exists?: boolean;
+  pairing_action?: 'join_profile' | 'connect_device' | 'resume' | 'replace' | 'already_connected';
+  preview_revision?: string;
   profile_id: string; profile_name: string; issuer_device_id: string;
   issuer_alias?: string;
   fingerprint_sha256: string; expires_at_ms: number; compatible: boolean;
@@ -183,9 +205,13 @@ export interface BetaPeersClient {
    * inspect-then-join flow. Optional for the same reason as above. */
   acceptReceivedInvitation?(invitationId: string): Promise<BetaInvitation>;
   declineReceivedInvitation?(invitationId: string): Promise<void>;
-  inspectInvitation(invitationText: string): Promise<BetaInvitationPreview>;
-  joinInvitation(invitationText: string, dialAddress?: string): Promise<BetaJoinResult>;
+  supportsPairingProgress?: boolean;
+  inspectInvitation(invitationText: string, onProgress?: ObservePairing): Promise<BetaInvitationPreview>;
+  joinInvitation(invitationText: string, dialAddress?: string, previewRevision?: string, onProgress?: ObservePairing): Promise<BetaJoinResult>;
   sync(profileId: string, peerDeviceId: string, address?: string): Promise<void>;
+  cancelSync?(profileId: string, peerDeviceId: string, attemptId: string): Promise<boolean>;
+  setRoutePreference?(profileId: string, peerDeviceId: string, memberGeneration: number, address: string,
+    action: 'prefer' | 'remove', routeRevision: string): Promise<void>;
   /** Stop syncing but keep the member record. */
   revoke(profileId: string, peerDeviceId: string, expectedGeneration: number): Promise<void>;
   /** Remove the member record outright so the device can pair again.
@@ -196,7 +222,7 @@ export interface BetaPeersClient {
   greetAddress?(address: string): Promise<BetaPeerGreeting>;
   /** Abandon a pending join so it stops blocking later attempts.
    * Optional: older hosts have no such operation. */
-  cancelJoin?(profileId: string, peerDeviceId: string): Promise<void>;
+  cancelJoin?(profileId: string, peerDeviceId: string, expectedGeneration?: number, pendingRevision?: string): Promise<void>;
   /** Clear the leftover join history of an already-deleted pairing, which
    * otherwise refuses every fresh join with `network_recovery_required` while
    * the page has no row left to act on. Optional: older hosts cannot do it. */
@@ -451,7 +477,8 @@ function safeErrorCode(value: unknown): string | null {
 
 function syncAttempt(value: unknown, manualOnly = false): BetaSyncAttempt | null {
   if (value === null) return null;
-  const attempt = object(value, ['started_at_ms', 'finished_at_ms', 'manual', 'outcome', 'error_code', 'current_address', 'current_stage', 'endpoints']);
+  const attempt = object(value, ['started_at_ms', 'finished_at_ms', 'manual', 'outcome', 'error_code', 'current_address', 'current_stage', 'endpoints'],
+    ['attempt_id', 'endpoint_count', 'endpoint_index']);
   const outcome = choice(attempt.outcome, SYNC_OUTCOMES);
   const finished = attempt.finished_at_ms === null ? null : integer(attempt.finished_at_ms);
   const current = attempt.current_address === null ? null : endpointAddress(attempt.current_address);
@@ -475,18 +502,36 @@ function syncAttempt(value: unknown, manualOnly = false): BetaSyncAttempt | null
     return { address: endpointAddress(row.address), stage, authenticated, outcome, elapsed_ms: integer(row.elapsed_ms), error_code };
   });
   if (new Set(endpoints.map(row => row.address)).size !== endpoints.length) return invalid();
+  const count = 'endpoint_count' in attempt ? integer(attempt.endpoint_count, 0, MAX_INVITATION_ENDPOINTS) : undefined;
+  const index = attempt.endpoint_index == null ? null : integer(attempt.endpoint_index, 1, count ?? 0);
+  if (count !== undefined && (endpoints.length > count || (index === null) !== (stage === null))) return invalid();
   return {
+    ...('attempt_id' in attempt ? { attempt_id: uuid(attempt.attempt_id) } : {}),
+    ...(count !== undefined ? { endpoint_count: count, endpoint_index: index } : {}),
     started_at_ms: integer(attempt.started_at_ms), finished_at_ms: finished,
     manual, outcome, error_code: code,
     current_address: current, current_stage: stage, endpoints,
   };
 }
 
+function declinedSources(value: unknown) {
+  if (!Array.isArray(value) || value.length > 256) return invalid();
+  const devices = value.map(uuid);
+  if (new Set(devices).size !== devices.length) return invalid();
+  return devices;
+}
+
 function peerExchange(value: unknown): BetaPeerExchange | null {
   if (value === null) return null;
   const exchange = object(value, ['observed_at_ms', 'sent_facts', 'received_facts', 'events_complete',
-    'local_projection_complete', 'peer_projection_complete', 'local_missing_originals', 'peer_missing_originals']);
+    'local_projection_complete', 'peer_projection_complete', 'local_missing_originals', 'peer_missing_originals'],
+    ['declined_incoming', 'declined_outgoing']);
+  const incoming = 'declined_incoming' in exchange ? declinedSources(exchange.declined_incoming) : undefined;
+  const outgoing = 'declined_outgoing' in exchange ? declinedSources(exchange.declined_outgoing) : undefined;
+  if (exchange.events_complete && (incoming?.length || outgoing?.length)) return invalid();
   return {
+    ...(incoming && { declined_incoming: incoming }),
+    ...(outgoing && { declined_outgoing: outgoing }),
     observed_at_ms: integer(exchange.observed_at_ms), sent_facts: integer(exchange.sent_facts),
     received_facts: integer(exchange.received_facts), events_complete: boolean(exchange.events_complete),
     local_projection_complete: exchange.local_projection_complete === null ? null : boolean(exchange.local_projection_complete),
@@ -495,10 +540,24 @@ function peerExchange(value: unknown): BetaPeerExchange | null {
   };
 }
 
+function sourceConfirmations(value: unknown) {
+  if (!Array.isArray(value) || value.length > 256) return invalid();
+  const seen = new Set<string>();
+  return value.map(record => {
+    const source = object(record, ['origin_device_id', 'held_seq', 'confirmed_seq']);
+    const device = uuid(source.origin_device_id);
+    if (seen.has(device)) return invalid();
+    seen.add(device);
+    const held = integer(source.held_seq);
+    return { origin_device_id: device, held_seq: held,
+      confirmed_seq: source.confirmed_seq === null ? null : integer(source.confirmed_seq, 0, held) };
+  });
+}
+
 function peer(value: unknown): BetaPeer {
   const extra=!!value&&typeof value==='object'&&'history_gaps'in value;
   const hasIssue=!!value&&typeof value==='object'&&'member_issue'in value;
-  const item = object(value, ['device_id','fingerprint_sha256','effective_alias','alias_source','alias_verification','alias_confirmed_at_ms','member_generation','member_state','connection_state','endpoints','last_sync_at_ms','last_error_code','event_sync','originals_sync',...(extra?['history_gaps']:[]),...(hasIssue?['member_issue']:[])], ['join_evidence', 'last_outbound_attempt', 'last_manual_attempt', 'last_exchange']);
+  const item = object(value, ['device_id','fingerprint_sha256','effective_alias','alias_source','alias_verification','alias_confirmed_at_ms','member_generation','member_state','connection_state','endpoints','last_sync_at_ms','last_error_code','event_sync','originals_sync',...(extra?['history_gaps']:[]),...(hasIssue?['member_issue']:[])], ['join_evidence', 'last_outbound_attempt', 'last_manual_attempt', 'last_exchange', 'retry_after_ms', 'failure_count', 'route_revision', 'pending_revision', 'source_confirmations']);
   const gaps=item.history_gaps;if(gaps!==undefined&&(!Array.isArray(gaps)||gaps.length>256))return invalid();
   const alias_source=choice(item.alias_source,ALIAS_SOURCES);
   const aliasState=aliasVerificationState(item);
@@ -508,6 +567,11 @@ function peer(value: unknown): BetaPeer {
   // `string` in the returned object.
   const member_issue:BetaPeer['member_issue']=!hasIssue||item.member_issue===null||item.member_issue===undefined?undefined:choice(item.member_issue,MEMBER_ISSUES) as NonNullable<BetaPeer['member_issue']>;
   return { device_id:uuid(item.device_id),fingerprint_sha256:hash(item.fingerprint_sha256),effective_alias:aliasText(item.effective_alias),alias_source,...aliasState,member_generation:integer(item.member_generation,1),
+    ...('retry_after_ms' in item ? {retry_after_ms:item.retry_after_ms === null ? null : integer(item.retry_after_ms)} : {}),
+    ...('failure_count' in item ? {failure_count:integer(item.failure_count)} : {}),
+    ...('route_revision' in item ? {route_revision:item.route_revision === null ? null : hash(item.route_revision)} : {}),
+    ...('pending_revision' in item ? {pending_revision:item.pending_revision === null ? null : hash(item.pending_revision)} : {}),
+    ...('source_confirmations' in item ? {source_confirmations:sourceConfirmations(item.source_confirmations)} : {}),
     member_state:choice(item.member_state,['pending','ready','revoked']),connection_state:choice(item.connection_state,['idle','connecting','syncing','waiting','error']),
     endpoints:strings(item.endpoints),last_sync_at_ms:item.last_sync_at_ms===null?null:integer(item.last_sync_at_ms),last_error_code:item.last_error_code===null?null:text(item.last_error_code,128),
     event_sync:choice(item.event_sync,['pending','complete']),originals_sync:choice(item.originals_sync,['unknown','pending','complete']),
@@ -517,8 +581,24 @@ function peer(value: unknown): BetaPeer {
     ...('last_exchange' in item ? { last_exchange: peerExchange(item.last_exchange) } : {}),
     ...(hasIssue?{member_issue}:{}),...(extra?{history_gaps:(gaps as unknown[]).map(value=>{const gap=object(value,['direction','origin_device_id','materialized_seq','available_seq']),materialized=integer(gap.materialized_seq),available=gap.available_seq===null?null:integer(gap.available_seq);if(available!==null&&available>materialized)return invalid();return{direction:choice(gap.direction,['from_peer','to_peer']),origin_device_id:uuid(gap.origin_device_id),materialized_seq:materialized,available_seq:available};})}:{}) };
 }
+function pairingChannel(observe: ObservePairing) {
+  const channel = new Channel<unknown>();
+  channel.onmessage = value => {
+    try {
+      const entry = object(value, ['endpoint', 'index', 'total', 'stage']);
+      const total = integer(entry.total, 1, MAX_INVITATION_ENDPOINTS + 1);
+      observe({ endpoint: endpointAddress(entry.endpoint), index: integer(entry.index, 1, total),
+        total, stage: choice(entry.stage, PAIRING_STAGES) });
+    } catch (error) {
+      if (!(error instanceof BetaApiError)) throw error;
+    }
+  };
+  return channel;
+}
+
 export function nativeBetaPeersClient(call: Call = (command, args) => invoke(command, args)): BetaPeersClient {
   return {
+    supportsPairingProgress: true,
     async nearbyCandidates() {
       const value = await call('beta_peer_nearby_candidates');
       if (!Array.isArray(value) || value.length > 64) return invalid();
@@ -594,16 +674,24 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
       uuid(invitationId);
       await call('beta_peer_decline_received_invitation', { invitationId });
     },
-    async inspectInvitation(invitationText) {
-      const value = await call('beta_peer_inspect_invitation', { invitationText });
-      const raw = object(value, ['profile_id','profile_name','issuer_device_id','fingerprint_sha256','expires_at_ms','compatible','endpoints'], ['requires_replacement','issuer_alias']);
+    async inspectInvitation(invitationText, onProgress) {
+      const value = await call('beta_peer_inspect_invitation', {
+        invitationText, ...(onProgress ? { onProgress: pairingChannel(onProgress) } : {}),
+      });
+      const raw = object(value, ['profile_id','profile_name','issuer_device_id','fingerprint_sha256','expires_at_ms','compatible','endpoints'],
+        ['requires_replacement','issuer_alias','profile_exists','pairing_action','preview_revision']);
       return { profile_id:uuid(raw.profile_id),profile_name:text(raw.profile_name,256),issuer_device_id:uuid(raw.issuer_device_id),fingerprint_sha256:hash(raw.fingerprint_sha256),expires_at_ms:integer(raw.expires_at_ms),compatible:boolean(raw.compatible),endpoints:endpointReports(raw.endpoints),
+        ...('profile_exists' in raw ? {profile_exists:boolean(raw.profile_exists)} : {}),
+        ...('preview_revision' in raw ? {preview_revision:hash(raw.preview_revision)} : {}),
+        ...('pairing_action' in raw ? {pairing_action:choice(raw.pairing_action,['join_profile','connect_device','resume','replace','already_connected'] as const)} : {}),
         ...('issuer_alias' in raw ? {issuer_alias:aliasText(raw.issuer_alias)} : {}),
         ...('requires_replacement' in raw ? {requires_replacement:boolean(raw.requires_replacement)} : {}) };
     },
-    async joinInvitation(invitationText, dialAddress) {
+    async joinInvitation(invitationText, dialAddress, previewRevision, onProgress) {
       let value: unknown;
-      try { value = await call('beta_peer_join_invitation', { invitationText, ...(dialAddress?.trim() ? {dialAddress:dialAddress.trim()} : {}) }); }
+      try { value = await call('beta_peer_join_invitation', { invitationText, ...(dialAddress?.trim() ? {dialAddress:dialAddress.trim()} : {}),
+        ...(previewRevision !== undefined ? {previewRevision:hash(previewRevision)} : {}),
+        ...(onProgress ? { onProgress: pairingChannel(onProgress) } : {}) }); }
       catch (failure) { throw joinFailure(failure); }
       const raw = object(value, ['profile_id','peer_device_id','state']);
       return { profile_id:uuid(raw.profile_id),peer_device_id:uuid(raw.peer_device_id),state:choice(raw.state,['pending','ready']) };
@@ -621,15 +709,25 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
         profileId, peerDeviceId, ...(address !== undefined ? { address } : {}),
       });
     },
+    async cancelSync(profileId, peerDeviceId, attemptId) {
+      return boolean(await call('beta_peer_sync_cancel', {
+        profileId: uuid(profileId), peerDeviceId: uuid(peerDeviceId), attemptId: uuid(attemptId),
+      }));
+    },
+    async setRoutePreference(profileId, peerDeviceId, memberGeneration, address, action, routeRevision) {
+      await call('beta_peer_set_route_preference', {
+        profileId: uuid(profileId), peerDeviceId: uuid(peerDeviceId), memberGeneration: integer(memberGeneration, 1),
+        address: endpointAddress(address), action: choice(action, ['prefer','remove']), routeRevision: hash(routeRevision),
+      });
+    },
     async revoke(profileId, peerDeviceId, expectedGeneration) { await call('beta_peer_revoke', { profileId, peerDeviceId, expectedGeneration }); },
     async removeMember(profileId, peerDeviceId, expectedGeneration) { await call('beta_peer_remove_member', { profileId, peerDeviceId, expectedGeneration }); },
-    // Cancelling a half-finished join is the same row deletion: the pending
-    // member record is what the local_member guard rejects on the next attempt.
-    async cancelJoin(profileId, peerDeviceId) {
-      const view = await this.status(profileId);
-      const peer = view.peers.find(item => item.device_id === peerDeviceId);
-      if (!peer) return;
-      await call('beta_peer_remove_member', { profileId, peerDeviceId, expectedGeneration: peer.member_generation });
+    async cancelJoin(profileId, peerDeviceId, expectedGeneration, pendingRevision) {
+      if (!pendingRevision || !expectedGeneration) throw new BetaApiError('member_generation_stale', '请刷新后核对待确认的申请。');
+      await call('beta_peer_cancel_pending', {
+        profileId: uuid(profileId), peerDeviceId: uuid(peerDeviceId),
+        expectedGeneration: integer(expectedGeneration, 1), pendingRevision: hash(pendingRevision),
+      });
     },
     async forgetPairing(profileId, peerDeviceId) {
       await call('beta_peer_forget_pairing', { profileId, peerDeviceId });

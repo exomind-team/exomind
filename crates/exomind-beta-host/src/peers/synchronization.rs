@@ -79,6 +79,10 @@ pub struct PeerSyncResult {
     #[serde(default)]
     pub received_history_fingerprint: Option<String>,
     #[serde(skip)]
+    pub(super) declined_incoming: Vec<DeviceId>,
+    #[serde(skip)]
+    pub(super) declined_outgoing: Vec<DeviceId>,
+    #[serde(skip)]
     pub(super) pairing_version: Option<super::authorization::PairingVersion>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +109,9 @@ enum Message {
         alias: Option<serde_json::Value>,
     },
     SourceCursor {
+        origin: exomind_core::OriginIdentity,
+    },
+    SourceDeclined {
         origin: exomind_core::OriginIdentity,
     },
     SourcePosition {

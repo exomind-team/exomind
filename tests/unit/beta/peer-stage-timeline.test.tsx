@@ -27,6 +27,25 @@ function peer(overrides: Partial<BetaPeer>): BetaPeer {
 }
 
 describe('peer stage timeline', () => {
+  it('keeps a Ready receipt separate from a refusal during an authenticated exchange', () => {
+    const stages = peerStages(peer({
+      join_evidence: 'ready_receipt', member_issue: null, connection_state: 'error',
+      last_error_code: 'membership_denied', event_sync: 'pending',
+      last_outbound_attempt: {
+        started_at_ms: 10, finished_at_ms: 300, manual: true, outcome: 'failed',
+        current_address: null, current_stage: null, error_code: 'membership_denied',
+        endpoints: [{ stage: 'sync', address: base.endpoints[0], authenticated: true,
+          outcome: 'failed', error_code: 'membership_denied', elapsed_ms: 290 }],
+      },
+    }));
+    expect(stages.find(stage => stage.id === 'membership')?.status).toBe('ok');
+    expect(stages.find(stage => stage.id === 'identity')?.status).toBe('ok');
+    const exchange = stages.find(stage => stage.id === 'sync');
+    expect(exchange?.status).toBe('failed');
+    expect(exchange?.detail).toContain('拒绝');
+    expect(exchange?.next).not.toMatch(/删除|重配|撤销/);
+  });
+
   // The defect this replaces: the page showed one `connection_state` word, so
   // "never found" looked the same as "found but refused".
   it('shows every stage instead of collapsing them into one state word', () => {

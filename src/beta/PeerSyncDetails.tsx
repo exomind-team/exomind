@@ -1,15 +1,30 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { BetaPeer, BetaSyncAttempt, BetaSyncOutcome, BetaSyncStage } from './peers-client';
 
-export const SYNC_STAGE_LABEL: Record<BetaSyncStage, string> = {
-  dial: '建立 TCP 连接',
-  tls: '核验 TLS 身份',
-  probe: '检查档案变化',
-  sync: '同步档案',
-  save_route: '保存地址',
-};
+import { SYNC_STAGE_LABEL } from './peer-observation';
+export { SYNC_STAGE_LABEL } from './peer-observation';
+
+function useSecondClock() {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
+export function PeerElapsed({ startedAt }: { startedAt: number }) {
+  const now = useSecondClock();
+  return <span className="peer-elapsed">{now < startedAt ? '用时未知' : `已等待 ${Math.floor((now - startedAt) / 1000)} 秒`}</span>;
+}
+
+export function PeerRetry({ observedAt, delay }: { observedAt: number; delay: number }) {
+  const now = useSecondClock();
+  const seconds = Math.ceil((delay - Math.max(0, now - observedAt)) / 1000);
+  return <span className="peer-elapsed">{seconds > 0 ? `约 ${seconds} 秒后自动重试` : '重试时间已到，等待读回'}</span>;
+}
 
 const OUTCOME_LABEL: Record<BetaSyncOutcome, string> = {
   running: '进行中',
@@ -21,6 +36,7 @@ const OUTCOME_LABEL: Record<BetaSyncOutcome, string> = {
 };
 
 function endpointOutcome(stage: BetaSyncStage, outcome: BetaSyncOutcome, code: string | null) {
+  if (code === 'membership_denied') return '交换被拒绝，范围未知';
   if (code === 'peer_remote_unavailable') return '对方已应答，服务暂不可用';
   if (code === 'connection_lost') return stage === 'probe' ? '检查档案变化时连接中断' : '同步期间连接中断';
   if (stage === 'tls' && code === 'unreachable') return 'TLS 握手中断';
@@ -48,7 +64,7 @@ function AttemptDetails({ attempt, label, renderTime, historical }: {
       {attempt.error_code && <p>本次结果 <code>{attempt.error_code}</code></p>}
       {attempt.current_address && attempt.current_stage && <p className="break-all" role="status">{historical ? '上次读回：' : ''}{SYNC_STAGE_LABEL[attempt.current_stage]} · <code>{attempt.current_address}</code></p>}
       {attempt.endpoints.length > 0 && <ul className="space-y-1" aria-label={`${label}的逐地址结果`}>
-        {attempt.endpoints.map(endpoint => <li key={endpoint.address} className="rounded-md bg-surface p-2">
+        {attempt.endpoints.map((endpoint, index) => <li key={`${index}:${endpoint.address}`} className="peer-evidence">
           <code className="select-text break-all">{endpoint.address}</code>
           <p>{endpoint.authenticated ? '已核验身份 · ' : endpoint.stage === 'tls' ? 'TCP 已接通 · ' : ''}{endpointOutcome(endpoint.stage, endpoint.outcome, endpoint.error_code)} · {endpoint.elapsed_ms} ms
             {endpoint.error_code && <> · <code className="break-all">{endpoint.error_code}</code></>}</p>
@@ -76,7 +92,7 @@ export function PeerSyncDetails({ peer, renderTime, historical = false }: {
     </div>}
     {!attempt && !manual && <p className="pb-2">本机尚无拨号记录，已收到对端的同步结果。</p>}
     {exchange && <dl className="space-y-1 border-t border-border-card pt-2">
-      <div><dt className="inline font-medium">上次记录交换 </dt><dd className="inline">{renderTime(exchange.observed_at_ms)} · 发出 {exchange.sent_facts} 条，收到 {exchange.received_facts} 条{exchange.events_complete ? '' : ' · 还有记录待补齐'}</dd></div>
+      <div><dt className="inline font-medium">上次记录交换 </dt><dd className="inline">{renderTime(exchange.observed_at_ms)} · 发出 {exchange.sent_facts} 条，收到 {exchange.received_facts} 条{exchange.events_complete ? ' · 当次目录已补齐' : ' · 还有记录待补齐'}</dd></div>
       <div><dt className="inline font-medium">时间块投影 </dt><dd className="inline">本机{projection(exchange.local_projection_complete)}，对方{projection(exchange.peer_projection_complete)}</dd></div>
       <div><dt className="inline font-medium">原件 </dt><dd className="inline">交换时{exchange.local_missing_originals ? '本机有缺件' : '本机未报告缺件'}，{exchange.peer_missing_originals ? '对方有缺件' : '对方未报告缺件'}</dd></div>
     </dl>}

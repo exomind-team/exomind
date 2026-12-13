@@ -39,8 +39,7 @@ fn advance(
     Ok(next)
 }
 fn can_keep_local_member(local: &StoredMember, capabilities: PeerCapabilities) -> bool {
-    local.claim_id.is_none()
-        && !local.record.revoked
+    !local.record.revoked
         && local.record.state == PeerJoinState::Ready
         && local.record.capabilities == capabilities
 }
@@ -187,10 +186,6 @@ pub(super) fn validate_joiner(pending: &StoredPending) -> Result<(), HostError> 
         || replacement.previous_local.record.generation != expectation.expected_local_generation
         || replacement.previous_issuer.record.generation != expectation.expected_issuer_generation
         || replacement.previous_issuer.claim_id != Some(expectation.previous_claim_id)
-        || replacement
-            .previous_local
-            .claim_id
-            .is_some_and(|id| id != expectation.previous_claim_id)
     {
         return Err(HostError::PeerMembershipRecoveryRequired);
     }
@@ -201,13 +196,14 @@ pub(super) fn validate_joiner(pending: &StoredPending) -> Result<(), HostError> 
     let unchanged_local = can_keep_local_member(&replacement.previous_local, offer.capabilities)
         && replacement.reserved_local == replacement.previous_local;
     if (!unchanged_local
-        && advance(
-            &replacement.previous_local,
-            pending.binding.claim_id,
-            offer.capabilities,
-        )
-        .map_err(|_| HostError::PeerMembershipRecoveryRequired)?
-            != replacement.reserved_local)
+        && (replacement.previous_local.claim_id.is_some_and(|id| id != expectation.previous_claim_id)
+            || advance(
+                &replacement.previous_local,
+                pending.binding.claim_id,
+                offer.capabilities,
+            )
+            .map_err(|_| HostError::PeerMembershipRecoveryRequired)?
+                != replacement.reserved_local))
         || advance(
             &replacement.previous_issuer,
             pending.binding.claim_id,
@@ -385,9 +381,6 @@ impl BetaHost {
         if previous_local.record.generation != expectation.expected_local_generation
             || previous_issuer.record.generation != expectation.expected_issuer_generation
             || previous_issuer.claim_id != Some(expectation.previous_claim_id)
-            || previous_local
-                .claim_id
-                .is_some_and(|id| id != expectation.previous_claim_id)
         {
             return Err(HostError::PeerMembershipConflict);
         }
@@ -407,7 +400,15 @@ impl BetaHost {
             &previous_issuer.record.pin,
             expectation.previous_claim_id,
         )?;
-        let keep_local = can_keep_local_member(&previous_local, signed.offer.capabilities);
+        let shared = store::members(&tx, profile)?.iter().any(|member| {
+            member.device_id != self.device_id && member.device_id != signed.offer.issuer.device_id
+        });
+        let keep_local = (previous_local.claim_id.is_none() || shared)
+            && can_keep_local_member(&previous_local, signed.offer.capabilities)
+            && has_ready_local_authority(&tx, &previous_local)?;
+        if !keep_local && (shared || previous_local.claim_id.is_some_and(|id| id != expectation.previous_claim_id)) {
+            return Err(HostError::PeerMembershipConflict);
+        }
         if !keep_local && previous_local.claim_id.is_none() && !local_was_issuer {
             return Err(HostError::PeerMembershipRecoveryRequired);
         }

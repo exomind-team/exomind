@@ -30,7 +30,7 @@ pub use original_auto_store::{
 pub(crate) mod sync_store;
 pub use network::{
     NearbyPeerCandidate, NetworkScanResult, OriginalAutoQueueStatus, PeerConnectionView,
-    PeerNetwork, PeerNetworkStatus, PeerOriginalStatus, ScanScope,
+    PeerNetwork, PeerNetworkStatus, PeerOriginalStatus, PeerRouteAction, ScanScope,
 };
 mod service;
 pub use network_store::{MAX_ENVIRONMENT_ALIAS_CHARS, PeerNetworkSettings};

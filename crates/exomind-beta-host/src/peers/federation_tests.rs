@@ -333,6 +333,18 @@ async fn sync_at(
     profile: ProfileId,
     address: SocketAddr,
 ) -> PeerSyncResult {
+    let (result, remote) = exchange_at(sender, receiver, profile, address).await;
+    assert!(remote.events_complete);
+    assert!(result.events_complete);
+    result
+}
+
+async fn exchange_at(
+    sender: &Replica,
+    receiver: &Replica,
+    profile: ProfileId,
+    address: SocketAddr,
+) -> (PeerSyncResult, PeerSyncResult) {
     let (client, server, link) = sender
         .dial(address, receiver, Some(receiver.pin()))
         .await
@@ -366,12 +378,11 @@ async fn sync_at(
         exchange,
         receiver.host.accept_peer_service(&receiver.owner, server)
     );
-    assert!(
-        matches!(remote.unwrap(), PeerServiceOutcome::Synchronized { result, .. } if result.events_complete)
-    );
-    assert!(result.events_complete);
+    let PeerServiceOutcome::Synchronized { result: received, .. } = remote.unwrap() else {
+        panic!("expected a sync result");
+    };
     link.disconnect().await;
-    result
+    (result, received)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -976,6 +987,217 @@ async fn three_hosts_catch_up_concurrent_offline_batches_after_restart_without_m
     }
     for device in [&desktop, &phone, &tablet] {
         device.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_an_old_pending_link_cannot_remove_a_new_or_completed_pairing() {
+    let issuer = Replica::new("192.0.2.10:43344");
+    let joiner = Replica::new("192.0.2.11:43344");
+    let profile = ProfileId::new();
+    issuer.host.provision_profile(&issuer.owner, profile, "Shared").unwrap();
+    let network = PeerNetwork::new(issuer.host.clone(), issuer.owner.clone()).unwrap();
+    let (client, server, link) = joiner.dial(issuer.address, &issuer, Some(issuer.pin())).await.unwrap();
+    let reserve = || {
+        let invite = issuer.invite(profile);
+        let id = Uuid::new_v4();
+        let preview = joiner.host.preview_peer_join(&joiner.owner, &invite, id).unwrap();
+        let claim = joiner.host.prepare_peer_join(&joiner.owner, &invite, id).unwrap();
+        let receipt = issuer.host.claim_peer_invitation_verified(&server, &claim).unwrap();
+        let member = network.status(profile).unwrap().peers.remove(0);
+        (preview.action, receipt, member.pending_revision.unwrap())
+    };
+    let (action, _, old_revision) = reserve();
+    assert_eq!(action, PeerJoinAction::JoinProfile);
+    let cancel = |revision: &str| issuer.host.cancel_pending_peer(
+        &issuer.owner, profile, joiner.host.device_id, 1, revision,
+    );
+    cancel(&old_revision).unwrap();
+    let (_, receipt, current_revision) = reserve();
+    assert_ne!(old_revision, current_revision);
+    assert!(matches!(cancel(&old_revision), Err(HostError::PeerMemberGenerationStale)));
+    let confirmation = joiner.host.accept_peer_claim_verified(&client, &receipt).unwrap();
+    issuer.host.confirm_peer_join_verified(&server, &confirmation).unwrap();
+    assert!(matches!(cancel(&current_revision), Err(HostError::PeerMemberGenerationStale)));
+    issuer.assert_ready(profile, &joiner);
+    drop((client, server));
+    link.disconnect().await;
+    issuer.stop().await;
+    joiner.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_profile_adds_a_direct_link_without_rebinding_the_first_issuer() {
+    let desktop = Replica::new("192.0.2.10:43344");
+    let mut phone = Replica::new("192.0.2.11:43363");
+    let mut tablet = Replica::new("192.0.2.12:43344");
+    let profile = ProfileId::new();
+    desktop.host.provision_profile(&desktop.owner, profile, "Shared").unwrap();
+    join(&phone, &desktop, &desktop.invite(profile)).await;
+    join(&tablet, &desktop, &desktop.invite(profile)).await;
+    let first = phone.record(profile, "Before direct pairing");
+    sync(&phone, &desktop, profile).await;
+    sync(&tablet, &desktop, profile).await;
+    assert_eq!(tablet.facts(profile), HashSet::from([first]));
+    let existing = phone.host.peer_members_with_claims(&phone.owner, profile).unwrap();
+    let invitation = tablet.invite(profile);
+    assert!(phone.host.peer_rejoin_expectation(&phone.owner, profile, tablet.host.device_id).unwrap().is_none());
+    let claim = Uuid::new_v4();
+    let preview = phone.host.preview_peer_join(&phone.owner, &invitation, claim).unwrap();
+    assert!(preview.profile_exists);
+    assert_eq!(preview.action, PeerJoinAction::ConnectDevice);
+    assert!(matches!(phone.host.peer_join_status(&phone.owner, claim), Err(HostError::NotFound)));
+    join_with_claim(&phone, &tablet, &invitation, claim).await;
+    let applied = phone.host.preview_peer_join(&phone.owner, &invitation, claim).unwrap();
+    assert_eq!(applied.action, PeerJoinAction::AlreadyConnected);
+    assert_ne!(preview.revision, applied.revision);
+    let members = phone.host.peer_members_with_claims(&phone.owner, profile).unwrap();
+    assert_eq!(members.len(), 3);
+    assert!(existing.iter().all(|row| members.contains(row)));
+    phone.restart_at("192.0.2.11:43363").await;
+    tablet.restart_at("192.0.2.12:43344").await;
+    assert_eq!(phone.host.peer_join_status(&phone.owner, claim).unwrap().state, PeerJoinState::Ready);
+    phone.lose_route(profile, &tablet);
+    assert!(phone.host.restore_missing_join_routes(&phone.owner, None).unwrap());
+    let second = tablet.record(profile, "Tablet to phone without desktop");
+    let third = phone.record(profile, "Phone to tablet without desktop");
+    sync(&phone, &tablet, profile).await;
+    for replica in [&tablet, &phone] {
+        replica.assert_ready(profile, &desktop);
+        assert_eq!(replica.facts(profile), HashSet::from([first, second, third]));
+    }
+    let renewal = tablet.invite(profile);
+    let next = Uuid::new_v4();
+    assert_eq!(phone.host.preview_peer_join(&phone.owner, &renewal, next).unwrap().action, PeerJoinAction::Replace);
+    let request = tablet.host.peer_replacement_request(
+        &tablet.owner, profile, phone.host.device_id, renewal.offer.invitation_id, next,
+    ).unwrap();
+    let previous = phone.host.peer_rejoin_expectation(
+        &phone.owner, profile, tablet.host.device_id,
+    ).unwrap().unwrap();
+    tablet.host.approve_peer_invitation_replacement(&tablet.owner, &request).unwrap();
+    phone.host.prepare_peer_rejoin(&phone.owner, &renewal, next, &previous).unwrap();
+    phone.assert_ready(profile, &desktop);
+    join_with_claim(&phone, &tablet, &renewal, next).await;
+    let reordered = phone.host.peer_members_with_claims(&phone.owner, profile).unwrap();
+    assert!(existing.iter().all(|row| reordered.contains(row)));
+    assert_ne!(phone.host.peer_join_status(&phone.owner, claim).unwrap().state, PeerJoinState::Ready);
+    phone.remove(profile, &tablet);
+    tablet.remove(profile, &phone);
+    assert!(phone.host.peer_routes(&phone.owner).unwrap().iter().all(|route| route.device != tablet.host.device_id));
+    sync(&tablet, &desktop, profile).await;
+    sync(&desktop, &phone, profile).await;
+    assert_eq!(desktop.facts(profile), HashSet::from([first, second, third]));
+    for replica in [&desktop, &phone, &tablet] {
+        replica.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_direct_link_keeps_verified_history_moving_in_both_dial_directions() {
+    let desktop = Replica::new("192.0.2.10:43344");
+    let phone = Replica::new("192.0.2.11:43363");
+    let mut tablet = Replica::new("192.0.2.12:43344");
+    let profile = ProfileId::new();
+    desktop.host.provision_profile(&desktop.owner, profile, "Shared").unwrap();
+    join(&phone, &desktop, &desktop.invite(profile)).await;
+    join(&tablet, &desktop, &desktop.invite(profile)).await;
+    let first = phone.record(profile, "Previously verified via desktop");
+    sync(&phone, &desktop, profile).await;
+    sync(&tablet, &desktop, profile).await;
+    let network = PeerNetwork::new(desktop.host.clone(), desktop.owner.clone()).unwrap();
+    let tablet_id = tablet.host.device_id;
+    let position = || {
+        let status = network.status(profile).unwrap();
+        let peer = status.peers.iter().find(|entry| entry.device_id == tablet_id).unwrap();
+        let source = peer.source_confirmations.iter().find(|entry| entry.origin_device_id == phone.host.device_id).unwrap();
+        (source.held_seq, source.confirmed_seq)
+    };
+    assert_eq!(position(), (1, Some(1)));
+    let invitation = tablet.invite(profile);
+    let claim = phone.host.prepare_peer_join(&phone.owner, &invitation, Uuid::new_v4()).unwrap();
+    assert_eq!(phone.host.preview_peer_join(&phone.owner, &invitation, claim.claim_id).unwrap().action, PeerJoinAction::Resume);
+    let (wrong_client, wrong_server, wrong_link) = desktop.dial(tablet.address, &tablet, Some(tablet.pin())).await.unwrap();
+    let mut conflicting = claim.clone();
+    conflicting.joiner_pin = desktop.pin().as_sha256();
+    assert!(matches!(
+        tablet.host.claim_peer_invitation_verified(&wrong_server, &conflicting),
+        Err(HostError::PeerMemberPinMismatch)
+    ), "the issuer must preserve the origin key already verified through the desktop");
+    assert_eq!(
+        tablet.host.peer_invitation_status(&tablet.owner, invitation.offer.invitation_id).unwrap().state,
+        PeerInvitationState::Open
+    );
+    drop((wrong_client, wrong_server));
+    wrong_link.disconnect().await;
+    let (client, server, link) = phone.dial(tablet.address, &tablet, Some(tablet.pin())).await.unwrap();
+    tablet.host.claim_peer_invitation_verified(&server, &claim).unwrap();
+    assert!(matches!(
+        tablet.host.peer_profile_scope(&server, profile, phone.host.device_id),
+        Err(HostError::PeerMemberNotReady)
+    ));
+    drop((client, server));
+    link.disconnect().await;
+    tablet.restart_at("192.0.2.12:43344").await;
+    let second = phone.record(profile, "While pairing is pending");
+    let third = desktop.record(profile, "Desktop after the interrupted claim");
+    let fourth = tablet.record(profile, "Tablet after the interrupted claim");
+    let block_id = TimeblockId::new();
+    phone.timer_action(profile, TimeblockAction::Start {
+        block_id, name: "Forwarded block".into(), note: String::new(), timer: TimerSpec::CountUp,
+    });
+    sync(&desktop, &phone, profile).await;
+    assert_eq!(position(), (3, Some(1)));
+    sync(&desktop, &tablet, profile).await;
+    assert_eq!(position(), (3, Some(3)));
+    let fifth = desktop.record(profile, "Reverse dial");
+    sync(&tablet, &desktop, profile).await;
+    let expected = HashSet::from([first, second, third, fourth, fifth]);
+    assert_eq!(tablet.facts(profile), expected);
+    assert_eq!(desktop.facts(profile), expected);
+    let human = tablet.host.native_human_session(&tablet.owner, profile).unwrap();
+    assert_eq!(tablet.host.timeblock_snapshot(&human, profile).unwrap().active.unwrap().block_id, block_id);
+    assert_eq!(tablet.host.peer_join_status(&tablet.owner, claim.claim_id).unwrap().state, PeerJoinState::Claimed);
+    tablet.host.revoke_peer_invitation(&tablet.owner, invitation.offer.invitation_id).unwrap();
+    let (client, server, link) = desktop.dial(tablet.address, &tablet, Some(tablet.pin())).await.unwrap();
+    let sending = desktop.host.peer_profile_scope(&client, profile, tablet.host.device_id).unwrap();
+    let receiving = tablet.host.peer_profile_scope(&server, profile, desktop.host.device_id).unwrap();
+    let catalog = desktop.host.peer_source_catalog(&client, &sending).unwrap();
+    let source = catalog.sources.iter().find(|source| source.origin.device_id == phone.host.device_id).unwrap();
+    assert!(tablet.host.peer_source_cursor(&server, &receiving, source).unwrap().is_none());
+    let page = desktop.host.peer_export_source_page(&client, &sending, source, &exomind_core::OriginPageQuery {
+        through: Some(source.available_head.clone()), ..Default::default()
+    }).unwrap();
+    assert!(matches!(
+        tablet.host.peer_import_source_page(&server, &receiving, source, &page),
+        Err(HostError::PeerMembershipDenied)
+    ));
+    drop((client, server));
+    link.disconnect().await;
+    let denied = phone.record(profile, "No relay after revocation");
+    sync(&phone, &desktop, profile).await;
+    assert_eq!(position(), (4, Some(3)));
+    for (caller, receiver) in [(&desktop, &tablet), (&tablet, &desktop)] {
+        let allowed = desktop.record(profile, "An unrelated direct record");
+        let response = tablet.record(profile, "Reply despite blocked third source");
+        let (local, remote) = exchange_at(caller, receiver, profile, receiver.address).await;
+        assert!(!local.events_complete && !remote.events_complete);
+        let (sending, receiving) = if caller.host.device_id == desktop.host.device_id {
+            (local, remote)
+        } else {
+            (remote, local)
+        };
+        assert_eq!(receiving.declined_incoming, [phone.host.device_id]);
+        assert_eq!(sending.declined_outgoing, [phone.host.device_id]);
+        assert!(tablet.facts(profile).contains(&allowed));
+        assert!(desktop.facts(profile).contains(&response));
+        assert!(!tablet.facts(profile).contains(&denied));
+        assert_eq!(position(), (4, Some(3)));
+    }
+    tablet.remove(profile, &phone);
+    sync(&desktop, &tablet, profile).await;
+    for replica in [&desktop, &phone, &tablet] {
+        replica.stop().await;
     }
 }
 

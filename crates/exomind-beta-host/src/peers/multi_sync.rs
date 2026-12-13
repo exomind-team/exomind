@@ -255,7 +255,12 @@ pub(super) async fn client(
     let mut pages = 0;
     let mut incoming = Vec::new();
     for source in &remote.sources {
-        let current = io.domain(|c| host.peer_source_cursor(c, &scope, source))?;
+        let Some(current) = io.domain(|c| host.peer_source_cursor(c, &scope, source))? else {
+            pulled = false;
+            result.declined_incoming.push(source.origin.device_id);
+            io.send(&Message::SourceDeclined { origin: source.origin.clone() }).await?;
+            continue;
+        };
         incoming.push((source, current));
     }
     // Advance the least progressed prefixes first. A continuously growing
@@ -339,6 +344,13 @@ pub(super) async fn client(
         .await?;
         let current = match io.read().await? {
             Message::SourcePosition { position } => position,
+            Message::SourceDeclined { origin }
+                if origin == source.origin && origin.device_id != host.device_id =>
+            {
+                result.declined_outgoing.push(origin.device_id);
+                pushed = false;
+                continue;
+            }
             _ => return Err(HostError::InvalidRequest),
         };
         io.domain(|c| host.peer_confirm_source_ack(c, &scope, source, &baseline, &current))?;
@@ -530,12 +542,24 @@ pub(super) async fn server(
     let mut received_pages = 0;
     loop {
         match io.read().await? {
+            Message::SourceDeclined { origin } if allowed.send => {
+                offer(&own, &origin)?;
+                if origin.device_id == host.device_id || sent.contains(&origin.device_id)
+                    || result.declined_outgoing.contains(&origin.device_id)
+                {
+                    return Err(HostError::InvalidRequest);
+                }
+                result.declined_outgoing.push(origin.device_id);
+            }
             Message::SourceQuery {
                 origin,
                 query,
                 receiver,
             } if allowed.send => {
                 let source = offer(&own, &origin)?;
+                if result.declined_outgoing.contains(&origin.device_id) {
+                    return Err(HostError::InvalidRequest);
+                }
                 let baseline = receiver_baselines
                     .get(&origin.device_id)
                     .ok_or(HostError::InvalidRequest)?;
@@ -600,7 +624,14 @@ pub(super) async fn server(
             }
             Message::SourceCursor { origin } if allowed.receive => {
                 let source = offer(&remote, &origin)?;
-                let position = io.domain(|c| host.peer_source_cursor(c, &scope, source))?;
+                if result.declined_incoming.contains(&origin.device_id) {
+                    return Err(HostError::InvalidRequest);
+                }
+                let Some(position) = io.domain(|c| host.peer_source_cursor(c, &scope, source))? else {
+                    result.declined_incoming.push(origin.device_id);
+                    io.send(&Message::SourceDeclined { origin }).await?;
+                    continue;
+                };
                 if complete(&position, source) {
                     received.insert(origin.device_id);
                 }
@@ -610,6 +641,9 @@ pub(super) async fn server(
                 if allowed.receive && received_pages < io.options.max_pages =>
             {
                 let source = offer(&remote, &signed.page.origin)?;
+                if result.declined_incoming.contains(&source.origin.device_id) {
+                    return Err(HostError::InvalidRequest);
+                }
                 check_source_page(&signed, source)?;
                 let (ack, verified) =
                     io.domain(|c| host.peer_import_source_page(c, &scope, source, &signed))?;
@@ -628,9 +662,11 @@ pub(super) async fn server(
                 if !matches!(io.read().await?, Message::Finish) {
                     return Err(HostError::InvalidRequest);
                 }
-                let sent_snapshot = sent.len() == own.sources.len() && own.unavailable.is_empty();
+                let sent_snapshot = sent.len() == own.sources.len() && own.unavailable.is_empty()
+                    && result.declined_outgoing.is_empty();
                 let received_snapshot =
-                    received.len() == remote.sources.len() && remote.unavailable.is_empty();
+                    received.len() == remote.sources.len() && remote.unavailable.is_empty()
+                    && result.declined_incoming.is_empty();
                 let (projection_complete, missing_originals) =
                     io.domain(|c| host.peer_history_health(c, &scope))?;
                 io.send(&Message::SourceFinished {

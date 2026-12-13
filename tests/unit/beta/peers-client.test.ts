@@ -10,6 +10,76 @@ const peer=()=>({device_id:B,fingerprint_sha256:'a'.repeat(64),effective_alias:'
 const status=()=>({runtime_id:R,device_id:D,profile_id:P,network_enabled:true,local_addresses:['127.0.0.1:4310'],peers:[peer()]});
 
 describe('Native peer management boundary',()=>{
+  it('sends an IPC channel for each observed command and discards malformed progress', async () => {
+    const handlers: Array<(message: unknown) => void> = [];
+    const unregisterCallback = vi.fn();
+    vi.stubGlobal('__TAURI_INTERNALS__', {
+      transformCallback: (handler: (message: unknown) => void) => handlers.push(handler),
+      unregisterCallback,
+    });
+    try {
+      const received = vi.fn();
+      const client = nativeBetaPeersClient(async (name, args) => {
+        const id = handlers.length;
+        const inspect = name === 'beta_peer_inspect_invitation';
+        expect(JSON.parse(JSON.stringify(args)).onProgress).toBe(`__CHANNEL__:${id}`);
+        const deliver = handlers[id - 1];
+        const message = { endpoint: '192.0.2.4:43344', index: 1, total: 2, stage: inspect ? 'tls' : 'saving' };
+        deliver({ index: 0, message: { ...message, index: 3 } });
+        deliver({ index: 1, message: { ...message, extra: 'invitation' } });
+        deliver({ index: 2, message });
+        deliver({ index: 3, end: true });
+        return inspect ? { profile_id: P, profile_name: 'Shared', issuer_device_id: B, fingerprint_sha256: 'b'.repeat(64),
+          expires_at_ms: 2000, compatible: true, endpoints: [], preview_revision: 'c'.repeat(64) }
+          : { profile_id: P, peer_device_id: B, state: 'ready' };
+      });
+      const preview = await client.inspectInvitation('test', received);
+      await client.joinInvitation('test', undefined, preview.preview_revision, received);
+      expect(received.mock.calls.map(([event]) => event.stage)).toEqual(['tls', 'saving']);
+      expect(unregisterCallback.mock.calls).toEqual([[1], [2]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('never cancels an invitation by deleting a newly observed member', async () => {
+    const call = vi.fn(async (name: string) => name === 'beta_peer_status' ? status() : null);
+    const client = nativeBetaPeersClient(call);
+    await expect(client.cancelJoin!(P, B)).rejects.toThrow();
+    expect(call).not.toHaveBeenCalled();
+    await client.cancelJoin!(P, B, 1, 'f'.repeat(64));
+    expect(call).toHaveBeenCalledWith('beta_peer_cancel_pending', {
+      profileId:P, peerDeviceId:B, expectedGeneration:1, pendingRevision:'f'.repeat(64),
+    });
+  });
+  it('distinguishes same-profile links, binds cancellation to one attempt and rejects stale route input',async()=>{
+    const revision = 'b'.repeat(64);
+    const attempt = {
+      attempt_id:I, manual:false, started_at_ms:123, finished_at_ms:null, outcome:'running',
+      error_code:null, current_address:'192.0.2.12:43344', current_stage:'tls',
+      endpoint_count:3, endpoint_index:2, endpoints:[],
+    };
+    const metadata = { ...peer(), last_outbound_attempt:attempt, retry_after_ms:null, failure_count:1, route_revision:revision };
+    const preview = {
+      profile_id:P, profile_name:'Shared', issuer_device_id:B, fingerprint_sha256:'a'.repeat(64),
+      expires_at_ms:100, compatible:true, endpoints:[], profile_exists:true,
+      pairing_action:'connect_device', requires_replacement:false,
+    };
+    const call=vi.fn(async(name:string)=>name==='beta_peer_status'?{...status(),peers:[metadata]}:
+      name==='beta_peer_inspect_invitation'?preview:name==='beta_peer_sync_cancel');
+    const client=nativeBetaPeersClient(call);
+    expect(await client.inspectInvitation('signed')).toMatchObject(preview);
+    expect((await client.status(P)).peers[0]).toMatchObject(metadata);
+    expect(await client.cancelSync!(P,B,I)).toBe(true);
+    expect(call).toHaveBeenCalledWith('beta_peer_sync_cancel',{profileId:P,peerDeviceId:B,attemptId:I});
+    await client.setRoutePreference!(P,B,2,'192.0.2.12:43344','prefer',revision);
+    expect(call).toHaveBeenCalledWith('beta_peer_set_route_preference',{
+      profileId:P,peerDeviceId:B,memberGeneration:2,address:'192.0.2.12:43344',action:'prefer',routeRevision:revision,
+    });
+    await expect(client.setRoutePreference!(P,B,2,'192.0.2.12:43344','remove','bad')).rejects.toThrow();
+    attempt.endpoint_index=4;
+    await expect(client.status(P)).rejects.toThrow();
+  });
   it('uses the explicit main-window command arguments without URL or storage credentials',async()=>{
     const call=vi.fn(async(name:string)=>name==='beta_peer_status'?status():name==='beta_peer_create_invitation'?{invitation_text:'opaque-secret',invitation_id:I,expires_at_ms:2000,local_addresses:[]}:name==='beta_peer_inspect_invitation'?{profile_id:P,profile_name:'P',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),expires_at_ms:2000,compatible:true,requires_replacement:true,endpoints:[{endpoint:'10.0.0.2:43344',disposition:'unreachable',elapsed_ms:1000,error_code:'timeout'}]}:name==='beta_peer_join_invitation'?{profile_id:P,peer_device_id:B,state:'ready'}:null);
     const client=nativeBetaPeersClient(call);
@@ -54,6 +124,9 @@ describe('Paired sync evidence', () => {
     const call = vi.fn(async () => reply);
     const client = nativeBetaPeersClient(call);
     expect(await client.status(P)).toMatchObject(view);
+    const partial = { ...exchange, events_complete: false, declined_incoming: [I], declined_outgoing: [] };
+    reply = { ...view, peers: [{ ...row, last_exchange: partial }] };
+    expect((await client.status(P)).peers[0].last_exchange).toEqual(partial);
     const tls = { ...endpoint, stage: 'tls', authenticated: false, error_code: 'peer_timeout' };
     const timedOut = { ...attempt, error_code: 'peer_timeout', endpoints: [tls] };
     reply = { ...view, peers: [{ ...row, last_manual_attempt: timedOut }] };
@@ -72,6 +145,9 @@ describe('Paired sync evidence', () => {
       { ...row, last_manual_attempt: { ...attempt, error_code: 'token private:123' } },
       { ...row, last_manual_attempt: { ...attempt, outcome: 'running' } },
       { ...row, last_exchange: { ...exchange, received_facts: -1 } },
+      { ...row, last_exchange: { ...partial, events_complete: true } },
+      { ...row, last_exchange: { ...partial, declined_incoming: [I, I] } },
+      { ...row, last_exchange: { ...partial, declined_outgoing: ['sensitive'] } },
       { ...row, last_exchange: { ...exchange, debug: 'private' } },
     ]) {
       reply = { ...view, peers: [invalid] };

@@ -85,6 +85,7 @@ export class MockPeerDevice {
   /** Delivered invitations waiting for a decision, exactly like the Host's
    * bounded in-memory inbox. Keys are invitation ids. */
   private inbox = new Map<string, { view: BetaReceivedInvitation; text: string }>();
+  private offers = new Map<string, BetaInvitationPreview>();
   /** The other device's view, so a join can be mirrored onto it. */
   private mirror: MockPeerDevice | null = null;
   private identity: { deviceId: string; runtimeId: string; profileId: string } | null = null;
@@ -202,6 +203,7 @@ export class MockPeerDevice {
 
   client(): BetaPeersClient {
     return {
+      supportsPairingProgress: false,
       nearbyCandidates: async () => {
         const failure = this.consume('scan');
         if (failure) return [];
@@ -269,17 +271,8 @@ export class MockPeerDevice {
           throw Object.assign(new Error('没有这份邀请'), { code: 'not_found' });
         }
       },
-      inspectInvitation: async (): Promise<BetaInvitationPreview> => ({
-        profile_id: this.view().profile_id,
-        profile_name: '演示档案',
-        issuer_device_id: this.peerDevice.id,
-        issuer_alias: this.peerDevice.alias,
-        fingerprint_sha256: FP(this.peerDevice.id),
-        expires_at_ms: this.now() + 600_000,
-        compatible: true,
-        endpoints: endpointsReport(this.peerDevice.addresses, 'reachable'),
-      }),
-      joinInvitation: async (invitationText?: string): Promise<BetaJoinResult> => {
+      inspectInvitation: async text => this.readOffer(text),
+      joinInvitation: async (invitationText: string): Promise<BetaJoinResult> => {
         const failure = this.consume('join');
         if (failure) {
           const code = failure === 'identity_mismatch' ? 'identity_mismatch'
@@ -289,18 +282,11 @@ export class MockPeerDevice {
             endpoints: endpointsReport(this.peerDevice.addresses, failure === 'identity_mismatch' ? 'identity_mismatch' : 'unreachable'),
           });
         }
-        // A delivered invitation carries the issuer's device id; a join that
-        // names a different device is not this pairing. Real joins re-verify
-        // the signed offer; the mock keeps the one check a demo can observe.
-        // Placeholder texts (`exomind-mock://x`) carry no device id and skip it.
-        const named = /^exomind-mock:\/\/([0-9a-f-]{36})$/.exec(invitationText?.trim() ?? '');
-        if (named && named[1] !== this.peerDevice.id) {
-          throw Object.assign(new Error('邀请中的设备身份与所选设备不一致'), { code: 'identity_mismatch', endpoints: [] });
-        }
+        const offer = this.readOffer(invitationText);
         // Real protocol: a repeated join for the same pending invitation is a
         // continuation, not a new request. Only a different pairing is blocked.
         if (this.member?.state === 'pending') {
-          return { profile_id: this.view().profile_id, peer_device_id: this.peerDevice.id, state: 'pending' };
+          return { profile_id: offer.profile_id, peer_device_id: offer.issuer_device_id, state: 'pending' };
         }
         // The defect: an existing revoked or ready record blocks a new join.
         const blocked = this.blockingReason();
@@ -316,7 +302,7 @@ export class MockPeerDevice {
         // the other side instead of leaving it one-sided (which made B's page
         // show no peer after A joined).
         this.mirror?.receiveClaim(this);
-        return { profile_id: this.view().profile_id, peer_device_id: this.peerDevice.id, state: 'pending' };
+        return { profile_id: offer.profile_id, peer_device_id: offer.issuer_device_id, state: 'pending' };
       },
       sync: async (_profileId, device, address = this.peerDevice.addresses[0]) => {
         if (!this.enabled) throw new BetaApiError('peer_network_disabled', '设备同步已暂停');
@@ -341,6 +327,8 @@ export class MockPeerDevice {
         this.member.events += 1;
         this.member.lastSyncAt = now;
       },
+      cancelSync: async () => false,
+      setRoutePreference: async () => { throw new BetaApiError('invalid_request', '演示环境没有可修改的持久路由版本。'); },
       revoke: async (_profileId, peerDeviceId, expectedGeneration) => {
         if (!this.member || this.member.peer !== peerDeviceId) throw Object.assign(new Error('没有这个成员'), { code: 'not_found' });
         if (this.member.generation !== expectedGeneration) throw Object.assign(new Error('成员记录已变化'), { code: 'membership_conflict' });
@@ -357,7 +345,7 @@ export class MockPeerDevice {
       // cannot arise here; the method exists so the page's controls stay
       // reachable against the same interface.
       forgetPairing: async () => {},
-      clearPairings: async () => { this.member = null; this.inbox.clear(); },
+      clearPairings: async () => { this.member = null; this.inbox.clear(); this.offers.clear(); },
       // The demo never reaches the damaged state the real Host can: it has no
       // signed receipts to lose, so there is never anything to repair.
       pairingCheck: async () => [],
@@ -370,11 +358,40 @@ export class MockPeerDevice {
   /** One issued invitation. Each call gets its own id, so a direct delivery and
    * a manual copy are distinguishable rows, matching the Host. */
   private issueInvitation(): BetaInvitation {
+    const id = uuid();
+    const text = `exomind-mock://${this.self.id}/${id}`;
+    const expires = this.now() + 600_000;
+    this.offers.set(text, {
+      profile_id: this.view().profile_id, profile_name: '演示档案',
+      issuer_device_id: this.self.id, issuer_alias: this.alias.effective_alias,
+      fingerprint_sha256: FP(this.self.id), expires_at_ms: expires,
+      compatible: true, endpoints: endpointsReport(this.self.addresses, 'reachable'),
+    });
     return {
-      invitation_text: `exomind-mock://${this.self.id}`,
-      invitation_id: uuid(),
-      expires_at_ms: this.now() + 600_000,
+      invitation_text: text,
+      invitation_id: id,
+      expires_at_ms: expires,
       local_addresses: this.self.addresses,
+    };
+  }
+
+  private readOffer(text: string): BetaInvitationPreview {
+    const invitation = text.trim();
+    const offer = this.mirror?.offers.get(invitation);
+    if (offer) return { ...offer, endpoints: offer.endpoints.map(report => ({ ...report })) };
+    const named = /^exomind-mock:\/\/([0-9a-f-]{36})(\/.*)?$/.exec(invitation);
+    if (named && (named[1] !== this.peerDevice.id || named[2])) {
+      throw new BetaApiError('identity_mismatch', '邀请与签发设备或已保存的模拟邀请不一致');
+    }
+    return {
+      profile_id: this.mirror?.view().profile_id ?? this.view().profile_id,
+      profile_name: '演示档案',
+      issuer_device_id: this.peerDevice.id,
+      issuer_alias: this.peerDevice.alias,
+      fingerprint_sha256: FP(this.peerDevice.id),
+      expires_at_ms: this.now() + 600_000,
+      compatible: true,
+      endpoints: endpointsReport(this.peerDevice.addresses, 'reachable'),
     };
   }
 

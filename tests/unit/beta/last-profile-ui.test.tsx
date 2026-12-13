@@ -99,7 +99,9 @@ describe('Beta reopens the last successfully opened local profile', () => {
       createInvitation: async () => { throw new Error('not part of this test'); }, inspectInvitation: async () => ({ profile_id: 'joined-p', profile_name: 'Joined P', issuer_device_id: 'peer-x', fingerprint_sha256: 'a'.repeat(64), expires_at_ms: Date.now() + 60000, compatible: true, endpoints: [] }),
       joinInvitation: async () => ({ profile_id: 'joined-p', peer_device_id: 'peer-x', state: 'ready' }), sync: async () => {}, revoke: async () => {} };
     render(<BetaApp client={client} peers={peers} intentJournal={memoryIntentJournal()}/>); await screen.findByRole('textbox', { name: '记录当下' });
-    openBetaNowMenu(); fireEvent.click(screen.getByRole('button', { name: '同步' })); fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'synthetic-opaque-invitation' } }); fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+    openBetaNowMenu(); fireEvent.click(screen.getByRole('button', { name: '同步' }));
+    fireEvent.click(screen.getByRole('button', { name: '配对设备' }));
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'synthetic-opaque-invitation' } }); fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
     await screen.findByText('加入「Joined P」'); expect(restoreLastBetaProfile('device-a', profiles)).toBe('p'); fireEvent.click(screen.getByRole('button', { name: '确认加入档案' }));
     await screen.findByRole('textbox', { name: '记录当下' });
     await expectBetaProfile('joined-p');
@@ -117,6 +119,7 @@ describe('Beta reopens the last successfully opened local profile', () => {
     render(<BetaApp client={client} peers={peers} intentJournal={memoryIntentJournal()}/>);
     await screen.findByRole('textbox', { name: '记录当下' });
     fireEvent.click(screen.getByRole('button', { name: '同步' }));
+    fireEvent.click(screen.getByRole('button', { name: '配对设备' }));
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'synthetic' } });
     fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认加入档案' }));

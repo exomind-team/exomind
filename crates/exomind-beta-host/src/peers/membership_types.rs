@@ -56,6 +56,43 @@ pub struct PeerRejoinExpectation {
     pub expected_issuer_generation: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerJoinAction {
+    JoinProfile,
+    ConnectDevice,
+    Resume,
+    Replace,
+    AlreadyConnected,
+}
+
+pub struct PeerJoinPlan {
+    pub action: PeerJoinAction,
+    pub profile_exists: bool,
+    pub revision: String,
+    pub replacement: Option<PeerRejoinExpectation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerPairingStage {
+    Dial,
+    Tls,
+    Service,
+    Claim,
+    Confirm,
+    Saving,
+    Saved,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct PeerPairingProgress {
+    pub endpoint: SocketAddr,
+    pub index: usize,
+    pub total: usize,
+    pub stage: PeerPairingStage,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerInvitationOffer {

@@ -16,6 +16,11 @@ const entry = (overrides: Partial<TraceEntry> = {}): TraceEntry => ({
 });
 
 describe('guide order', () => {
+  it('names the pairing workspace and the same-profile confirmation shown by the product page', () => {
+    const instructions = GUIDE.map(step => step.doing).join(' ');
+    expect(instructions).toMatch(/配对设备.*检查这份邀请.*确认建立直连.*返回设备.*立即同步/);
+    expect(instructions).not.toContain('确认加入档案');
+  });
   it('covers the whole flow in the order a person actually performs it', () => {
     expect(GUIDE.map(step => step.id)).toEqual([
       'discover', 'select', 'invite', 'receive', 'accept', 'join', 'approve', 'sync',

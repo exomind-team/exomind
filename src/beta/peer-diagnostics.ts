@@ -40,5 +40,7 @@ export function redactedExchange(exchange: BetaPeerExchange | null | undefined) 
   const { observed_at_ms, sent_facts, received_facts, events_complete, local_projection_complete,
     peer_projection_complete, local_missing_originals, peer_missing_originals } = exchange;
   return { observed_at_ms, sent_facts, received_facts, events_complete, local_projection_complete,
+    declined_incoming_count: exchange.declined_incoming?.length,
+    declined_outgoing_count: exchange.declined_outgoing?.length,
     peer_projection_complete, local_missing_originals, peer_missing_originals };
 }

@@ -3,7 +3,8 @@ use super::{Failure, NativeState, trusted_window, work};
 use exomind_beta_host::{
     EnvironmentAliasView, HostError, NearbyPeerCandidate, NetworkScanResult,
     OriginalTransferResult, PEER_CORE_SCHEMA, PEER_PROTOCOL, PeerInvitation, PeerMember,
-    PeerNetworkStatus, PeerOriginalStatus, PeerPairingRepair, PeerSyncResult, ScanScope,
+    PeerJoinAction, PeerNetworkStatus, PeerOriginalStatus, PeerPairingProgress, PeerPairingRepair, PeerRouteAction,
+    PeerSyncResult, ScanScope,
 };
 use exomind_core::{DeviceId, OriginalId, ProfileId};
 use serde::Serialize;
@@ -57,6 +58,9 @@ pub(super) struct InvitationView {
 }
 #[derive(Serialize)]
 pub(super) struct Inspection {
+    profile_exists: bool,
+    pairing_action: PeerJoinAction,
+    preview_revision: String,
     profile_id: ProfileId,
     profile_name: String,
     issuer_device_id: DeviceId,
@@ -360,28 +364,24 @@ pub(super) async fn beta_peer_inspect_invitation(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
     invitation_text: String,
+    on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Inspection, Failure> {
     trusted_window(&window, state.inner())?;
-    let (invite, replacement) = work(state.inner(), move |state| {
+    let on_progress = on_progress.map(|id| id.channel_on::<_, PeerPairingProgress>(window.as_ref().clone()));
+    let (invite, plan) = work(state.inner(), move |state| {
         let invite = invitation(&invitation_text)?;
-        let offer = &invite.offer;
         let expected_claim = claim(&invite, state.host.status()?.device_id);
-        let replacement = match state.host.peer_rejoin_expectation(
-            &state.owner,
-            offer.profile_id,
-            offer.issuer.device_id,
-        ) {
-            Ok(value) => value.is_some_and(|previous| previous.previous_claim_id != expected_claim),
-            Err(HostError::Core(exomind_core::CoreError::UnknownProfile)) => false,
-            Err(HostError::PeerMembershipConflict) => true,
-            Err(error) => return Err(error),
-        };
-        Ok((invite, replacement))
+        let plan = state.host.preview_peer_join(&state.owner, &invite, expected_claim)?;
+        Ok((invite, plan))
     })
     .await?;
     let (endpoints, issuer_alias) = state
         .peers
-        .inspect_invitation(&invite)
+        .inspect_invitation_with_progress(&invite, |progress| {
+            if let Some(channel) = &on_progress {
+                let _ = channel.send(progress);
+            }
+        })
         .await
         .map_err(Failure::from)?;
     Ok(Inspection {
@@ -392,7 +392,10 @@ pub(super) async fn beta_peer_inspect_invitation(
         fingerprint_sha256: invite.offer.issuer.fingerprint_sha256.clone(),
         expires_at_ms: invite.offer.expires_at_unix_ms,
         compatible: compatible_offer(invite.offer.schema, &invite.offer.protocol),
-        requires_replacement: replacement,
+        requires_replacement: plan.replacement.is_some(),
+        pairing_action: plan.action,
+        profile_exists: plan.profile_exists,
+        preview_revision: plan.revision,
         endpoints,
     })
 }
@@ -402,8 +405,11 @@ pub(super) async fn beta_peer_join_invitation(
     state: State<'_, Arc<NativeState>>,
     invitation_text: String,
     dial_address: Option<String>,
+    preview_revision: String,
+    on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<JoinView, JoinCommandFailure> {
     trusted_window(&window, state.inner()).map_err(JoinCommandFailure::from_failure)?;
+    let on_progress = on_progress.map(|id| id.channel_on::<_, PeerPairingProgress>(window.as_ref().clone()));
     let dial_address = dial_address
         .filter(|value| !value.trim().is_empty())
         .map(|value| value.trim().parse::<std::net::SocketAddr>())
@@ -422,15 +428,11 @@ pub(super) async fn beta_peer_join_invitation(
         if !compatible_offer(invite.offer.schema, &invite.offer.protocol) {
             return Err(HostError::PeerProtocolMismatch);
         }
-        if let Some(expectation) = state
-            .host
-            .peer_rejoin_expectation(
-                &state.owner,
-                invite.offer.profile_id,
-                invite.offer.issuer.device_id,
-            )?
-            .filter(|previous| previous.previous_claim_id != id)
-        {
+        let plan = state.host.preview_peer_join(&state.owner, &invite, id)?;
+        if plan.revision != preview_revision {
+            return Err(HostError::PeerMemberGenerationStale);
+        }
+        if let Some(expectation) = plan.replacement {
             state
                 .host
                 .prepare_peer_rejoin(&state.owner, &invite, id, &expectation)?;
@@ -441,7 +443,11 @@ pub(super) async fn beta_peer_join_invitation(
     .map_err(JoinCommandFailure::from_failure)?;
     let status = state
         .peers
-        .join_with_route_diagnosed(&invite, id, dial_address)
+        .join_with_progress(&invite, id, dial_address, |progress| {
+            if let Some(channel) = &on_progress {
+                let _ = channel.send(progress);
+            }
+        })
         .await
         .map_err(|(error, endpoints)| JoinCommandFailure::from_host(error, endpoints))?;
     Ok(JoinView {
@@ -479,6 +485,38 @@ pub(super) async fn beta_peer_sync(
         .map_err(Failure::from)
 }
 #[tauri::command]
+pub(super) async fn beta_peer_sync_cancel(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    peer_device_id: DeviceId,
+    attempt_id: Uuid,
+) -> Result<bool, Failure> {
+    trusted_window(&window, state.inner())?;
+    state.peers.cancel_sync(profile_id, peer_device_id, attempt_id).map_err(Failure::from)
+}
+
+#[tauri::command]
+pub(super) async fn beta_peer_set_route_preference(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    peer_device_id: DeviceId,
+    member_generation: u64,
+    address: String,
+    action: PeerRouteAction,
+    route_revision: String,
+) -> Result<(), Failure> {
+    trusted_window(&window, state.inner())?;
+    let endpoint = address.parse().map_err(|_| HostError::InvalidRequest)?;
+    work(state.inner(), move |state| {
+        state.peers.set_route_preference(
+            profile_id, peer_device_id, member_generation, endpoint, action, &route_revision,
+        )
+    }).await
+}
+
+#[tauri::command]
 pub(super) async fn beta_peer_revoke(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
@@ -497,6 +535,23 @@ pub(super) async fn beta_peer_revoke(
         Ok(())
     })
     .await
+}
+
+#[tauri::command]
+pub(super) async fn beta_peer_cancel_pending(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    peer_device_id: DeviceId,
+    expected_generation: u64,
+    pending_revision: String,
+) -> Result<(), Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state.host.cancel_pending_peer(
+            &state.owner, profile_id, peer_device_id, expected_generation, &pending_revision,
+        )
+    }).await
 }
 
 #[tauri::command]

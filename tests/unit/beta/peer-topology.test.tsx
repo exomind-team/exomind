@@ -105,6 +105,6 @@ describe('topology rendering', () => {
   it('a revoked peer shows its boundary instead of a healthy line', () => {
     render(<PeerTopology localLabel="本机" peers={[peer({ member_state: 'revoked' })]} now={2_000}/>);
     expect(screen.getByText('已撤销')).toBeInTheDocument();
-    expect(screen.getByTestId('peer-topology')).toHaveTextContent('✕');
+    expect(screen.getByTestId('peer-topology')).toHaveTextContent('同步停止');
   });
 });

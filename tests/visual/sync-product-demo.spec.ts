@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 /** Drives the shipping `BetaApp` twice, side by side, against the in-memory
  * transport mock. Every assertion is on the real sync page's real DOM.
@@ -23,18 +23,40 @@ async function use(locator: ReturnType<Page['locator']>) {
   await locator.click({ timeout: 10_000 });
 }
 
+async function pairing(panel: Locator) {
+  await use(panel.getByRole('button', { name: '配对设备', exact: true }));
+  await expect(panel.locator(PROFILE)).toBeVisible();
+}
+
+async function inspect(panel: Locator) {
+  await use(panel.getByRole('button', { name: /的同步与恢复操作/ }));
+  const inspector = panel.getByRole('region', { name: /的同步与恢复操作/ });
+  await expect(inspector).toBeFocused();
+  return inspector;
+}
+
+async function pending(panel: Locator) {
+  await use(panel.getByRole('button', { name: '返回设备' }));
+  await expect(panel.getByTestId('peer-topology').getByText('待确认', { exact: true })).toBeVisible();
+}
+
+async function ready(panel: Locator) {
+  await expect(panel.getByTestId('peer-topology').getByText('已配对', { exact: true })).toBeVisible();
+}
+
 /** Full join on A: inspect, first confirm (source check), second confirm (claim). */
 async function joinFromA(page: Page) {
   const a = page.getByTestId('panel-a');
+  await pairing(a);
   // Clear first so a leftover preview/join state cannot be reused: a fresh
   // pairing must start from an untouched invitation box.
   await a.locator(PROFILE).fill('');
   await a.locator(PROFILE).fill('exomind-mock://peer');
   await use(a.getByRole('button', { name: '检查邀请' }));
-  await expect(a.getByText('加入「演示档案」')).toBeVisible();
-  await use(a.getByRole('button', { name: /确认加入档案/ }));
+  await expect(a.getByText('建立直连「演示档案」')).toBeVisible();
+  await use(a.getByRole('button', { name: '确认建立直连' }));
   await use(a.getByRole('button', { name: /继续查证加入/ }));
-  await expect(a.getByText('成员资格待确认', { exact: true })).toBeVisible();
+  await pending(a);
 }
 
 async function accept(page: Page) {
@@ -45,7 +67,7 @@ async function pair(page: Page) {
   await openSync(page, 'panel-a');
   await joinFromA(page);
   await accept(page);
-  await expect(page.getByTestId('panel-a').getByText('成员资格已接受', { exact: true })).toBeVisible();
+  await ready(page.getByTestId('panel-a'));
 }
 
 test.describe('sync demo · real product page, mock transport', () => {
@@ -70,13 +92,13 @@ test.describe('sync demo · real product page, mock transport', () => {
     await openSync(page, 'panel-a');
     await joinFromA(page);
     await openSync(page, 'panel-b');
-    await expect(page.getByTestId('panel-b').getByText('成员资格待确认', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('panel-b').getByTestId('peer-topology').getByText('待确认', { exact: true })).toBeVisible();
   });
 
   test('accepting the pair reaches ready on both product pages', async ({ page }) => {
     await openSync(page, 'panel-b');
     await pair(page);
-    await expect(page.getByTestId('panel-b').getByText('成员资格已接受', { exact: true })).toBeVisible();
+    await ready(page.getByTestId('panel-b'));
   });
 
   test('a ready peer can sync, and the product page records the sync time', async ({ page }) => {
@@ -84,9 +106,7 @@ test.describe('sync demo · real product page, mock transport', () => {
     await pair(page);
     const a = page.getByTestId('panel-a');
     await expect(a.getByText(/上次数据同步确认/)).toHaveCount(0);
-    await use(a.getByRole('button', { name: /的同步与恢复操作/ }));
-    const card = a.getByRole('region', { name: /的同步与恢复操作/ });
-    await expect(card).toBeFocused();
+    const card = await inspect(a);
     await use(card.getByRole('button', { name: '立即同步' }));
     await expect(card.getByText(/上次数据同步确认/)).toBeVisible();
   });
@@ -100,8 +120,7 @@ test.describe('sync demo · real product page, mock transport', () => {
     await expect(a.getByTestId('mobile-bottom-tab')).toBeVisible();
     await expect(a.getByRole('heading', { name: '设备同步' })).toBeVisible();
     expect(errors).toEqual([]);
-    await use(a.getByRole('button', { name: /的同步与恢复操作/ }));
-    const card = a.getByRole('region', { name: /的同步与恢复操作/ });
+    const card = await inspect(a);
     await use(card.getByRole('button', { name: '使用其他地址' }));
     const address = card.getByRole('textbox', { name: /的同步地址/ });
     await expect(address).toBeFocused();
@@ -123,10 +142,80 @@ test.describe('sync demo · real product page, mock transport', () => {
     expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth && element.clientWidth <= innerWidth)).toBe(true);
   });
 
+  test('failure and retry preserve the action position, focus and the selected device', async ({ page }) => {
+    await pair(page);
+    const panel = page.getByTestId('panel-a');
+    const graph = panel.getByTestId('peer-topology');
+    const sync = graph.getByRole('button', { name: /^立即同步 / });
+    await page.getByTestId('inject-target').selectOption('sync');
+    await page.getByTestId('inject-failure').selectOption('disconnected');
+    await page.getByTestId('inject-a').click();
+    await sync.scrollIntoViewIfNeeded();
+    const coordinates = () => sync.evaluate(element => {
+      const panel = element.closest('.sync-demo-panel-body')!.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return [box.left - panel.left, box.top - panel.top, box.width, box.height];
+    });
+    const anchor = await coordinates();
+    const compare = async () => {
+      const current = await coordinates();
+      current.forEach((value, index) => expect(Math.abs(value - anchor[index])).toBeLessThanOrEqual(1));
+      await expect(sync).toBeFocused();
+      await expect(graph.getByRole('button', { name: /的同步与恢复操作/ })).toHaveAttribute('aria-pressed', 'true');
+    };
+    await sync.focus();
+    await sync.press('Enter');
+    await expect(graph.getByText('连接异常', { exact: true })).toBeVisible();
+    await compare();
+    await sync.press('Space');
+    await expect(graph.getByText('已同步', { exact: true })).toBeVisible();
+    await compare();
+  });
+
+  test('both views and the bottom inspector remain usable across theme, split width and type size changes', async ({ page }, testInfo) => {
+    await pair(page);
+    const panel = page.getByTestId('panel-a');
+    const graph = panel.getByTestId('peer-topology');
+    const select = graph.getByRole('button', { name: /的同步与恢复操作/ });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const width of [360, 390, 768, 1280]) {
+      await page.setViewportSize({ width, height: 850 });
+      if (width === 1280) await page.getByTestId('panel-splitter').press('End');
+      for (const dark of [false, true]) {
+        await page.evaluate(({ dark, width }) => {
+          document.documentElement.classList.toggle('dark', dark);
+          document.documentElement.style.fontSize = width === 390 ? '20px' : '16px';
+        }, { dark, width });
+        for (const name of ['矩阵', '通道']) {
+          const toggle = panel.getByRole('button', { name, exact: true });
+          await toggle.press('Enter');
+          await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+          await expect(select).toHaveAttribute('aria-pressed', 'true');
+          await expect(graph).toBeVisible();
+          expect(await graph.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+          if (width === 360 || width === 1280) {
+            await panel.screenshot({ path: testInfo.outputPath(`sync-${width}-${dark ? 'dark' : 'light'}-${name}.png`) });
+          }
+        }
+        await select.press('Enter');
+        const inspector = panel.getByRole('region', { name: /的同步与恢复操作/ });
+        await expect(inspector).toBeFocused();
+        await expect(inspector.getByRole('button', { name: '复制同步诊断' })).toBeEnabled();
+        expect(await inspector.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+        if (width === 390) await panel.screenshot({ path: testInfo.outputPath(`inspector-${dark ? 'dark' : 'light'}.png`) });
+        await inspector.press('Escape');
+        await expect(select).toBeFocused();
+        if (width <= 390) await expect(inspector).toBeHidden();
+        if (width === 1280) await expect(inspector).toBeVisible();
+      }
+    }
+  });
+
   test('the product page offers revoke and delete as distinct actions', async ({ page }) => {
     await openSync(page, 'panel-a');
     await pair(page);
     const a = page.getByTestId('panel-a');
+    await inspect(a);
     await use(a.getByText('连接详情').first());
     const revoke = a.getByRole('button', { name: '撤销设备授权' });
     const remove = a.getByRole('button', { name: '删除配对' });
@@ -149,6 +238,7 @@ test.describe('sync demo · real product page, mock transport', () => {
     await openSync(page, 'panel-a');
     await pair(page);
     const a = page.getByTestId('panel-a');
+    await inspect(a);
     await use(a.getByText('连接详情').first());
     await use(a.getByRole('button', { name: '撤销设备授权' }));
     // The confirm dialog is a portal; scope by its title to avoid matching
@@ -156,6 +246,7 @@ test.describe('sync demo · real product page, mock transport', () => {
     const dialog = page.getByRole('dialog', { name: /撤销此设备授权/ });
     await dialog.getByRole('button', { name: '撤销授权' }).click();
     await expect(a.getByText('成员资格已撤销', { exact: true })).toBeVisible();
+    await pairing(a);
 
     // Re-join is refused: the revoked record is still there. A fresh join
     // attempt hits the same guard; the page reports it and keeps the preview.
@@ -164,8 +255,8 @@ test.describe('sync demo · real product page, mock transport', () => {
     await a.locator(PROFILE).fill('');
     await a.locator(PROFILE).fill('exomind-mock://peer');
     await a.getByRole('button', { name: '检查邀请' }).click();
-    await expect(a.getByText('加入「演示档案」')).toBeVisible({ timeout: 10_000 });
-    await a.getByRole('button', { name: /确认加入档案/ }).click();
+    await expect(a.getByText('建立直连「演示档案」')).toBeVisible({ timeout: 10_000 });
+    await a.getByRole('button', { name: '确认建立直连' }).click();
     await expect(a.getByRole('alert').filter({ hasText: '已撤销的成员记录' })).toBeVisible({ timeout: 10_000 });
   });
 
@@ -173,6 +264,7 @@ test.describe('sync demo · real product page, mock transport', () => {
     await openSync(page, 'panel-a');
     await pair(page);
     const a = page.getByTestId('panel-a');
+    await inspect(a);
     await use(a.getByText('连接详情').first());
     await use(a.getByRole('button', { name: '删除配对' }));
     await page.getByTestId('peer-remove-confirm').click();
@@ -183,26 +275,28 @@ test.describe('sync demo · real product page, mock transport', () => {
     await openSync(page, 'panel-a');
     await pair(page);
     const a = page.getByTestId('panel-a');
+    await inspect(a);
     await use(a.getByText('连接详情').first());
     await use(a.getByRole('button', { name: '删除配对' }));
     await page.getByTestId('peer-remove-confirm').click();
     await expect(a.getByText('还没有其他设备加入。')).toBeVisible();
     await joinFromA(page);
     await accept(page);
-    await expect(a.getByText('成员资格已接受', { exact: true })).toBeVisible();
+    await ready(a);
   });
 
   test('a half-finished pairing can be cancelled without blocking', async ({ page }) => {
     await openSync(page, 'panel-a');
     await joinFromA(page);
     const a = page.getByTestId('panel-a');
-    await use(a.getByText('连接详情').first());
+    await inspect(a);
+    await use(a.getByText('连接详情', { exact: true }));
     await expect(a.getByTestId(/peer-cancel-/)).toHaveCount(1);
     await use(a.getByTestId(/peer-cancel-/));
     await expect(a.getByText('还没有其他设备加入。')).toBeVisible();
     await joinFromA(page);
     await accept(page);
-    await expect(a.getByText('成员资格已接受', { exact: true })).toBeVisible();
+    await ready(a);
   });
 
   test('injected unreachable surfaces as a join failure, not a silent wait', async ({ page }) => {
@@ -211,11 +305,12 @@ test.describe('sync demo · real product page, mock transport', () => {
     await page.getByTestId('inject-a').click();
     await openSync(page, 'panel-a');
     const a = page.getByTestId('panel-a');
+    await pairing(a);
     await a.locator(PROFILE).fill('exomind-mock://peer');
     await use(a.getByRole('button', { name: '检查邀请' }));
     // The join attempt itself is what hits the injected transport failure, so
     // one confirm is enough — the page reports it and keeps the preview.
-    await use(a.getByRole('button', { name: /确认加入档案/ }));
+    await use(a.getByRole('button', { name: '确认建立直连' }));
     await expect(a.getByRole('alert').filter({ hasText: '无法连接' })).toBeVisible();
   });
 
@@ -225,9 +320,10 @@ test.describe('sync demo · real product page, mock transport', () => {
     await page.getByTestId('inject-a').click();
     await openSync(page, 'panel-a');
     const a = page.getByTestId('panel-a');
+    await pairing(a);
     await a.locator(PROFILE).fill('exomind-mock://peer');
     await use(a.getByRole('button', { name: '检查邀请' }));
-    await use(a.getByRole('button', { name: /确认加入档案/ }));
+    await use(a.getByRole('button', { name: '确认建立直连' }));
     await expect(a.getByRole('alert').filter({ hasText: '身份' })).toBeVisible();
   });
 
@@ -235,12 +331,13 @@ test.describe('sync demo · real product page, mock transport', () => {
     await openSync(page, 'panel-a');
     await pair(page);
     const a = page.getByTestId('panel-a');
+    const inspector = await inspect(a);
     await page.getByTestId('inject-target').selectOption('sync');
     await page.getByTestId('inject-failure').selectOption('disconnected');
     await page.getByTestId('inject-a').click();
-    await use(a.getByRole('button', { name: '立即同步' }));
+    await use(inspector.getByRole('button', { name: '立即同步' }));
     await expect(a.getByText(/同步请求未确认|连接需要处理/).first()).toBeVisible();
-    await use(a.getByRole('button', { name: '立即同步' }));
+    await use(inspector.getByRole('button', { name: '立即同步' }));
     await expect(a.getByText(/上次数据同步确认/)).toBeVisible();
   });
 
@@ -255,6 +352,7 @@ test.describe('sync demo · real product page, mock transport', () => {
   test('the instance name is readable on both panels without a manual reload dance', async ({ page }) => {
     await openSync(page, 'panel-a');
     const a = page.getByTestId('panel-a');
+    await use(a.getByLabel('本机名称与地址'));
     // The alias block must show a real name, not a "本机服务已切换" error.
     await expect(a.getByText('其他设备看到的名称')).toBeVisible();
     await expect(a.getByTestId('beta-environment-alias')).toHaveText(/台式机|平板|外心 /);
@@ -264,6 +362,7 @@ test.describe('sync demo · real product page, mock transport', () => {
   test('selecting a discovered device offers a direct 发出邀请 action', async ({ page }) => {
     await openSync(page, 'panel-a');
     const a = page.getByTestId('panel-a');
+    await pairing(a);
     await use(a.getByRole('button', { name: /选择设备/ }).first());
     // The CTA exists right where the choice was made: no second window.
     const send = a.getByTestId('beta-send-invitation');
@@ -278,31 +377,35 @@ test.describe('sync demo · real product page, mock transport', () => {
     await openSync(page, 'panel-a');
     const a = page.getByTestId('panel-a');
     const b = page.getByTestId('panel-b');
+    await pairing(a);
     await use(a.getByRole('button', { name: /选择设备/ }).first());
     await a.getByTestId('beta-send-invitation').click();
     await expect(a.getByText(/邀请已直接送达/)).toBeVisible();
 
     await openSync(page, 'panel-b');
+    await use(b.getByRole('button', { name: /收到 .* 份邀请，前往核对/ }));
     const inbox = b.getByTestId('beta-received-invitations');
     await expect(inbox).toBeVisible();
-    await use(b.getByRole('button', { name: '检查并加入' }).first());
+    await use(b.getByRole('button', { name: '检查这份邀请' }).first());
     // Accepting only fills the ordinary invitation box; joining still needs
     // the separate confirm, exactly like a pasted invitation.
-    await expect(b.getByText('加入「演示档案」')).toBeVisible();
-    await use(b.getByRole('button', { name: /确认加入档案/ }));
+    await expect(b.getByText('建立直连「演示档案」')).toBeVisible();
+    await use(b.getByRole('button', { name: '确认建立直连' }));
     await use(b.getByRole('button', { name: /继续查证加入/ }));
-    await expect(b.getByText('成员资格待确认', { exact: true })).toBeVisible();
+    await pending(b);
   });
 
   test('a delivered invitation can be ignored without joining', async ({ page }) => {
     await openSync(page, 'panel-a');
     const a = page.getByTestId('panel-a');
+    await pairing(a);
     await use(a.getByRole('button', { name: /选择设备/ }).first());
     await a.getByTestId('beta-send-invitation').click();
     await expect(a.getByText(/邀请已直接送达/)).toBeVisible();
 
     await openSync(page, 'panel-b');
     const b = page.getByTestId('panel-b');
+    await pairing(b);
     await expect(b.getByTestId('beta-received-invitations')).toBeVisible();
     await use(b.getByRole('button', { name: '忽略' }).first());
     await expect(b.getByTestId('beta-received-invitations')).toHaveCount(0);
@@ -312,6 +415,7 @@ test.describe('sync demo · real product page, mock transport', () => {
   test('clipboard reading has no confirmation layer, only an ℹ️ hint', async ({ page }) => {
     await openSync(page, 'panel-a');
     const a = page.getByTestId('panel-a');
+    await pairing(a);
     // The one-click button, and an info affordance beside it.
     await expect(a.getByTestId('beta-paste-invitation')).toBeVisible();
     await expect(a.getByRole('img', { name: '剪贴板读取说明' })).toBeVisible();
@@ -362,6 +466,8 @@ test.describe('sync demo · real product page, mock transport', () => {
 
   test('the scroll region keeps scrolling while showing no scrollbar', async ({ page }) => {
     await openSync(page, 'panel-a');
+    await pairing(page.getByTestId('panel-a'));
+    await page.setViewportSize({ width: 390, height: 740 });
     const body = page.getByTestId('panel-a').locator('.sync-demo-panel-body');
     // P18: the bar is hidden, the capability is not.
     const style = await body.evaluate(element => getComputedStyle(element).scrollbarWidth);

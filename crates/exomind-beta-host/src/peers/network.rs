@@ -1,6 +1,7 @@
 //! Native-owned discovery, routing and finite sync attempts. No UI polling,
 //! browser timer or development HTTP server owns this lifecycle.
 use super::authorization::PairingVersion;
+use super::{PeerPairingProgress, PeerPairingStage};
 use super::transport::{PeerTransportScanProbe, probe_peer_transport};
 use super::{
     EnvironmentAliasSource, PeerCancellation, PeerInvitation, PeerJoinState, PeerPin,
@@ -20,7 +21,6 @@ use std::{
 };
 use tokio::{
     net::UdpSocket,
-    sync::Semaphore,
     task::{JoinHandle, JoinSet},
 };
 #[cfg(test)]
@@ -28,6 +28,9 @@ use tokio::net::TcpStream;
 use uuid::Uuid;
 #[path = "channel_alias.rs"]
 pub(super) mod channel_alias;
+#[path = "sync_control.rs"]
+mod sync_control;
+pub use sync_control::PeerRouteAction;
 #[path = "original_network.rs"]
 mod original_network;
 use original_network::auto_queue::{AutoCompletion, AutoQueue};
@@ -53,7 +56,19 @@ fn discovery_port() -> u16 {
 }
 const DISCOVERY_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 68);
 #[derive(Debug, Clone, Serialize)]
+pub struct PeerSourceConfirmation {
+    pub origin_device_id: DeviceId,
+    pub held_seq: u64,
+    pub confirmed_seq: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct PeerConnectionView {
+    pub source_confirmations: Vec<PeerSourceConfirmation>,
+    pub route_revision: Option<String>,
+    pub pending_revision: Option<String>,
+    pub failure_count: u32,
+    pub retry_after_ms: Option<u64>,
     pub device_id: DeviceId,
     pub fingerprint_sha256: String,
     pub effective_alias: String,
@@ -127,6 +142,9 @@ struct SyncEndpointAttempt {
 /// trusted local UI; diagnostic exports select only non-address fields.
 #[derive(Debug, Clone, Serialize)]
 pub struct PeerSyncAttempt {
+    attempt_id: Uuid,
+    endpoint_index: Option<usize>,
+    endpoint_count: usize,
     started_at_ms: i64,
     finished_at_ms: Option<i64>,
     manual: bool,
@@ -138,8 +156,11 @@ pub struct PeerSyncAttempt {
 }
 
 impl PeerSyncAttempt {
-    fn new(manual: bool) -> Self {
+    fn new(attempt_id: Uuid, manual: bool, endpoint_count: usize) -> Self {
         Self {
+            attempt_id,
+            endpoint_index: None,
+            endpoint_count,
             started_at_ms: now(),
             finished_at_ms: None,
             manual,
@@ -158,6 +179,7 @@ impl PeerSyncAttempt {
             self.error_code = error_code;
             self.current_address = None;
             self.current_stage = None;
+            self.endpoint_index = None;
         }
     }
 }
@@ -167,6 +189,8 @@ pub struct PeerExchangeView {
     observed_at_ms: i64,
     sent_facts: u64,
     received_facts: u64,
+    declined_incoming: Vec<DeviceId>,
+    declined_outgoing: Vec<DeviceId>,
     events_complete: bool,
     local_projection_complete: Option<bool>,
     peer_projection_complete: Option<bool>,
@@ -218,6 +242,7 @@ struct Progress {
     failures: u32,
     retry: Option<Instant>,
     busy_id: Option<Uuid>,
+    attempt_cancel: Option<PeerCancellation>,
     last_seen: Option<i64>,
     observed_runtime: Option<Uuid>,
     observed_snapshot: Option<PeerSnapshot>,
@@ -431,7 +456,7 @@ impl Busy {
         Ok(())
     }
 
-    fn endpoint(&self, address: SocketAddr, stage: SyncStage) -> Result<(), HostError> {
+    fn endpoint(&self, address: SocketAddr, stage: SyncStage, ordinal: usize) -> Result<(), HostError> {
         self.update(|progress| {
             progress.connection = match stage {
                 SyncStage::Dial | SyncStage::Tls | SyncStage::Probe => "connecting",
@@ -440,6 +465,7 @@ impl Busy {
             if let Some(attempt) = progress.last_outbound_attempt.as_mut() {
                 attempt.current_address = Some(address);
                 attempt.current_stage = Some(stage);
+                attempt.endpoint_index = Some(ordinal);
             }
         })
     }
@@ -463,6 +489,9 @@ impl Drop for Busy {
             }
             if let Some(p) = state.progress.get_mut(&self.key) {
                 if p.busy_id == Some(self.id) {
+                    if let Some(cancel) = p.attempt_cancel.take() {
+                        cancel.cancel();
+                    }
                     p.busy = false;
                     p.busy_id = None;
                     if matches!(p.connection, "connecting" | "syncing") {
@@ -569,6 +598,38 @@ impl ScanState {
             return None;
         }
         Some(result.clone())
+    }
+
+    fn active_result(&mut self, generation: u64, scan_id: Uuid) -> Option<&mut NetworkScanResult> {
+        if self.generation != generation || self.active_id != Some(scan_id) {
+            return None;
+        }
+        self.result.as_mut().filter(|result| result.scan_id == scan_id && result.finished_at_ms == 0)
+    }
+}
+
+impl NetworkScanResult {
+    fn record_probe(&mut self, address: SocketAddr, probe: PeerTransportScanProbe) {
+        let address = address.to_string();
+        match probe {
+            PeerTransportScanProbe::Closed | PeerTransportScanProbe::Cancelled => return,
+            PeerTransportScanProbe::OpenUnverified => self.discovered_addresses.push(address),
+            PeerTransportScanProbe::PeerTransport(identity) => {
+                self.discovered_addresses.insert(self.peer_transport_count, address.clone());
+                self.peer_transport_count += 1;
+                if self.peer_transport_candidates.len() < MAX_SCAN_PEER_TRANSPORT_CANDIDATES {
+                    self.peer_transport_candidates.push(ScanPeerTransportCandidate {
+                        address,
+                        fingerprint_sha256: identity.fingerprint_sha256,
+                        service_version: identity.service_version,
+                        device_id: identity.greeting.as_ref().map(|greeting| greeting.device_id),
+                        effective_alias: identity.greeting.and_then(|greeting| greeting.effective_alias),
+                    });
+                }
+            }
+        }
+        self.discovered += 1;
+        debug_assert!(self.discovered_addresses.len() <= MAX_SCAN_DISCOVERED_ADDRESSES);
     }
 }
 
@@ -1020,15 +1081,11 @@ async fn tcp_probe_open(
 /// Passive UDP announcements and known endpoints remain the responsibility of
 /// the already-running discovery worker (`Worker::run`); this pass opens no
 /// additional UDP socket, so it cannot race the listener's discovery lease.
-async fn run_scan_probe(
-    scan_id: Uuid,
-    started_at_ms: i64,
+fn scan_targets(
     service_port: u16,
     scopes: &[ScanRequest],
     self_ips: &HashSet<Ipv4Addr>,
-    cancel: &PeerCancellation,
-    progress: &Mutex<NetworkScanResult>,
-) -> NetworkScanResult {
+) -> (Vec<SocketAddr>, usize) {
     let mut scheduled: HashSet<Ipv4Addr> = HashSet::new();
     let mut hosts: Vec<Ipv4Addr> = Vec::new();
     let mut skipped = 0usize;
@@ -1045,112 +1102,63 @@ async fn run_scan_probe(
         }
     }
 
-    let mut attempted = 0usize;
-    let mut discovered = 0usize;
-    let mut peer_transport_count = 0usize;
-    let mut candidates: Vec<(SocketAddr, Option<super::transport::PeerTransportScanIdentity>)> = Vec::new();
-    let semaphore = Arc::new(Semaphore::new(MAX_SCAN_IN_FLIGHT));
-    let budget_start = Instant::now();
+    let targets = hosts.into_iter().map(|host| SocketAddr::new(IpAddr::V4(host), service_port)).collect();
+    (targets, skipped)
+}
+
+async fn run_scan_probe(
+    scan_id: Uuid,
+    generation: u64,
+    hosts: Vec<SocketAddr>,
+    cancel: &PeerCancellation,
+    progress: &Mutex<ScanState>,
+) {
+    let deadline = tokio::time::Instant::now() + SCAN_TOTAL_BUDGET;
     let mut join_set = JoinSet::new();
     let mut host_index = 0usize;
 
-    while host_index < hosts.len() {
-        if cancel.is_cancelled() || budget_start.elapsed() >= SCAN_TOTAL_BUDGET {
-            skipped = skipped.saturating_add(hosts.len() - host_index);
-            break;
-        }
-        let host = hosts[host_index];
-        host_index += 1;
-        let Ok(permit) = semaphore.clone().acquire_owned().await else {
-            skipped = skipped.saturating_add(hosts.len() - host_index + 1);
-            break;
-        };
-        if cancel.is_cancelled() {
-            skipped = skipped.saturating_add(hosts.len() - host_index + 1);
-            break;
-        }
-        attempted += 1;
-        let probe_cancel = cancel.clone();
-        join_set.spawn(async move {
-            let _permit = permit;
-            let address = SocketAddr::new(IpAddr::V4(host), service_port);
-            let probe = probe_peer_transport(address, SCAN_REQUEST_TIMEOUT, &probe_cancel).await;
-            (host, address, probe)
-        });
-        let snapshot = NetworkScanResult {
-            scan_id,
-            started_at_ms,
-            finished_at_ms: 0,
-            stage: "tcp_probe",
-            scopes: scopes.iter().map(scan_scope_from_request).collect(),
-            attempted,
-            discovered,
-            skipped,
-            cancelled: false,
-            discovered_addresses: Vec::new(),
-            peer_transport_count: 0,
-            peer_transport_candidates: Vec::new(),
-        };
-        if let Ok(mut slot) = progress.lock() {
-            *slot = snapshot;
-        }
-    }
-
-    while let Some(result) = join_set.join_next().await {
-        if let Ok((_host, address, probe)) = result {
-            match probe {
-                PeerTransportScanProbe::Closed | PeerTransportScanProbe::Cancelled => {}
-                PeerTransportScanProbe::OpenUnverified => {
-                    discovered += 1;
-                    candidates.push((address, None));
-                }
-                PeerTransportScanProbe::PeerTransport(identity) => {
-                    discovered += 1;
-                    peer_transport_count += 1;
-                    candidates.push((address, Some(identity)));
-                }
+    loop {
+        {
+            let Ok(mut state) = progress.lock() else { return };
+            let Some(snapshot) = state.active_result(generation, scan_id) else { return };
+            while host_index < hosts.len() && join_set.len() < MAX_SCAN_IN_FLIGHT
+                && !cancel.is_cancelled() && tokio::time::Instant::now() < deadline
+            {
+                let address = hosts[host_index];
+                host_index += 1;
+                let probe_cancel = cancel.clone();
+                join_set.spawn(async move {
+                    let probe = probe_peer_transport(address, SCAN_REQUEST_TIMEOUT, &probe_cancel).await;
+                    (address, probe)
+                });
             }
+            snapshot.attempted = host_index;
+        }
+        let completed = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            _ = tokio::time::sleep_until(deadline) => break,
+            result = join_set.join_next() => result,
+        };
+        let Some(result) = completed else { break };
+        if let Ok((address, probe)) = result {
+            let Ok(mut state) = progress.lock() else { return };
+            let Some(snapshot) = state.active_result(generation, scan_id) else { return };
+            if cancel.is_cancelled() {
+                break;
+            }
+            snapshot.record_probe(address, probe);
         }
     }
-
-    candidates.sort_by(|(left_address, left_identity), (right_address, right_identity)| {
-        left_identity
-            .is_none()
-            .cmp(&right_identity.is_none())
-            .then_with(|| left_address.to_string().cmp(&right_address.to_string()))
-    });
-    let discovered_addresses = candidates
-        .iter()
-        .take(MAX_SCAN_DISCOVERED_ADDRESSES)
-        .map(|(address, _)| address.to_string())
-        .collect::<Vec<_>>();
-    let peer_transport_candidates = candidates
-        .iter()
-        .filter_map(|(address, identity)| identity.as_ref().map(|identity| ScanPeerTransportCandidate {
-            address: address.to_string(),
-            fingerprint_sha256: identity.fingerprint_sha256.clone(),
-            service_version: identity.service_version,
-            device_id: identity.greeting.as_ref().map(|greeting| greeting.device_id),
-            effective_alias: identity.greeting.as_ref().and_then(|greeting| greeting.effective_alias.clone()),
-        }))
-        .take(MAX_SCAN_PEER_TRANSPORT_CANDIDATES)
-        .collect::<Vec<_>>();
-
-    let cancelled = cancel.is_cancelled();
-    NetworkScanResult {
-        scan_id,
-        started_at_ms,
-        finished_at_ms: now(),
-        stage: if cancelled { "cancelled" } else { "complete" },
-        scopes: scopes.iter().map(scan_scope_from_request).collect(),
-        attempted,
-        discovered,
-        skipped,
-        cancelled,
-        discovered_addresses,
-        peer_transport_count,
-        peer_transport_candidates,
-    }
+    join_set.shutdown().await;
+    let Ok(mut state) = progress.lock() else { return };
+    let Some(snapshot) = state.active_result(generation, scan_id) else { return };
+    snapshot.skipped = snapshot.skipped.saturating_add(hosts.len() - host_index);
+    snapshot.cancelled = cancel.is_cancelled();
+    snapshot.stage = if snapshot.cancelled { "cancelled" } else { "complete" };
+    snapshot.finished_at_ms = now();
+    state.active_id = None;
+    state.cancel = None;
 }
 
 const DISCOVERY_PROTOCOL_V1: &str = "exomind-discovery/1";
@@ -1362,6 +1370,7 @@ fn error_code(error: &HostError) -> &'static str {
     match error {
         HostError::PeerProtocolMismatch => "protocol_mismatch",
         HostError::PeerTimeout => "peer_timeout",
+        HostError::PeerMembershipConflict => "membership_conflict",
         HostError::PeerBusy => "peer_busy",
         HostError::PeerNetworkDisabled => "peer_network_disabled",
         HostError::PeerMembershipDenied
@@ -1852,6 +1861,9 @@ impl PeerNetwork {
             state.nearby.clear();
             state.observed_aliases.clear();
             for value in state.progress.values_mut() {
+                if let Some(cancel) = value.attempt_cancel.take() {
+                    cancel.cancel();
+                }
                 value.busy = false;
                 value.busy_id = None;
                 value.connection = "idle";
@@ -1875,7 +1887,17 @@ impl PeerNetwork {
         let settings = self.host.peer_network_settings(&self.owner)?;
         let members = self.host.peer_members_with_claims(&self.owner, profile)?;
         let routes = self.host.peer_routes(&self.owner)?;
-        let own = self.host.local_history_fingerprint(&self.owner, profile)?;
+        let (inventory, confirmations) = {
+            let state = self.host.active_state()?;
+            self.host.owner(&self.owner)?;
+            let resources = crate::resources(&state)?;
+            let reader = resources.core.local_human(profile)?;
+            (
+                resources.core.origin_inventory(&reader, profile, super::source_history::MAX_SOURCES)?,
+                super::sync_store::profile_confirmations(&resources.persistence.auth, profile)?,
+            )
+        };
+        let own = super::source_history::inventory_fingerprint(profile, &inventory)?;
         let local_member = members
             .iter()
             .find(|member| member.record.device_id == self.host.device_id);
@@ -1926,7 +1948,32 @@ impl PeerNetwork {
             let observed = state.observed_aliases.get(&key);
             let (effective_alias, alias_source, alias_verification, alias_confirmed_at_ms) =
                 alias_projection(member.device_id, observed, alias_claims.get(&key));
+            let route = routes.iter().find(|route| route.profile == profile && route.device == member.device_id);
+            let route_revision = pairing.zip(route)
+                .filter(|_| !revoked && member.state == PeerJoinState::Ready)
+                .map(|(version, route)| sync_control::revision(self.host.runtime_id, version, route))
+                .transpose()?;
             peers.push(PeerConnectionView {
+                pending_revision: self.host.pending_revision(stored)?,
+                source_confirmations: inventory.iter()
+                    .filter(|snapshot| snapshot.origin.device_id != member.device_id && snapshot.head.seq > 0)
+                    .map(|snapshot| {
+                        let origin = &snapshot.origin;
+                        let cursor = confirmations.get(&(member.device_id, origin.device_id, origin.restoration_epoch));
+                        PeerSourceConfirmation {
+                            origin_device_id: origin.device_id,
+                            held_seq: snapshot.head.seq,
+                            confirmed_seq: cursor.filter(|cursor| {
+                                cursor.seq < snapshot.head.seq || **cursor == snapshot.head
+                            }).map(|cursor| cursor.seq),
+                        }
+                    }).collect(),
+                route_revision,
+                failure_count: progress.map_or(0, |value| value.failures),
+                retry_after_ms: progress.filter(|value| settings.enabled && !value.busy)
+                    .and_then(|value| value.retry)
+                    .and_then(|deadline| deadline.checked_duration_since(at))
+                    .map(|remaining| remaining.as_millis() as u64),
                 device_id: member.device_id,
                 fingerprint_sha256: member.pin.clone(),
                 effective_alias,
@@ -1959,9 +2006,7 @@ impl PeerNetwork {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("waiting")
                 },
-                endpoints: routes
-                    .iter()
-                    .find(|r| r.profile == profile && r.device == member.device_id)
+                endpoints: route
                     .map(|r| r.endpoints.iter().map(ToString::to_string).collect())
                     .unwrap_or_default(),
                 last_sync_at_ms: progress.and_then(|p| p.last_sync),
@@ -1992,6 +2037,8 @@ impl PeerNetwork {
                         observed_at_ms,
                         sent_facts: memo.sent_facts,
                         received_facts: memo.received_facts,
+                        declined_incoming: memo.declined_incoming.clone(),
+                        declined_outgoing: memo.declined_outgoing.clone(),
                         events_complete: memo.events_complete,
                         local_projection_complete: memo.local_projection_complete,
                         peer_projection_complete: memo.peer_projection_complete,
@@ -2146,7 +2193,16 @@ impl PeerNetwork {
         }
         let discovered = discover_scan_scopes();
         let requests = build_scan_requests(scope_ids, manual_cidrs, &discovered)?;
+        let (targets, skipped) = scan_targets(SCAN_SERVICE_PORT, &requests, &local_scan_self_ips());
+        self.launch_scan(&requests, targets, skipped)
+    }
 
+    fn launch_scan(
+        &self,
+        requests: &[ScanRequest],
+        targets: Vec<SocketAddr>,
+        skipped: usize,
+    ) -> Result<NetworkScanResult, HostError> {
         let scan_id = Uuid::new_v4();
         let started_at_ms = now();
         let initial = NetworkScanResult {
@@ -2157,13 +2213,12 @@ impl PeerNetwork {
             scopes: requests.iter().map(scan_scope_from_request).collect(),
             attempted: 0,
             discovered: 0,
-            skipped: 0,
+            skipped,
             cancelled: false,
             discovered_addresses: Vec::new(),
             peer_transport_count: 0,
             peer_transport_candidates: Vec::new(),
         };
-        let progress = Arc::new(Mutex::new(initial.clone()));
         let mut state = self.scan.lock().map_err(|_| HostError::StatePoisoned)?;
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
@@ -2175,31 +2230,10 @@ impl PeerNetwork {
         state.active_id = Some(scan_id);
         state.result = Some(initial.clone());
         let host = self.host.clone();
-        let self_ips = local_scan_self_ips();
-        let progress_for_task = progress.clone();
         let scan_state = self.scan.clone();
-        let task_cancel = cancel.clone();
         tokio::spawn(async move {
             let _lease = host.peers.register(false);
-            let final_result = run_scan_probe(
-                scan_id,
-                started_at_ms,
-                SCAN_SERVICE_PORT,
-                &requests,
-                &self_ips,
-                &task_cancel,
-                &progress_for_task,
-            )
-            .await;
-            let mut state = match scan_state.lock() {
-                Ok(state) => state,
-                Err(_) => return,
-            };
-            if state.generation == generation && state.active_id == Some(scan_id) {
-                state.result = Some(final_result);
-                state.active_id = None;
-                state.cancel = None;
-            }
+            run_scan_probe(scan_id, generation, targets, &cancel, &scan_state).await;
         });
         Ok(initial)
     }
@@ -2358,7 +2392,7 @@ impl PeerNetwork {
         claim: Uuid,
         dial_address: Option<SocketAddr>,
     ) -> Result<super::PeerJoinStatus, HostError> {
-        self.join_inner(invitation, claim, dial_address, false)
+        self.join_inner(invitation, claim, dial_address, false, &|_| {})
             .await
             .map_err(|(error, _)| error)
     }
@@ -2371,7 +2405,17 @@ impl PeerNetwork {
         claim: Uuid,
         dial_address: Option<SocketAddr>,
     ) -> Result<super::PeerJoinStatus, (HostError, Vec<serde_json::Value>)> {
-        match self.join_inner(invitation, claim, dial_address, false).await {
+        self.join_with_progress(invitation, claim, dial_address, |_| {}).await
+    }
+
+    pub async fn join_with_progress(
+        self: &Arc<Self>,
+        invitation: &PeerInvitation,
+        claim: Uuid,
+        dial_address: Option<SocketAddr>,
+        report: impl Fn(PeerPairingProgress) + Sync + Send,
+    ) -> Result<super::PeerJoinStatus, (HostError, Vec<serde_json::Value>)> {
+        match self.join_inner(invitation, claim, dial_address, false, &report).await {
             Ok(status) => Ok(status),
             Err((error, reports)) => Err((error, serialize_endpoint_reports(reports))),
         }
@@ -2383,7 +2427,7 @@ impl PeerNetwork {
         invitation: &PeerInvitation,
         claim: Uuid,
     ) -> Result<super::PeerJoinStatus, HostError> {
-        self.join_inner(invitation, claim, None, true)
+        self.join_inner(invitation, claim, None, true, &|_| {})
             .await
             .map_err(|(error, _)| error)
     }
@@ -2395,7 +2439,7 @@ impl PeerNetwork {
         claim: Uuid,
         dial_address: Option<SocketAddr>,
     ) -> Result<super::PeerJoinStatus, HostError> {
-        self.join_inner(invitation, claim, dial_address, true)
+        self.join_inner(invitation, claim, dial_address, true, &|_| {})
             .await
             .map_err(|(error, _)| error)
     }
@@ -2406,6 +2450,7 @@ impl PeerNetwork {
         claim: Uuid,
         dial_address: Option<SocketAddr>,
         allow_loopback: bool,
+        report: &(dyn Fn(PeerPairingProgress) + Sync),
     ) -> Result<super::PeerJoinStatus, (HostError, Vec<InvitationEndpointReport>)> {
         let offer = invitation
             .verified_offer()
@@ -2482,19 +2527,27 @@ impl PeerNetwork {
             (cancel, generation)
         };
         let mut last = HostError::PeerTransportUnavailable;
-        for endpoint in &candidates {
+        for (index, endpoint) in candidates.iter().enumerate() {
+            let progress = |stage| report(PeerPairingProgress {
+                endpoint: *endpoint, index: index + 1, total: candidates.len(), stage,
+            });
+            progress(PeerPairingStage::Dial);
             let started = Instant::now();
             let channel = match self
                 .host
-                .connect_peer_transport(
+                .connect_peer_transport_pinned(
                     &self.owner,
                     *endpoint,
-                    pin,
+                    Some(pin),
                     PeerTransportOptions {
                         handshake_timeout: Duration::from_secs(2),
                         channel_lifetime: Duration::from_secs(120),
                     },
                     cancel.clone(),
+                    || {
+                        progress(PeerPairingStage::Tls);
+                        Ok(())
+                    },
                 )
                 .await
             {
@@ -2518,6 +2571,7 @@ impl PeerNetwork {
                     continue;
                 }
             };
+            progress(PeerPairingStage::Service);
             match self
                 .host
                 .select_peer_service_with_candidates(
@@ -2557,6 +2611,7 @@ impl PeerNetwork {
                     invitation,
                     claim,
                     channel,
+                    progress,
                 )
                 .await;
             match joined {
@@ -2701,10 +2756,18 @@ impl PeerNetwork {
         self: &Arc<Self>,
         invitation: &PeerInvitation,
     ) -> Result<(Vec<serde_json::Value>, Option<String>), HostError> {
+        self.inspect_invitation_with_progress(invitation, |_| {}).await
+    }
+
+    pub async fn inspect_invitation_with_progress(
+        self: &Arc<Self>,
+        invitation: &PeerInvitation,
+        report: impl Fn(PeerPairingProgress) + Sync + Send,
+    ) -> Result<(Vec<serde_json::Value>, Option<String>), HostError> {
         let offer = invitation.verified_offer()?;
         let pin = PeerPin::from_sha256(&offer.issuer.fingerprint_sha256)?;
         let (reports, alias) = self
-            .probe_invitation_endpoints(invitation, pin, false)
+            .probe_invitation_endpoints(invitation, pin, false, &report)
             .await?;
         Ok((serialize_endpoint_reports(reports), alias))
     }
@@ -2717,7 +2780,7 @@ impl PeerNetwork {
         let offer = invitation.verified_offer()?;
         let pin = PeerPin::from_sha256(&offer.issuer.fingerprint_sha256)?;
         let (reports, _) = self
-            .probe_invitation_endpoints(invitation, pin, true)
+            .probe_invitation_endpoints(invitation, pin, true, &|_| {})
             .await?;
         Ok(serialize_endpoint_reports(reports))
     }
@@ -2727,91 +2790,85 @@ impl PeerNetwork {
         invitation: &PeerInvitation,
         pin: PeerPin,
         allow_loopback: bool,
+        report: &(dyn Fn(PeerPairingProgress) + Sync),
     ) -> Result<(Vec<InvitationEndpointReport>, Option<String>), HostError> {
         let candidates = &invitation.offer.candidates;
         let mut alias = None;
         let budget = Duration::from_secs(5);
         let budget_start = Instant::now();
         let mut reports = Vec::with_capacity(candidates.len().min(MAX_INVITATION_ENDPOINT_REPORTS));
-        for endpoint in candidates.iter().take(MAX_INVITATION_ENDPOINT_REPORTS) {
+        let total = candidates.len().min(MAX_INVITATION_ENDPOINT_REPORTS);
+        let probe = |index: usize| async move {
+            let endpoint = candidates.get(index)?;
+            let outcome = |disposition, error_code, elapsed_ms| InvitationEndpointReport {
+                endpoint: endpoint.to_string(),
+                disposition,
+                elapsed_ms,
+                error_code,
+            };
             if !is_shareable_endpoint(*endpoint)
                 && !(allow_loopback && endpoint.ip().is_loopback())
             {
-                push_endpoint_report(
-                    &mut reports,
-                    InvitationEndpointReport {
-                        endpoint: endpoint.to_string(),
-                        disposition: InvitationEndpointDisposition::Skipped,
-                        elapsed_ms: 0,
-                        error_code: Some(non_shareable_code(*endpoint)),
-                    },
-                );
-                continue;
+                return Some((outcome(InvitationEndpointDisposition::Skipped,
+                    Some(non_shareable_code(*endpoint)), 0), None));
             }
             let remaining = budget.saturating_sub(budget_start.elapsed());
             if remaining < Duration::from_millis(50) {
-                push_endpoint_report(
-                    &mut reports,
-                    InvitationEndpointReport {
-                        endpoint: endpoint.to_string(),
-                        disposition: InvitationEndpointDisposition::Skipped,
-                        elapsed_ms: 0,
-                        error_code: Some("probe_budget_exhausted"),
-                    },
-                );
-                continue;
+                return Some((outcome(InvitationEndpointDisposition::Skipped,
+                    Some("probe_budget_exhausted"), 0), None));
             }
             let options = PeerTransportOptions {
                 handshake_timeout: remaining.min(Duration::from_secs(2)),
                 channel_lifetime: Duration::from_secs(30),
             };
             let started = Instant::now();
+            let progress = |stage| report(PeerPairingProgress {
+                endpoint: *endpoint, index: index + 1, total, stage,
+            });
+            progress(PeerPairingStage::Dial);
             let result = self
                 .host
-                .connect_peer_transport(
+                .connect_peer_transport_pinned(
                     &self.owner,
                     *endpoint,
-                    pin,
+                    Some(pin),
                     options,
                     PeerCancellation::new(),
+                    || {
+                        progress(PeerPairingStage::Tls);
+                        Ok(())
+                    },
                 )
                 .await;
             let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
             match result {
                 Ok(channel) => {
-                    if alias.is_none() && channel.supports_signed_alias() {
+                    let mut observed_alias = None;
+                    if channel.supports_signed_alias() {
+                        progress(PeerPairingStage::Service);
                         let time_left = budget.saturating_sub(budget_start.elapsed());
                         let fetch = self.host.greet_over_transport(&self.owner, &channel);
                         if let Ok(Ok(greeting)) =
                             tokio::time::timeout(time_left.min(Duration::from_millis(700)), fetch).await
                             && greeting.device_id == invitation.offer.issuer.device_id
                         {
-                            alias = greeting.effective_alias;
+                            observed_alias = greeting.effective_alias;
                         }
                     }
-                    let _ = channel.close().await;
-                    push_endpoint_report(
-                        &mut reports,
-                        InvitationEndpointReport {
-                            endpoint: endpoint.to_string(),
-                            disposition: InvitationEndpointDisposition::Reachable,
-                            elapsed_ms,
-                            error_code: None,
-                        },
-                    );
+                    let _ = tokio::time::timeout(budget.saturating_sub(budget_start.elapsed()), channel.close()).await;
+                    Some((outcome(InvitationEndpointDisposition::Reachable, None, elapsed_ms), observed_alias))
                 }
                 Err(error) => {
                     let (disposition, code) = classify_probe_error(&error);
-                    push_endpoint_report(
-                        &mut reports,
-                        InvitationEndpointReport {
-                            endpoint: endpoint.to_string(),
-                            disposition,
-                            elapsed_ms,
-                            error_code: code,
-                        },
-                    );
+                    Some((outcome(disposition, code, elapsed_ms), None))
                 }
+            }
+        };
+        for start in (0..total).step_by(3) {
+            let (first, second, third) = tokio::join!(probe(start), probe(start + 1), probe(start + 2));
+            for (outcome, observed_alias) in [first, second, third].into_iter().flatten() {
+                push_endpoint_report(&mut reports, outcome);
+                alias = alias.or(observed_alias);
             }
         }
         Ok((reports, alias))
@@ -3292,6 +3349,7 @@ impl Worker {
                 }
                 p.busy = false;
                 p.busy_id = None;
+                p.attempt_cancel = None;
                 if let Some(evidence) = p.last_outbound_attempt.as_mut() {
                     let (outcome, code) = match result {
                         Ok(Some(value)) if value.events_complete => (SyncOutcome::Confirmed, None),
@@ -3330,6 +3388,11 @@ impl Worker {
                     if !p.busy {
                         p.connection = "idle";
                     }
+                }
+                Err(HostError::PeerCancelled) => {
+                    p.error = None;
+                    p.connection = "waiting";
+                    p.retry = Some(Instant::now() + Duration::from_secs(30));
                 }
                 Err(error) => {
                     p.error = Some(error_code(error));
@@ -3440,6 +3503,7 @@ impl Worker {
         let key = (route.profile, route.device);
         let (pin, pairing) = self.sync_members(key)?;
         let id = Uuid::new_v4();
+        let attempt_cancel = PeerCancellation::new();
         let memo = {
             let mut shared = self.shared.lock().map_err(|_| HostError::StatePoisoned)?;
             if shared.generation != generation {
@@ -3455,6 +3519,7 @@ impl Worker {
             }
             p.busy = true;
             p.busy_id = Some(id);
+            p.attempt_cancel = Some(attempt_cancel.clone());
             p.connection = "connecting";
             if p.last_outbound_attempt
                 .as_ref()
@@ -3463,7 +3528,7 @@ impl Worker {
                 p.last_manual_attempt = p.last_outbound_attempt.take();
             }
             p.last_outbound_attempt =
-                Some(PeerSyncAttempt::new(matches!(trigger, SyncTrigger::Manual)));
+                Some(PeerSyncAttempt::new(id, matches!(trigger, SyncTrigger::Manual), route.endpoints.len()));
             p.memo.clone()
         };
         let busy = Busy {
@@ -3472,17 +3537,21 @@ impl Worker {
             generation,
             id,
         };
-        let result = self
-            .transfer_attempt(
-                &route,
-                pin,
-                pairing,
-                cancel,
-                memo,
-                trigger.skips_probe(),
-                Some(&busy),
-            )
-            .await;
+        let transfer = self.transfer_attempt(
+            &route, pin, pairing, attempt_cancel.clone(), memo, trigger.skips_probe(), Some(&busy),
+        );
+        tokio::pin!(transfer);
+        let result = tokio::select! {
+            result = &mut transfer => result,
+            _ = cancel.cancelled() => {
+                attempt_cancel.cancel();
+                transfer.await
+            }
+        };
+        let result = match result {
+            Err(_) if attempt_cancel.is_cancelled() => Err(HostError::PeerCancelled),
+            other => other,
+        };
         if matches!(&result, Ok(Some(value)) if alias_confirmation_eligible(value)) {
             self.confirm_aliases(route.device, generation);
         }
@@ -3518,13 +3587,16 @@ impl Worker {
             handshake_timeout: Duration::from_secs(2),
             channel_lifetime: Duration::from_secs(120),
         };
-        for &address in &route.endpoints {
+        for (index, &address) in route.endpoints.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(HostError::PeerCancelled);
+            }
             let started = Instant::now();
             let mut stage = SyncStage::Dial;
             let mut at = |next| {
                 stage = next;
                 if let Some(busy) = busy {
-                    busy.endpoint(address, stage)?;
+                    busy.endpoint(address, stage, index + 1)?;
                 }
                 Ok::<_, HostError>(())
             };
@@ -3645,7 +3717,7 @@ impl Worker {
                         return Err(HostError::PeerMemberGenerationStale);
                     }
                     if let Some(busy) = busy {
-                        busy.endpoint(address, SyncStage::SaveRoute)?;
+                        busy.endpoint(address, SyncStage::SaveRoute, index + 1)?;
                     }
                     if let Err(error) = self.host.save_peer_route_for_pairing(
                         &self.owner,
@@ -3824,6 +3896,9 @@ impl Worker {
                 for progress in shared.progress.values_mut() {
                     progress.busy = false;
                     progress.busy_id = None;
+                    if let Some(cancel) = progress.attempt_cancel.take() {
+                        cancel.cancel();
+                    }
                     progress.connection = "idle";
                     if let Some(attempt) = progress.last_outbound_attempt.as_mut() {
                         attempt.finish(SyncOutcome::Interrupted, Some("cancelled"));

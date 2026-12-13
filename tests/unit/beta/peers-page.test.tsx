@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { BetaPeersPage } from '@/beta/BetaPeersPage';
+import { samplePeers, STREAM_LIMIT } from '@/beta/PeerDiagnosticStream';
 import { BetaApiError } from '@/beta/api-error';
 import { BetaPeerJoinError } from '@/beta/peers-client';
 import type { BetaInvitationPreview, BetaJoinResult, BetaNetworkScan, BetaPeerStatus, BetaPeersClient } from '@/beta/peers-client';
@@ -32,6 +33,16 @@ function peers(){return{
 } satisfies BetaPeersClient;}
 const props={profileId:Q,profileName:'原档案Q',runtimeId:R,deviceId:D};
 
+function openPairing() {
+  fireEvent.click(screen.getByRole('button', { name: '配对设备' }));
+}
+
+function renderPairing(page: Parameters<typeof render>[0]) {
+  const view = render(page);
+  openPairing();
+  return view;
+}
+
 describe('Beta device joining UI',()=>{
   it('shows the issuer name and fingerprint before accepting an invitation',async()=>{
     const client=peers();
@@ -39,7 +50,7 @@ describe('Beta device joining UI',()=>{
       profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),
       expires_at_ms:Date.now()+20_000,compatible:true,endpoints:[],issuer_alias:'客厅电脑',
     });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     expect(await screen.findByText('来自 客厅电脑')).toBeInTheDocument();
@@ -49,7 +60,7 @@ describe('Beta device joining UI',()=>{
   it('reads the clipboard in one click, with the explanation on hover instead of a dialog',async()=>{
     const client=peers();
     const readClipboardText=vi.fn(async()=>'clipboard-invitation');
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} readClipboardText={readClipboardText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} readClipboardText={readClipboardText}/>);
     // The consent text is available, but only as a tooltip: no extra click.
     expect(screen.getByRole('img',{name:'剪贴板读取说明'})).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'从剪贴板粘贴'}));
@@ -64,7 +75,7 @@ describe('Beta device joining UI',()=>{
   it('does not replace newer invitation text or start a probe when a clipboard read arrives late', async () => {
     const client = peers();
     const read = deferred<string>();
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()} readClipboardText={() => read.promise}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()} readClipboardText={() => read.promise}/>);
     fireEvent.click(screen.getByRole('button', { name: '从剪贴板粘贴' }));
     const field = screen.getByLabelText('另一设备的完整邀请');
     fireEvent.change(field, { target: { value: 'new manual input' } });
@@ -75,7 +86,7 @@ describe('Beta device joining UI',()=>{
   it('keeps clipboard read failures explicit and leaves manual paste available',async()=>{
     const client=peers();
     const readClipboardText=vi.fn(async()=>{throw new Error('platform detail must not leak');});
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} readClipboardText={readClipboardText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} readClipboardText={readClipboardText}/>);
     fireEvent.click(screen.getByRole('button',{name:'从剪贴板粘贴'}));
     expect(await screen.findByRole('alert')).toHaveTextContent('无法读取剪贴板文字');
     expect(screen.getByRole('alert')).not.toHaveTextContent('platform detail');
@@ -95,7 +106,7 @@ describe('Beta device joining UI',()=>{
       profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),
       expires_at_ms:Date.now()+20_000,compatible:true,endpoints:reports,
     });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:invitation}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     await screen.findByText('加入「目标档案」');
@@ -115,7 +126,7 @@ describe('Beta device joining UI',()=>{
     const client=peers(),joined=vi.fn(async()=>{});
     client.joinInvitation.mockRejectedValueOnce(new Error('邀请地址暂不可达'))
       .mockResolvedValue({profile_id:P,peer_device_id:B,state:'ready'});
-    render(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     await screen.findByText('加入「目标档案」');
@@ -161,6 +172,7 @@ describe('Beta device joining UI',()=>{
   it('edits the device-global environment alias and reports the saved source',async()=>{
     const client=peers();
     render(<BetaPeersPage {...props} profileId="" profileName="" peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.click(screen.getByLabelText('本机名称与地址'));
     expect(await screen.findByTestId('beta-environment-alias')).toHaveTextContent('Studio PC');
     expect(screen.getByText(/来源：系统默认名称/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'编辑名称'}));
@@ -175,6 +187,7 @@ describe('Beta device joining UI',()=>{
   it('does not save a device name while the IME is accepting a candidate', async () => {
     const client = peers();
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
+    fireEvent.click(screen.getByLabelText('本机名称与地址'));
     fireEvent.click(await screen.findByRole('button', { name: '编辑名称' }));
     const input = screen.getByLabelText('本机外心实例名');
     fireEvent.change(input, { target: { value: '书房' } });
@@ -189,6 +202,7 @@ describe('Beta device joining UI',()=>{
     const client=peers(),copyText=vi.fn(async()=>{});
     client.setEnvironmentAlias.mockRejectedValueOnce(new BetaApiError('alias_unavailable','save failed'));
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    fireEvent.click(screen.getByLabelText('本机名称与地址'));
     await screen.findByTestId('beta-environment-alias');
     fireEvent.click(screen.getByRole('button',{name:'编辑名称'}));
     fireEvent.change(screen.getByLabelText('本机外心实例名'),{target:{value:'Retry PC'}});
@@ -207,7 +221,7 @@ describe('Beta device joining UI',()=>{
     const beforePause = deferred<boolean>();
     client.networkEnabled.mockReturnValueOnce(beforePause.promise).mockResolvedValue(false);
     client.status.mockResolvedValueOnce({ ...status(Q), network_enabled: true }).mockResolvedValue(status(Q));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
     fireEvent.click(await screen.findByRole('switch', { name: '设备同步' }));
     await waitFor(() => expect(client.networkEnabled).toHaveBeenCalledTimes(2));
     await act(async () => beforePause.resolve(true));
@@ -216,7 +230,7 @@ describe('Beta device joining UI',()=>{
   it('keeps Q selected while join is pending, and only ready invokes the profile switch',async()=>{
     const client=peers();const joined=vi.fn(async()=>{});
     const ready=vi.fn(async()=>({profile_id:P,peer_device_id:B,state:'ready' as const}));
-    render(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'opaque-secret'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     expect(await screen.findByText('加入「目标档案」')).toBeInTheDocument();
@@ -247,7 +261,7 @@ describe('Beta device joining UI',()=>{
   });
   it('does not let an old join result replace a newly pasted invitation',async()=>{
     const client=peers();const flight=deferred<BetaJoinResult>();client.joinInvitation.mockReturnValueOnce(flight.promise);const joined=vi.fn(async()=>{});
-    render(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
     const input=screen.getByLabelText('另一设备的完整邀请');fireEvent.change(input,{target:{value:'old-invitation'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));await screen.findByText('加入「目标档案」');
     fireEvent.click(screen.getByRole('button',{name:'确认加入档案'}));await waitFor(()=>expect(client.joinInvitation).toHaveBeenCalledTimes(1));
@@ -257,7 +271,7 @@ describe('Beta device joining UI',()=>{
   });
   it('automatically copies a freshly generated invitation through the supplied clipboard edge',async()=>{
     const client=peers();const copyText=vi.fn(async()=>{});
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
 
     fireEvent.click(await screen.findByRole('button',{name:'生成邀请'}));
 
@@ -268,7 +282,7 @@ describe('Beta device joining UI',()=>{
   });
   it('keeps a generated invitation visible when automatic copy fails and lets the user retry',async()=>{
     const client=peers();const copyText=vi.fn(async()=>{}).mockRejectedValueOnce(new Error('clipboard denied'));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
 
     fireEvent.click(await screen.findByRole('button',{name:'生成邀请'}));
 
@@ -282,7 +296,7 @@ describe('Beta device joining UI',()=>{
   });
   it('ignores copy feedback from an invitation owned by a previous profile scope',async()=>{
     const client=peers();const pending=deferred<void>();const copyText=vi.fn(()=>pending.promise);
-    const view=render(<BetaPeersPage {...props} profileId={P} profileName="档案P" peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    const view=renderPairing(<BetaPeersPage {...props} profileId={P} profileName="档案P" peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
     fireEvent.click(await screen.findByRole('button',{name:'生成邀请'}));
     await waitFor(()=>expect(copyText).toHaveBeenCalledOnce());
 
@@ -316,7 +330,7 @@ describe('Nearby device selection',()=>{
     }]);
     client.joinInvitation.mockResolvedValueOnce({profile_id:P,peer_device_id:B,state:'ready'});
     const joined=vi.fn(async()=>{});
-    render(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
 
     expect(await screen.findByText('潜在设备')).toBeInTheDocument();
     expect(screen.getByText(/名称签名有效，尚未核对配对身份/)).toBeInTheDocument();
@@ -356,7 +370,7 @@ describe('Nearby device selection',()=>{
     });
     client.joinInvitation.mockResolvedValueOnce({profile_id:P,peer_device_id:otherIssuer,state:'ready'});
     const joined=vi.fn(async()=>{});
-    render(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
 
     expect(await screen.findByText('潜在设备')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:/选择设备/}));
@@ -384,6 +398,447 @@ describe('Recovery for an already paired device', () => {
     join_evidence: 'ready_receipt',
   } satisfies BetaPeerStatus['peers'][number];
 
+  it('does not reread the repair ledger on every unchanged poll', async () => {
+    const client = peers();
+    client.status.mockResolvedValue({ ...status(Q), network_enabled: true, peers: [connected] });
+    vi.useFakeTimers();
+    const view = render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(6000));
+      expect(client.status).toHaveBeenCalledTimes(4);
+      expect(client.pairingCheck).toHaveBeenCalledTimes(1);
+      client.status.mockResolvedValue({ ...status(Q), network_enabled: true, peers: [] });
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(client.pairingCheck).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: '刷新同步状态' }));
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(client.pairingCheck).toHaveBeenCalledTimes(3);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the direct link paired and identifies only declined relay directions', async () => {
+    const client = peers();
+    const source = '66666666-6666-4666-8666-666666666666';
+    const copyText = vi.fn(async (_text: string) => {});
+    client.status.mockResolvedValue({ ...status(Q), network_enabled: true, peers: [{
+      ...connected, event_sync: 'pending', connection_state: 'waiting',
+      last_exchange: { observed_at_ms: 900, sent_facts: 1, received_facts: 2, events_complete: false,
+        declined_incoming: [source], declined_outgoing: [], local_projection_complete: true,
+        peer_projection_complete: true, local_missing_originals: false, peer_missing_originals: false },
+    }] });
+    render(<BetaPeersPage {...props} peers={client} copyText={copyText} onJoined={vi.fn()}/>);
+    const row = await screen.findByTestId(`peer-lane-${B}`);
+    expect(row).toHaveTextContent('已配对');
+    expect(row).toHaveTextContent('部分来源受限');
+    expect(row).toHaveTextContent('收到 2');
+    const inspector = screen.getByRole('region', { name: '远端设备 的同步与恢复操作' });
+    expect(inspector).toHaveTextContent(/本机未接收.*66666666/);
+    fireEvent.click(within(inspector).getByRole('button', { name: '复制同步诊断' }));
+    await waitFor(() => expect(copyText).toHaveBeenCalledOnce());
+    const diagnostic = copyText.mock.calls[0][0];
+    expect(JSON.parse(diagnostic).last_exchange.declined_incoming_count).toBe(1);
+    expect(diagnostic).not.toContain(source);
+  });
+
+  it('reports pending target confirmations independently of a zero history gap and a zero-count exchange', async () => {
+    const client = peers();
+    const source = '66666666-6666-4666-8666-666666666666';
+    const member = {
+      ...connected, history_gaps: [],
+      source_confirmations: [
+        { origin_device_id: D, held_seq: 21, confirmed_seq: 12 },
+        { origin_device_id: source, held_seq: 8, confirmed_seq: null },
+      ],
+      last_exchange: { observed_at_ms: 900, sent_facts: 0, received_facts: 0, events_complete: true,
+        local_projection_complete: true, peer_projection_complete: null, local_missing_originals: false, peer_missing_originals: true },
+    };
+    client.status.mockResolvedValue({ ...status(Q), network_enabled: true, peers: [member] });
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
+    const row = await screen.findByTestId(`peer-lane-${B}`);
+    expect(row).toHaveTextContent('发出 0');
+    expect(row).toHaveTextContent('9 条待确认');
+    expect(row).toHaveTextContent('1 个来源未回执');
+    expect(row).not.toHaveTextContent('已同步');
+    const inspector = screen.getByRole('region', { name: '远端设备 的同步与恢复操作' });
+    expect(inspector).toHaveTextContent('转交缺口0 项');
+    const summary = within(inspector).getByText('对端确认位置');
+    fireEvent.click(summary);
+    const sources = within(inspector).getByRole('list', { name: '按记录来源核对确认位置' });
+    expect(sources).toHaveTextContent(/本机.*21.*12/);
+    expect(sources).toHaveTextContent(/66666666.*8.*尚无确认/);
+    expect(inspector).not.toHaveTextContent(/已丢失|全部送达/);
+  });
+
+  it('cancels the displayed attempt only and keeps an unrelated manual request and the route probe available', async () => {
+    const client = peers();
+    const attempt = {
+      attempt_id: P, started_at_ms: Date.now() - 2500, finished_at_ms: null, manual: false, outcome: 'running' as const,
+      current_address: connected.endpoints[0], current_stage: 'tls' as const, error_code: null,
+      endpoint_index: 2, endpoint_count: 3, endpoints: [],
+    };
+    const active = { ...connected, connection_state: 'connecting' as const, last_outbound_attempt: attempt };
+    const other = { ...connected, device_id: P, effective_alias: '手机' };
+    const state = { ...status(Q), network_enabled: true, supports_address_sync: true, peers: [active, other] };
+    client.status.mockResolvedValue(state);
+    const result = deferred<boolean>();
+    const cancelSync = vi.fn(() => result.promise);
+    render(<BetaPeersPage {...props} peers={{ ...client, cancelSync }} onJoined={vi.fn()}/>);
+    const row = await screen.findByTestId(`peer-lane-${B}`);
+    expect(row).toHaveTextContent('核验 TLS 身份');
+    expect(row).toHaveTextContent(connected.endpoints[0]);
+    expect(row).toHaveTextContent(/已等待 \d+ 秒/);
+    expect(screen.getByText('地址 2 / 3')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '停止本次同步' }));
+    expect(cancelSync).toHaveBeenCalledWith(Q, B, P);
+    expect(screen.getByRole('button', { name: `探测 ${connected.endpoints[0]}` })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '立即同步 手机' }));
+    expect(client.sync).toHaveBeenCalledWith(Q, P);
+    const next = { ...active, last_outbound_attempt: { ...attempt, attempt_id: R, current_stage: 'probe' as const } };
+    client.status.mockResolvedValue({ ...state, peers: [next, other] });
+    await act(async () => result.resolve(false));
+    expect(await within(row).findByText('检查档案变化')).toBeVisible();
+    expect(cancelSync).toHaveBeenCalledOnce();
+    expect(client.revoke).not.toHaveBeenCalled();
+    expect(client.setEnabled).not.toHaveBeenCalled();
+  });
+
+  it('uses the displayed route revision and asks before removing an address', async () => {
+    const client = peers();
+    const route = connected.endpoints[0];
+    const revision = 'c'.repeat(64);
+    const fallback = '192.0.2.30:43346';
+    const member = { ...connected, route_revision: revision, endpoints: [fallback, route] };
+    const state = { ...status(Q), network_enabled: true, supports_address_sync: true, peers: [member] };
+    client.status.mockResolvedValue(state);
+    const setRoutePreference = vi.fn(async () => {});
+    render(<BetaPeersPage {...props} peers={{ ...client, setRoutePreference }} onJoined={vi.fn()}/>);
+    fireEvent.click(await screen.findByRole('button', { name: `优先使用 ${route}` }));
+    expect(setRoutePreference).toHaveBeenCalledWith(Q, B, 1, route, 'prefer', revision);
+    const remove = screen.getByRole('button', { name: `移除地址 ${route}` });
+    await waitFor(() => expect(remove).toBeEnabled());
+    fireEvent.click(remove);
+    expect(setRoutePreference).toHaveBeenCalledOnce();
+    client.status.mockResolvedValue({ ...state, peers: [{ ...member, endpoints: [fallback], route_revision: 'a'.repeat(64) }] });
+    fireEvent.click(screen.getByRole('button', { name: '确认移除地址' }));
+    expect(setRoutePreference).toHaveBeenLastCalledWith(Q, B, 1, route, 'remove', revision);
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: `移除地址 ${fallback}` })).toBeDisabled();
+    expect(screen.getByText(/保留最后一个地址/)).toBeVisible();
+    expect(client.status).toHaveBeenCalledTimes(3);
+    expect(client.revoke).not.toHaveBeenCalled();
+  });
+
+  it('does not apply a removal confirmed against a newer route list', async () => {
+    const client = peers();
+    const address = connected.endpoints[0];
+    const member = { ...connected, endpoints: [address, '192.0.2.99:43344'], route_revision: 'b'.repeat(64) };
+    const current = { ...status(Q), network_enabled: true, peers: [member] };
+    client.status.mockResolvedValue(current);
+    const setRoutePreference = vi.fn(async () => {});
+    render(<BetaPeersPage {...props} peers={{ ...client, setRoutePreference }} onJoined={vi.fn()}/>);
+    fireEvent.click(await screen.findByRole('button', { name: `移除地址 ${address}` }));
+    expect(screen.getByRole('button', { name: '确认移除地址' })).toBeEnabled();
+    client.status.mockResolvedValue({ ...current, peers: [{ ...member, route_revision: 'c'.repeat(64) }] });
+    fireEvent.click(screen.getByRole('button', { name: '刷新同步状态' }));
+    await screen.findByText(/候选地址已变化/);
+    expect(screen.queryByRole('button', { name: '确认移除地址' })).not.toBeInTheDocument();
+    expect(setRoutePreference).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: `移除地址 ${address}` }));
+    fireEvent.click(screen.getByRole('button', { name: '确认移除地址' }));
+    await waitFor(() => expect(setRoutePreference).toHaveBeenCalledWith(Q, B, 1, address, 'remove', 'c'.repeat(64)));
+  });
+
+  it('explains the interruption and waits for approval before replacing a working pairing', async () => {
+    const client = peers();
+    client.status.mockResolvedValue({ ...status(Q), network_enabled: true, peers: [connected] });
+    render(<BetaPeersPage {...props} peers={client} copyText={vi.fn()} onJoined={vi.fn()}/>);
+    fireEvent.click(await screen.findByText('连接详情'));
+    fireEvent.click(screen.getByRole('button', { name: '重新授权此设备' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(/立即暂停.*直连/);
+    expect(client.createInvitation).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认重新授权' }));
+    await waitFor(() => expect(client.createInvitation).toHaveBeenCalledWith(Q, B));
+  });
+
+  it('cancels only the displayed pending claim and keeps a concurrent Ready membership intact', async () => {
+    const client = peers();
+    const pending = { ...connected, member_state: 'pending' as const, pending_revision: 'd'.repeat(64) };
+    const current = { ...status(Q), network_enabled: true, peers: [pending] };
+    client.status.mockResolvedValue(current);
+    const response = deferred<void>();
+    const cancelJoin = vi.fn(() => response.promise);
+    const removeMember = vi.fn(async () => {});
+    render(<BetaPeersPage {...props} peers={{ ...client, cancelJoin, removeMember }} onJoined={vi.fn()}/>);
+    fireEvent.click(await screen.findByRole('button', { name: /的同步与恢复操作/ }));
+    fireEvent.click(screen.getByText('连接详情'));
+    fireEvent.click(screen.getByRole('button', { name: '取消配对' }));
+    expect(cancelJoin).toHaveBeenCalledWith(Q, B, 1, pending.pending_revision);
+    client.status.mockResolvedValue({ ...current, peers: [{ ...connected, member_generation: 2 }] });
+    fireEvent.click(screen.getByRole('button', { name: '刷新同步状态' }));
+    await screen.findByText('成员资格已接受');
+    await act(async () => response.reject(new Error('旧申请已失效')));
+    expect(removeMember).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: '取消配对' })).not.toBeInTheDocument();
+    expect(screen.getByText('成员资格已接受')).toBeVisible();
+  });
+
+  it('shows the retry window as a local estimate and keeps manual sync available', async () => {
+    const client = peers();
+    const waiting = {
+      ...connected, connection_state: 'error' as const, last_error_code: 'connection_lost',
+      failure_count: 2, retry_after_ms: 8500,
+    };
+    client.status.mockResolvedValue({ ...status(Q), network_enabled: true, peers: [waiting] });
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
+    const lane = await screen.findByTestId(`peer-lane-${B}`);
+    expect(lane).toHaveTextContent('约 9 秒后自动重试');
+    expect(lane).not.toHaveTextContent('8500');
+    expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled();
+  });
+
+  it('uses the preview revision for an existing, unopened profile and never switches work', async () => {
+    const client = peers();
+    const onJoined = vi.fn();
+    const changed = vi.fn();
+    const revision = 'a'.repeat(64);
+    client.inspectInvitation.mockResolvedValue({
+      profile_id: P, profile_name: '已有档案', issuer_device_id: B, fingerprint_sha256: 'a'.repeat(64),
+      expires_at_ms: Date.now() + 20_000, compatible: true, endpoints: [], profile_exists: true,
+      pairing_action: 'connect_device', preview_revision: revision,
+    });
+    client.joinInvitation.mockResolvedValue({ profile_id: P, peer_device_id: B, state: 'ready' });
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={onJoined} onEventsChanged={changed}/>);
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'one-time' } });
+    fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+    expect(await screen.findByText(/本机已有档案「已有档案」/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '确认建立直连' }));
+    await waitFor(() => expect(changed).toHaveBeenCalledWith(P));
+    expect(client.joinInvitation).toHaveBeenCalledWith('one-time', undefined, revision);
+    expect(onJoined).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the pinned membership without redeeming an already connected invitation', async () => {
+    const client = peers();
+    const onJoined = vi.fn();
+    client.inspectInvitation.mockResolvedValue({
+      profile_id: Q, profile_name: props.profileName, issuer_device_id: B, fingerprint_sha256: connected.fingerprint_sha256,
+      expires_at_ms: Date.now() + 20_000, compatible: true, endpoints: [], profile_exists: true, pairing_action: 'already_connected',
+    });
+    client.status.mockResolvedValue({ ...status(Q), peers: [connected], network_enabled: true });
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={onJoined}/>);
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'one-time' } });
+    fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+    fireEvent.click(await screen.findByRole('button', { name: '核对已有配对' }));
+    await screen.findByText(/已核对这台设备的配对/);
+    expect(client.joinInvitation).not.toHaveBeenCalled();
+    expect(onJoined).not.toHaveBeenCalled();
+  });
+
+  it('rechecks an interrupted versioned claim before offering to resume', async () => {
+    const client = peers();
+    const initial = { profile_id: Q, profile_name: props.profileName, issuer_device_id: B,
+      fingerprint_sha256: connected.fingerprint_sha256, expires_at_ms: Date.now() + 30_000,
+      endpoints: [], compatible: true, profile_exists: true };
+    client.inspectInvitation.mockResolvedValueOnce({ ...initial, pairing_action: 'connect_device', preview_revision: 'a'.repeat(64) })
+      .mockResolvedValueOnce({ ...initial, pairing_action: 'resume', preview_revision: 'b'.repeat(64) });
+    client.joinInvitation.mockRejectedValueOnce(new BetaPeerJoinError('connection_lost', '确认中断', []))
+      .mockResolvedValueOnce({ profile_id: Q, peer_device_id: B, state: 'ready' });
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'invitation' } });
+    fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认建立直连' }));
+    fireEvent.click(await screen.findByRole('button', { name: '重新核对申请' }));
+    const resume = await screen.findByRole('button', { name: '继续确认配对' });
+    expect(client.joinInvitation).toHaveBeenCalledOnce();
+    fireEvent.click(resume);
+    await screen.findByText(/已核对这台设备的配对/);
+    expect(client.joinInvitation).toHaveBeenLastCalledWith('invitation', undefined, 'b'.repeat(64));
+  });
+
+  it('opens an interrupted versioned first join when there is no active profile to preserve', async () => {
+    const client = peers();
+    const onJoined = vi.fn(async () => {});
+    client.inspectInvitation.mockResolvedValue({
+      profile_id: P, profile_name: '已创建副本', issuer_device_id: B, fingerprint_sha256: connected.fingerprint_sha256,
+      expires_at_ms: Date.now() + 30_000, endpoints: [], compatible: true, profile_exists: true,
+      pairing_action: 'resume', preview_revision: 'c'.repeat(64),
+    });
+    client.joinInvitation.mockResolvedValue({ profile_id: P, peer_device_id: B, state: 'ready' });
+    render(<BetaPeersPage {...props} profileId="" profileName="" peers={client} onJoined={onJoined}/>);
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'original invitation' } });
+    fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+    fireEvent.click(await screen.findByRole('button', { name: '继续确认配对' }));
+    await waitFor(() => expect(onJoined).toHaveBeenCalledWith(P));
+  });
+
+  it('bounds the in-memory stream, excludes private data and marks sampling gaps', () => {
+    let snapshot = samplePeers(undefined, { status: null, statusReadAt: null, historical: false });
+    const state = { ...status(Q), network_enabled: true, peers: [connected] };
+    for (let index = 0; index < STREAM_LIMIT + 20; index++) {
+      snapshot = samplePeers(snapshot, { historical: false, statusReadAt: index * 1_000,
+        status: { ...state, peers: [{ ...connected, last_sync_at_ms: index }] } });
+    }
+    const recent = snapshot.entries.at(-1);
+    expect(snapshot.entries).toHaveLength(STREAM_LIMIT);
+    expect(snapshot.entries[0].observedAt).toBe(20_000);
+    snapshot = samplePeers(snapshot, { status: state, statusReadAt: recent!.observedAt + 10_000, historical: false });
+    expect(snapshot.entries).toHaveLength(STREAM_LIMIT);
+    expect(JSON.stringify(snapshot.entries)).toContain('采样中断');
+    expect(JSON.stringify(snapshot.entries)).not.toMatch(/192\.0\.2|远端设备|55555555|aaaaaaaa/);
+  });
+
+  it('distinguishes two relationships, zero transfers and missing observations across both views', async () => {
+    const client = peers();
+    const computer = {
+      ...connected, effective_alias: '电脑', member_issue: null, connection_state: 'error' as const,
+      last_error_code: 'membership_denied', event_sync: 'pending' as const, history_gaps: [],
+      last_outbound_attempt: {
+        started_at_ms: 1000, finished_at_ms: 1200, manual: true, outcome: 'failed' as const,
+        current_address: null, current_stage: null, error_code: 'membership_denied',
+        endpoints: [{ stage: 'sync' as const, address: connected.endpoints[0], authenticated: true,
+          outcome: 'failed' as const, error_code: 'membership_denied', elapsed_ms: 200 }],
+      },
+      last_exchange: { observed_at_ms: 900, sent_facts: 0, received_facts: 0, events_complete: true,
+        local_projection_complete: true, peer_projection_complete: null,
+        local_missing_originals: false, peer_missing_originals: true },
+    };
+    const phone = {
+      ...connected, device_id: P, effective_alias: '手机', member_state: 'pending' as const,
+      member_issue: 'member_not_ready' as const, last_sync_at_ms: null, join_evidence: null,
+      event_sync: 'pending' as const, endpoints: [],
+    };
+    const snapshot = { ...status(Q), network_enabled: true, supports_address_sync: true, peers: [computer, phone] };
+    client.status.mockResolvedValue(snapshot);
+    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
+    const graph = await screen.findByTestId('peer-topology');
+    const checkBoth = () => {
+      const desktop = within(graph).getByTestId(`peer-lane-${B}`);
+      const mobile = within(graph).getByTestId(`peer-lane-${P}`);
+      expect(desktop).toHaveTextContent('已配对');
+      expect(desktop).toHaveTextContent('交换被拒绝');
+      expect(desktop).toHaveTextContent('发出 0');
+      expect(desktop).toHaveTextContent('收到 0');
+      expect(desktop).not.toHaveTextContent(/全部送达|已撤销/);
+      expect(mobile).toHaveTextContent('待确认');
+      expect(mobile).toHaveTextContent('发出 未知');
+      expect(mobile).not.toHaveTextContent(/已配对|收到 0/);
+    };
+    checkBoth();
+    fireEvent.click(screen.getByRole('button', { name: '查看 电脑 的同步与恢复操作' }));
+    fireEvent.click(screen.getByRole('button', { name: '使用其他地址' }));
+    const draft = '198.51.100.4:43344';
+    fireEvent.change(screen.getByLabelText('电脑的同步地址'), { target: { value: draft } });
+    fireEvent.click(screen.getByRole('button', { name: '矩阵' }));
+    checkBoth();
+    expect(screen.getByLabelText('电脑的同步地址')).toHaveValue(draft);
+    fireEvent.click(screen.getByRole('button', { name: '查看 手机 的同步与恢复操作' }));
+    expect(screen.getByRole('region', { name: '手机 的同步与恢复操作' })).toHaveFocus();
+    client.status.mockResolvedValue({ ...snapshot, peers: [phone, computer] });
+    fireEvent.click(screen.getByRole('button', { name: '刷新同步状态' }));
+    await waitFor(() => expect(client.status).toHaveBeenCalledTimes(2));
+    expect(within(graph).getAllByTestId(/^peer-lane-/)[0]).toHaveTextContent('电脑');
+    fireEvent.click(screen.getByRole('button', { name: '通道' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看 电脑 的同步与恢复操作' }));
+    expect(screen.getByLabelText('电脑的同步地址')).toHaveValue(draft);
+  });
+
+  it('shows the actual pairing endpoint and stage while waiting and drops a late progress event', async () => {
+    const client = peers();
+    const inspection = deferred<BetaInvitationPreview>();
+    const progress = { endpoint: '192.0.2.20:43344', index: 2, total: 3, stage: 'tls' as const };
+    let later: (() => void) | undefined;
+    client.inspectInvitation.mockImplementation(async (_text, notify) => {
+      notify?.(progress);
+      later = () => notify?.(progress);
+      return inspection.promise;
+    });
+    render(<BetaPeersPage {...props} peers={{...client, supportsPairingProgress: true}} onJoined={vi.fn()}/>);
+    openPairing();
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'invite' } });
+    fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+    const active = await screen.findByTestId('pairing-progress');
+    expect(active).toHaveTextContent('核验 TLS 身份');
+    expect(active).toHaveTextContent('2 / 3');
+    expect(active).toHaveTextContent(progress.endpoint);
+    expect(active).toHaveTextContent('已等待');
+    await act(async () => inspection.resolve({
+      profile_id: Q, profile_name: props.profileName, issuer_device_id: B, compatible: true,
+      fingerprint_sha256:'a'.repeat(64), expires_at_ms: Date.now()+30_000, endpoints:[],
+    }));
+    act(() => later?.());
+    expect(screen.queryByTestId('pairing-progress')).toBeNull();
+    expect(client.joinInvitation).not.toHaveBeenCalled();
+  });
+
+  it('preserves the current profile when connecting another device, including on an older Host', async () => {
+    const client = peers();
+    const onJoined = vi.fn();
+    const onEventsChanged = vi.fn();
+    client.inspectInvitation.mockResolvedValue({
+      profile_id: Q, profile_name: props.profileName, issuer_device_id: B, issuer_alias: '手机',
+      fingerprint_sha256: 'a'.repeat(64), expires_at_ms: Date.now() + 20_000, compatible: true, endpoints: [],
+    });
+    client.joinInvitation.mockResolvedValue({ profile_id: Q, peer_device_id: B, state: 'ready' });
+    render(<BetaPeersPage {...props} peers={client} onJoined={onJoined} onEventsChanged={onEventsChanged}/>);
+    fireEvent.click(screen.getByRole('button', { name: '配对设备' }));
+    fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'invitation' } });
+    fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+    const confirm = await screen.findByRole('button', { name: '确认建立直连' });
+    expect(screen.getByText(/当前档案.*原档案Q/)).toBeVisible();
+    expect(client.joinInvitation).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(onEventsChanged).toHaveBeenCalledWith(Q));
+    expect(onJoined).not.toHaveBeenCalled();
+    expect(client.joinInvitation).toHaveBeenCalledOnce();
+  });
+
+  it('keeps paired controls usable while inspection runs and discards diagnostic samples on leaving', async () => {
+    const client = peers();
+    const inspection = deferred<BetaInvitationPreview>();
+    client.inspectInvitation.mockReturnValueOnce(inspection.promise);
+    const snapshot = { ...status(Q), network_enabled: true, peers: [connected] };
+    client.status.mockResolvedValue(snapshot);
+    const renderProps = { ...props, peers: client, onJoined: vi.fn() };
+    const view = render(<BetaPeersPage {...renderProps}/>);
+    await screen.findByTestId('peer-topology');
+    const stream = () => screen.getByRole('switch', { name: '诊断流' });
+    expect(stream()).not.toBeChecked();
+    fireEvent.click(stream());
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '配对设备' }));
+      fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'secret-raw' } });
+      fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
+      fireEvent.click(screen.getByRole('button', { name: '返回设备' }));
+      expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: '复制同步诊断' })).toBeEnabled();
+      client.status.mockResolvedValue({ ...snapshot, peers: [{ ...connected,
+        connection_state: 'error', last_error_code: 'unrecognized-secret-code',
+      }] });
+      fireEvent.click(screen.getByRole('button', { name: '刷新同步状态' }));
+      const log = await screen.findByRole('log', { name: '同步诊断流' });
+      await waitFor(() => expect(log).toHaveTextContent('连接异常'));
+      expect(log).not.toHaveTextContent(/secret|192\.0\.2|远端设备|原档案Q|55555555-5555/);
+      view.rerender(<BetaPeersPage {...renderProps} visible={false}/>);
+      expect(screen.queryByRole('log')).not.toBeInTheDocument();
+      client.status.mockResolvedValue(snapshot);
+      view.rerender(<BetaPeersPage {...renderProps}/>);
+      expect(stream()).toBeChecked();
+      expect(await screen.findByRole('log')).not.toHaveTextContent('连接异常');
+      fireEvent.click(stream());
+      expect(screen.queryByRole('log')).not.toBeInTheDocument();
+      expect(client.setEnabled).not.toHaveBeenCalled();
+      expect(client.sync).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '配对设备' }));
+      expect(screen.getByLabelText('另一设备的完整邀请')).toHaveValue('secret-raw');
+    } finally {
+      localStorage.removeItem('exomind:beta:peer-diagnostic-stream');
+    }
+  });
+
   it('keeps a paired name visible offline without inventing a data confirmation',async()=>{
     const client=peers();
     client.status.mockResolvedValue({...status(Q),network_enabled:true,peers:[{
@@ -407,6 +862,7 @@ describe('Recovery for an already paired device', () => {
       client.greetAddress.mockResolvedValue({address:'192.0.2.1:43344',device_id:B,fingerprint_sha256:'b'.repeat(64),service_version:'v2',schema:11,effective_alias:'另一台平板'});
       render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
       expect(await screen.findByRole('heading',{name:'我的平板'})).toBeInTheDocument();
+      openPairing();
       fireEvent.change(screen.getByLabelText('按地址查找设备'),{target:{value:'192.0.2.1:43344'}});
       fireEvent.click(screen.getByRole('button',{name:'查找此地址'}));
       const answer=await screen.findByTestId('beta-greeting-result');
@@ -451,21 +907,23 @@ describe('Recovery for an already paired device', () => {
       { ...connected, device_id: P, effective_alias: '平板' },
     ] });
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()} copyText={copyText}/>);
-    const [a, b] = await screen.findAllByRole('button', { name: '立即同步' });
+    const [a, b] = await screen.findAllByRole('button', { name: /^立即同步 / });
     fireEvent.click(a);
-    expect(b).toBeEnabled();
+    expect(b).toHaveAttribute('aria-disabled', 'false');
     fireEvent.click(b);
     expect(screen.getAllByText('同步请求处理中')).toHaveLength(2);
     await act(async () => second.resolve());
-    expect(a).toBeDisabled();
-    expect(b).toBeEnabled();
+    expect(a).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(a);
+    expect(client.sync).toHaveBeenCalledTimes(2);
+    expect(b).toHaveAttribute('aria-disabled', 'false');
     fireEvent.click(screen.getAllByRole('button', { name: '复制同步诊断' })[0]);
     await screen.findByText('同步诊断已复制');
     const raw = copyText.mock.calls[0][0];
     expect(raw).not.toMatch(/private|debug/);
     expect(JSON.parse(raw).manual_request.result).toEqual('pending');
     await act(async () => first.resolve());
-    expect(a).toBeEnabled();
+    expect(a).toHaveAttribute('aria-disabled', 'false');
   });
 
   it('preserves the manual result when an automatic retry succeeds and lets the user copy manually', async () => {
@@ -505,7 +963,7 @@ describe('Recovery for an already paired device', () => {
     const client = peers();
     const answer = deferred<Awaited<ReturnType<typeof client.greetAddress>>>();
     client.greetAddress.mockReturnValueOnce(answer.promise);
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()}/>);
     const input = await screen.findByLabelText('按地址查找设备');
     const address = '192.0.2.10:43344';
     fireEvent.change(input, { target: { value: address } });
@@ -625,7 +1083,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
       profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),expires_at_ms:Date.now()+20_000,compatible:true,
       endpoints:[{endpoint:'10.0.0.2:43344',disposition:'reachable',elapsed_ms:12,error_code:null}],
     });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'opaque-secret'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     expect(await screen.findByText('邀请格式与签名有效。')).toBeInTheDocument();
@@ -646,7 +1104,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
         { endpoint: '198.51.100.2:43344', disposition: 'reachable', elapsed_ms: 10, error_code: null },
       ],
     });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async () => {})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async () => {})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'opaque-secret' } });
     fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
     await screen.findByText('加入「目标档案」');
@@ -667,7 +1125,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
         {endpoint:'127.0.0.1:43344',disposition:'skipped',elapsed_ms:0,error_code:'loopback_not_shareable'},
       ],
     });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'opaque-secret'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     expect(await screen.findByText(/10\.0\.0\.2:43344 · 地址不可达（timeout）/)).toBeInTheDocument();
@@ -689,7 +1147,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
       endpoints:[{endpoint:'10.0.0.2:43344',disposition:'reachable',elapsed_ms:1,error_code:null}],
     });
     client.joinInvitation.mockResolvedValueOnce({profile_id:P,peer_device_id:B,state:'pending'});
-    render(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={joined}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'opaque-secret'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     await screen.findByText('加入「目标档案」');
@@ -790,7 +1248,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
       profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),expires_at_ms:Date.now()+20_000,compatible:false,
       endpoints:[{endpoint:'10.0.0.2:43344',disposition:'reachable',elapsed_ms:1,error_code:null}],
     });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'opaque-secret'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     expect(await screen.findByText('邀请格式与签名有效。')).toBeInTheDocument();
@@ -803,7 +1261,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
     client.inspectInvitation.mockResolvedValueOnce({
       profile_id:P,profile_name:'目标档案',issuer_device_id:B,fingerprint_sha256:'a'.repeat(64),expires_at_ms:Date.now()-1,compatible:true,endpoints:[],
     });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'opaque-secret'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     expect(await screen.findByText('邀请结构有效，但已过期。')).toBeInTheDocument();
@@ -814,7 +1272,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
     client.joinInvitation.mockRejectedValueOnce(new BetaPeerJoinError('unreachable','加入尝试未建立连接',[
       {endpoint:'10.0.0.9:43344',disposition:'unreachable',elapsed_ms:2000,error_code:'timeout'},
     ]));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'opaque-secret'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     await screen.findByText('加入「目标档案」');
@@ -830,7 +1288,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
     client.joinInvitation.mockRejectedValueOnce(new BetaPeerJoinError('connection_lost', '加入确认中断', [
       { endpoint: '198.51.100.2:43344', disposition: 'attempted', elapsed_ms: 400, error_code: 'connection_lost' },
     ]));
-    render(<BetaPeersPage {...props} peers={client} copyText={copyText} onJoined={vi.fn(async () => {})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} copyText={copyText} onJoined={vi.fn(async () => {})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'opaque-secret' } });
     fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
     await screen.findByText('加入「目标档案」');
@@ -862,7 +1320,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
         join_evidence: 'ready_receipt',
       }],
     } : status(Q));
-    render(<BetaPeersPage {...props} peers={client} onJoined={joined} copyText={copyText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={joined} copyText={copyText}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'opaque-secret' } });
     fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认加入档案' }));
@@ -883,7 +1341,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
     const client = peers();
     client.joinInvitation.mockResolvedValueOnce({ profile_id: P, peer_device_id: B, state: 'ready' });
     const open = vi.fn(async (_profile: string) => {}).mockRejectedValueOnce(new Error('草稿未暂存'));
-    render(<BetaPeersPage {...props} peers={client} onJoined={open}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={open}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'one-use-secret' } });
     fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认加入档案' }));
@@ -899,7 +1357,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
   it('does not let a second inspection of the same text erase an accepted membership after a failed switch', async () => {
     const client = peers();
     client.joinInvitation.mockResolvedValueOnce({ profile_id: P, peer_device_id: B, state: 'ready' });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async () => { throw new Error('cannot switch'); })}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async () => { throw new Error('cannot switch'); })}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'), { target: { value: 'one-use' } });
     fireEvent.click(screen.getByRole('button', { name: '检查邀请' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认加入档案' }));
@@ -913,7 +1371,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
   it('ignores a late failed inspection after the invitation changes',async()=>{
     const client=peers();const pending=deferred<BetaInvitationPreview>();
     client.inspectInvitation.mockReturnValueOnce(pending.promise);
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const input=screen.getByLabelText('另一设备的完整邀请');
     fireEvent.change(input,{target:{value:'old-invitation'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
@@ -926,7 +1384,7 @@ describe('Invitation preview connectivity and membership labels',()=>{
   it('ignores a late failed join after the invitation changes',async()=>{
     const client=peers();const pending=deferred<BetaJoinResult>();
     client.joinInvitation.mockReturnValueOnce(pending.promise);
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const input=screen.getByLabelText('另一设备的完整邀请');
     fireEvent.change(input,{target:{value:'old-invitation'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
@@ -946,7 +1404,7 @@ describe('Nearby network scan',()=>{
     const client=peers();
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     client.scanNearby.mockResolvedValue(completed());
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     expect(await screen.findByText('暂未发现附近设备')).toBeInTheDocument();
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
@@ -970,7 +1428,7 @@ describe('Nearby network scan',()=>{
       peer_transport_count:1,
       peer_transport_candidates:[{address,fingerprint_sha256:'a'.repeat(64),service_version:'v2',device_id:B,effective_alias:'随身手机'}],
     }));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
@@ -996,7 +1454,7 @@ describe('Nearby network scan',()=>{
       peer_transport_count:1,
       peer_transport_candidates:[{address,fingerprint_sha256:'a'.repeat(64),service_version:'v2'}],
     }));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
@@ -1026,7 +1484,7 @@ describe('Nearby network scan',()=>{
     const address = '192.0.2.5:43344';
     client.scanNearby.mockResolvedValue(completed({ discovered_addresses: [address], peer_transport_count: 1,
       peer_transport_candidates: [{ address, fingerprint_sha256: 'b'.repeat(64), service_version: 'v2' }] }));
-    render(<BetaPeersPage {...props} peers={client} readClipboardText={async () => 'invitation'} onJoined={vi.fn()}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} readClipboardText={async () => 'invitation'} onJoined={vi.fn()}/>);
     const scan = screen.getByRole('button', { name: '扫描当前内网' });
     await waitFor(() => expect(scan).toBeEnabled());
     fireEvent.click(scan);
@@ -1040,28 +1498,32 @@ describe('Nearby network scan',()=>{
     await screen.findByRole('button', { name: '继续查证加入' });
     expect(client.joinInvitation).toHaveBeenCalledWith('invitation');
   });
-  it('exposes progress and a cancel action while scanning',async()=>{
+  it('offers identified devices while a slower scan is still cancellable',async()=>{
     const client=peers();
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     const pending=deferred<BetaNetworkScan>();
-    client.scanNearby.mockResolvedValue({scan_id:B,started_at_ms:1000,finished_at_ms:0,stage:'tcp_probe',scopes:[],attempted:3,discovered:0,skipped:2,cancelled:false,discovered_addresses:[],peer_transport_count:0,peer_transport_candidates:[]});
+    const address = '192.0.2.5:43344';
+    const partial = completed({scan_id:B,started_at_ms:1000,finished_at_ms:0,stage:'tcp_probe',scopes:[],attempted:3,discovered:1,skipped:2,cancelled:false,discovered_addresses:[address],peer_transport_count:1,
+      peer_transport_candidates:[{address, fingerprint_sha256:'a'.repeat(64),service_version:'v2'}]});
+    client.scanNearby.mockResolvedValue(partial);
     client.scanStatus.mockReturnValueOnce(pending.promise);
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
     expect(await screen.findByText(/正在扫描并识别 Beta Peer Transport · 已尝试 3 · 已跳过 2/)).toBeInTheDocument();
-    expect(screen.queryByText(/已发现 0/)).not.toBeInTheDocument();
-    expect(screen.getByText(/协议候选在扫描结束后汇总/)).toBeInTheDocument();
+    expect(screen.getByText(/已识别 1 个传输地址/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'使用地址'}));
+    expect(screen.getByTestId('beta-adopted-address')).toHaveTextContent(address);
     expect(screen.getByRole('button',{name:'取消扫描'})).toBeEnabled();
-    await act(async()=>{pending.resolve(completed({discovered_addresses:[],discovered:0}));await pending.promise;});
-    await waitFor(()=>expect(screen.getByText(/扫描结束/)).toBeInTheDocument());
+    await act(async()=>{pending.resolve({...partial,finished_at_ms:2000,stage:'complete'});await pending.promise;});
+    await waitFor(()=>expect(screen.getByText(/^扫描结束 ·/)).toBeInTheDocument());
   });
   it('failure offers retry, scope change, manual CIDR, EasyTier guidance and copy diagnostic',async()=>{
     const client=peers();const copyText=vi.fn(async()=>{});
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     client.scanNearby.mockRejectedValueOnce(new Error('扫描失败'));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
@@ -1081,7 +1543,7 @@ describe('Nearby network scan',()=>{
     client.status.mockResolvedValue({ ...status(Q), network_enabled: true });
     client.scanNearby.mockRejectedValueOnce(new Error('private_input 192.0.2.3:51012'));
     const copy = vi.fn(async (_text: string) => { throw new Error('clipboard secret'); });
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()} copyText={copy}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn()} copyText={copy}/>);
     const scan = screen.getByRole('button', { name: '扫描当前内网' });
     await waitFor(() => expect(scan).toBeEnabled());
     fireEvent.click(scan);
@@ -1095,7 +1557,7 @@ describe('Nearby network scan',()=>{
     const client=peers();const copyText=vi.fn(async()=>{throw new Error('clipboard denied');});
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     client.scanNearby.mockResolvedValue(completed());
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
@@ -1187,7 +1649,7 @@ describe('Nearby network scan',()=>{
     // come from the same set.
     const addresses=Array.from({length:70},(_,index)=>`192.168.1.${index+1}:43344`);
     client.scanNearby.mockResolvedValue(completed({attempted:70,discovered:70,discovered_addresses:addresses}));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
@@ -1201,19 +1663,19 @@ describe('Nearby network scan',()=>{
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     client.scanNearby.mockResolvedValue({scan_id:B,started_at_ms:1000,finished_at_ms:0,stage:'tcp_probe',scopes:[],attempted:0,discovered:0,skipped:0,cancelled:false,discovered_addresses:[],peer_transport_count:0,peer_transport_candidates:[]});
     client.scanStatus.mockRejectedValueOnce(new Error('读取失败')).mockResolvedValue(completed({discovered_addresses:[],discovered:0}));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
     expect(await screen.findByText(/后台扫描仍可能运行/)).toBeInTheDocument();
-    expect(await screen.findByText(/扫描结束/,undefined,{timeout:3000})).toBeInTheDocument();
+    expect(await screen.findByText(/^扫描结束 ·/,undefined,{timeout:3000})).toBeInTheDocument();
   });
   it('keeps a background scan actionable after persistent status failures',async()=>{
     const client=peers();
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     client.scanNearby.mockResolvedValue({scan_id:B,started_at_ms:1000,finished_at_ms:0,stage:'tcp_probe',scopes:[],attempted:0,discovered:0,skipped:0,cancelled:false,discovered_addresses:[],peer_transport_count:0,peer_transport_candidates:[]});
     client.scanStatus.mockRejectedValue(new Error('读取失败'));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
@@ -1229,7 +1691,7 @@ describe('Nearby network scan',()=>{
     const client=peers();
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     client.scanNearby.mockResolvedValue(completed({attempted:0,discovered:0,skipped:7,discovered_addresses:[]}));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
@@ -1241,7 +1703,7 @@ describe('Nearby network scan',()=>{
     client.status.mockResolvedValue({...status(Q),network_enabled:true});
     const pending=deferred<BetaNetworkScan>();
     client.scanNearby.mockReturnValueOnce(pending.promise);
-    const view=render(<BetaPeersPage {...props} profileId={P} profileName="P" peers={client} onJoined={vi.fn(async()=>{})}/>);
+    const view=renderPairing(<BetaPeersPage {...props} profileId={P} profileName="P" peers={client} onJoined={vi.fn(async()=>{})}/>);
     const scanButton=screen.getByRole('button',{name:'扫描当前内网'});
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
@@ -1259,7 +1721,7 @@ describe('A blocked pairing must offer a way out',()=>{
     // The Host answered "there is already a connection" — historically a dead
     // end with no control on screen that could clear it.
     client.joinInvitation.mockRejectedValue(new BetaPeerJoinError('membership_conflict','已有连接需要双方明确确认后重新授权',[]));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={copyText}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     await screen.findByText(/加入「目标档案」/);
@@ -1275,7 +1737,7 @@ describe('A blocked pairing must offer a way out',()=>{
   it('does not offer pairing recovery for an unrelated failure',async()=>{
     const client=peers();
     client.joinInvitation.mockRejectedValueOnce(new BetaPeerJoinError('unreachable','加入尝试未建立连接',[]));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     await screen.findByText(/加入「目标档案」/);
@@ -1290,7 +1752,7 @@ describe('A blocked pairing must offer a way out',()=>{
     // already-deleted pairing is still on disk. The page shows no device, so
     // "delete pairing" is unavailable and this button is the only way out.
     client.joinInvitation.mockRejectedValue(new BetaPeerJoinError('network_recovery_required','连接记录需要恢复，未清空原资料或授权',[]));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('另一设备的完整邀请'),{target:{value:'synthetic-invitation'}});
     fireEvent.click(screen.getByRole('button',{name:'检查邀请'}));
     await screen.findByText(/加入「目标档案」/);
@@ -1310,7 +1772,8 @@ describe('A blocked pairing must offer a way out',()=>{
 
   it('requires confirmation before clearing the current profile pairing data', async () => {
     const client = { ...peers(), clearPairings: vi.fn(async (_profileId: string) => {}) };
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.click(screen.getByText('配对恢复'));
     fireEvent.click(await screen.findByRole('button', {name: '清空本档案配对数据'}));
     const dialog = await screen.findByRole('dialog', {name: '清空本档案配对数据？'});
     expect(dialog).toHaveTextContent('原档案Q');
@@ -1337,7 +1800,7 @@ describe('A typed address reaches devices that broadcast cannot',()=>{
     client.greetAddress.mockResolvedValue({address,device_id:B,fingerprint_sha256:'b'.repeat(64),service_version:'v2',schema:11,effective_alias:'客厅电脑'});
     const sendInvitation=vi.fn(async()=>({invitation_text:'opaque-secret',invitation_id:B,expires_at_ms:2000,local_addresses:[]}));
     Object.assign(client,{sendInvitation});
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})} copyText={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('按地址查找设备'),{target:{value:address}});
     fireEvent.click(screen.getByRole('button',{name:'查找此地址'}));
     const result=await screen.findByTestId('beta-greeting-result');
@@ -1352,7 +1815,7 @@ describe('A typed address reaches devices that broadcast cannot',()=>{
   it('reports an address that does not answer instead of silently doing nothing',async()=>{
     const client=peers();
     client.greetAddress!.mockRejectedValue(new Error('连接超时'));
-    render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
     fireEvent.change(screen.getByLabelText('按地址查找设备'),{target:{value:'10.137.0.9:43344'}});
     fireEvent.click(screen.getByRole('button',{name:'查找此地址'}));
     expect(await screen.findByRole('alert')).toHaveTextContent('10.137.0.9:43344'.length ? '没有回答外心的设备身份' : '');
@@ -1363,7 +1826,7 @@ describe('A typed address reaches devices that broadcast cannot',()=>{
     const client=peers();
     const legacy={...client} as Partial<BetaPeersClient>;
     delete legacy.greetAddress;
-    render(<BetaPeersPage {...props} peers={legacy as BetaPeersClient} onJoined={vi.fn(async()=>{})}/>);
+    renderPairing(<BetaPeersPage {...props} peers={legacy as BetaPeersClient} onJoined={vi.fn(async()=>{})}/>);
     expect(screen.queryByTestId('beta-greet-address')).not.toBeInTheDocument();
   });
 });
@@ -1375,6 +1838,7 @@ describe('A pairing that is provable but incomplete',()=>{
       .mockRejectedValueOnce({ code: 'network_recovery_required', message: '配对记录自检未完成' })
       .mockResolvedValue([{ claim_id: 'c1a1a1a1-1111-4111-8111-111111111111', profile_id: Q, peer_device_id: B, can_rebuild: true }]);
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.click(await screen.findByRole('button', { name: /配对自检失败，前往恢复/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('配对记录自检未完成');
     fireEvent.click(screen.getByRole('button', { name: '重新自检配对' }));
     const card = await screen.findByTestId('beta-pairing-repairs');
@@ -1387,6 +1851,7 @@ describe('A pairing that is provable but incomplete',()=>{
     const claim='c1a1a1a1-1111-4111-8111-111111111111';
     client.pairingCheck!.mockResolvedValue([{claim_id:claim,profile_id:Q,peer_device_id:B,can_rebuild:true}]);
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.click(await screen.findByRole('button', { name: /条配对需要恢复/ }));
     const card=await screen.findByTestId('beta-pairing-repairs');
     // The label shortens the id on purpose; what matters is that the card names
     // the peer at all rather than showing an anonymous "a pairing".
@@ -1404,6 +1869,7 @@ describe('A pairing that is provable but incomplete',()=>{
     const claim='c2a2a2a2-2222-4222-8222-222222222222';
     client.pairingCheck!.mockResolvedValue([{claim_id:claim,profile_id:Q,peer_device_id:B,can_rebuild:false}]);
     render(<BetaPeersPage {...props} peers={client} onJoined={vi.fn(async()=>{})}/>);
+    fireEvent.click(await screen.findByRole('button', { name: /条配对需要恢复/ }));
     const card=await screen.findByTestId('beta-pairing-repairs');
     // Promising a rebuild the Host refused would strand the user on a button
     // that always fails.

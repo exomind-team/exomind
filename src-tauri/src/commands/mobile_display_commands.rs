@@ -19,6 +19,9 @@ pub async fn mobile_fullscreen_set(app: tauri::AppHandle, enabled: bool) -> Resu
         webview
             .with_webview(move |webview| {
                 webview.jni_handle().exec(move |env, activity, _| {
+                    if send.is_closed() {
+                        return;
+                    }
                     let result = env
                         .call_method(activity, "setExomindFullscreen", "(Z)V", &[enabled.into()])
                         .map(|_| ())

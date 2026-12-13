@@ -15,6 +15,7 @@ import { GUIDE, addTrace, renderTrace, type GuideStep, type GuideStepId, type Tr
 
 const DEVICE_A = '00000000-0000-4000-8000-00000000000a';
 const DEVICE_B = '00000000-0000-4000-8000-00000000000b';
+const SHARED_PROFILE = '00000000-0000-4000-8000-00000000c001';
 /** Default split: a wide panel next to a narrow one, which is the point —
  * both a desktop-shaped and a compact-shaped view are on screen at once. */
 const DEFAULT_SPLIT = 2 / 3;
@@ -22,6 +23,11 @@ const DEFAULT_SPLIT = 2 / 3;
 interface PanelBackend {
   profile: BetaMockProfile;
   device: MockPeerDevice;
+}
+
+function panelProfile(device: MockPeerDevice) {
+  const ids = [SHARED_PROFILE, device.self.id];
+  return createBetaMockProfile({ peers: device.client(), idFactory: () => ids.shift() ?? crypto.randomUUID() });
 }
 
 function buildBackends(): { a: PanelBackend; b: PanelBackend } {
@@ -40,8 +46,8 @@ function buildBackends(): { a: PanelBackend; b: PanelBackend } {
   // The page rejects a status read whose device/runtime ids differ from the
   // ones BetaApp bootstrapped. Create the profile first, then bind its ids to
   // the mock so `status()` echoes them.
-  const profileA = createBetaMockProfile({ peers: backendA.client() });
-  const profileB = createBetaMockProfile({ peers: backendB.client() });
+  const profileA = panelProfile(backendA);
+  const profileB = panelProfile(backendB);
   backendA.bindIdentity({ deviceId: profileA.deviceId, runtimeId: profileA.runtimeId, profileId: profileA.profileId });
   backendB.bindIdentity({ deviceId: profileB.deviceId, runtimeId: profileB.runtimeId, profileId: profileB.profileId });
   return { a: { profile: profileA, device: backendA }, b: { profile: profileB, device: backendB } };

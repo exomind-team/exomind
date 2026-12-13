@@ -1575,6 +1575,45 @@ async fn production_join_attempts_a_shareable_manual_dial_address() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invitation_probe_does_not_queue_a_working_address_behind_a_silent_one() {
+    let _discovery = crate::peers::test_discovery::lease().await;
+    let (_first_root, first, first_owner) = host();
+    let (_second_root, second, second_owner) = host();
+    let profile = ProfileId::new();
+    first.provision_profile(&first_owner, profile, "Inspect").unwrap();
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first_network = PeerNetwork::new(first.clone(), first_owner.clone()).unwrap();
+    first_network.set_enabled(true).await.unwrap();
+    let live = first_network.local_addresses().unwrap().into_iter().find(|addr| addr.ip().is_loopback()).unwrap();
+    let invitation = first.create_peer_invitation(&first_owner, &CreatePeerInvitation {
+        invitation_id: Uuid::new_v4(), profile_id: profile, capabilities: PeerCapabilities::FULL,
+        candidates: vec![silent.local_addr().unwrap(), live], ttl_seconds: 60,
+    }).unwrap().invitation.unwrap();
+    let network = PeerNetwork::new(second.clone(), second_owner.clone()).unwrap();
+    let responding = tokio::sync::Notify::new();
+    let observe = |event: PeerPairingProgress| {
+        if event.endpoint == live && event.stage == PeerPairingStage::Tls {
+            responding.notify_one();
+        }
+    };
+    let pin = PeerPin::from_sha256(&invitation.offer.issuer.fingerprint_sha256).unwrap();
+    let probe = network.probe_invitation_endpoints(&invitation, pin, true, &observe);
+    let (result, observed) = tokio::join!(
+        probe,
+        tokio::time::timeout(Duration::from_secs(1), responding.notified())
+    );
+    observed.expect("the next address should start before the silent TLS handshake times out");
+    let (reports, _) = result.unwrap();
+    assert_eq!(reports[0].error_code, Some("timeout"));
+    assert!(matches!(reports[1].disposition, InvitationEndpointDisposition::Reachable));
+    assert!(second.profiles(&second_owner).unwrap().is_empty());
+    assert!(second.peer_routes(&second_owner).unwrap().is_empty());
+    first_network.stop().await.unwrap();
+    stopped(first).await;
+    stopped(second).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invitation_inspection_is_bounded_to_tls_identity_without_membership_side_effects() {
     let _discovery = crate::peers::test_discovery::lease().await;
     let (_ra, issuer, issuer_owner) = host();
@@ -1954,10 +1993,19 @@ async fn join_deadline_after_ready_does_not_replay_the_invitation() {
     link.serve(first, &a, &oa);
     link.stall_after_ready(claim);
     let network = PeerNetwork::new(b.clone(), ob.clone()).unwrap();
+    let observations = Mutex::new(Vec::new());
     let (failure, reports) = network
-        .join_with_route_diagnosed(&invite, claim, Some(first))
+        .join_with_progress(&invite, claim, Some(first), |event| {
+            observations.lock().unwrap().push(event);
+        })
         .await
         .unwrap_err();
+    let events = observations.into_inner().unwrap();
+    assert!(events.iter().all(|event| event.index == 1 && event.total == 2 && event.endpoint == first));
+    assert_eq!(events.iter().map(|event| event.stage).collect::<Vec<_>>(), [
+        PeerPairingStage::Dial, PeerPairingStage::Tls, PeerPairingStage::Service,
+        PeerPairingStage::Claim, PeerPairingStage::Confirm, PeerPairingStage::Saving, PeerPairingStage::Saved,
+    ]);
     assert_eq!(
         b.peer_join_status(&ob, claim).unwrap().state,
         PeerJoinState::Ready
@@ -2688,6 +2736,96 @@ async fn discovery_is_only_a_ttl_hint_until_pinned_service_promotes_it_and_keeps
     drop(previous);
     stopped(a).await;
     stopped(b).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_sync_reports_the_bound_attempt_and_actual_endpoint_ordinal() {
+    let _discovery = crate::peers::test_discovery::lease().await;
+    let (_first_root, first, first_owner) = host();
+    let (_second_root, second, second_owner) = host();
+    let profile = pair_hosts(&first, &first_owner, &second, &second_owner).await;
+    let network = PeerNetwork::new(first.clone(), first_owner.clone()).unwrap();
+    network.set_enabled(true).await.unwrap();
+    let mut listener = second.listen_peer_transport(
+        &second_owner, "127.0.0.1:0".parse().unwrap(), transport_options(),
+    ).await.unwrap();
+    let route = Route { profile, device: second.device_id, endpoints: vec![listener.addr()] };
+    let worker = network.worker();
+    let generation = network.shared.lock().unwrap().generation;
+    let task = tokio::spawn(async move {
+        worker.attempt(route, PeerCancellation::new(), generation, SyncTrigger::Manual).await
+    });
+    let channel = listener.accept(PeerCancellation::new()).await.unwrap();
+    assert!(!channel.read_frame().await.unwrap().is_empty());
+    let report = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+    let attempt = &report["last_outbound_attempt"];
+    assert!(attempt["attempt_id"].as_str().is_some());
+    assert_eq!(attempt["endpoint_index"], 1);
+    assert_eq!(attempt["endpoint_count"], 1);
+    assert_eq!(attempt["current_stage"], "sync");
+    assert_eq!(report["failure_count"], 0);
+    let attempt_id = Uuid::parse_str(attempt["attempt_id"].as_str().unwrap()).unwrap();
+    assert!(!network.cancel_sync(profile, second.device_id, Uuid::new_v4()).unwrap());
+    assert!(!network.cancel_sync(ProfileId::new(), second.device_id, attempt_id).unwrap());
+    assert!(!network.cancel_sync(profile, DeviceId::new(), attempt_id).unwrap());
+    assert!(network.cancel_sync(profile, second.device_id, attempt_id).unwrap());
+    let finished = tokio::time::timeout(Duration::from_secs(3), task).await.unwrap().unwrap();
+    assert!(matches!(finished, Err(HostError::PeerCancelled)));
+    assert!(!network.cancel_sync(profile, second.device_id, attempt_id).unwrap());
+    let view = network.status(profile).unwrap();
+    assert!(view.network_enabled);
+    let updated = serde_json::to_value(&view.peers[0]).unwrap();
+    assert_eq!(updated["last_outbound_attempt"]["outcome"], "interrupted");
+    assert_eq!(updated["last_outbound_attempt"]["endpoint_index"], serde_json::Value::Null);
+    assert!(updated["retry_after_ms"].as_u64().is_some_and(|time| time <= 30000));
+    assert_eq!(updated["member_state"], "ready");
+    drop((listener, channel));
+    network.stop().await.unwrap();
+    stopped(first).await;
+    stopped(second).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_address_edits_are_fenced_by_the_pairing_and_order() {
+    let (_first_root, first, first_owner) = host();
+    let (_second_root, second, second_owner) = host();
+    let profile = pair_hosts(&first, &first_owner, &second, &second_owner).await;
+    let network = PeerNetwork::new(first.clone(), first_owner.clone()).unwrap();
+    let endpoints = vec!["192.0.2.100:43344".parse().unwrap(), "192.0.2.2:43363".parse().unwrap()];
+    {
+        let mut state = first.active_state().unwrap();
+        let auth = &mut state.resources.as_mut().unwrap().persistence.auth;
+        let transaction = auth.transaction().unwrap();
+        crate::peers::network_store::save_route(&transaction, &Route {
+            profile, device: second.device_id, endpoints: endpoints.clone(),
+        }).unwrap();
+        transaction.commit().unwrap();
+    }
+    let view = serde_json::to_value(&network.status(profile).unwrap().peers[0]).unwrap();
+    assert_eq!(view["route_revision"].as_str().map(str::len), Some(64));
+    let revision = view["route_revision"].as_str().unwrap();
+    let generation = view["member_generation"].as_u64().unwrap();
+    let edit = |address, action, expected| network.set_route_preference(
+        profile, second.device_id, generation, address, action, expected,
+    );
+    edit(endpoints[1], PeerRouteAction::Prefer, revision).unwrap();
+    assert!(matches!(
+        edit(endpoints[1], PeerRouteAction::Remove, revision),
+        Err(HostError::PeerMemberGenerationStale)
+    ));
+    let reordered = network.status(profile).unwrap().peers.remove(0);
+    assert_eq!(reordered.endpoints[0], endpoints[1].to_string());
+    edit(endpoints[0], PeerRouteAction::Remove, reordered.route_revision.as_deref().unwrap()).unwrap();
+    let remaining = network.status(profile).unwrap().peers.remove(0);
+    assert_eq!(remaining.endpoints, vec![endpoints[1].to_string()]);
+    assert!(matches!(
+        edit(endpoints[1], PeerRouteAction::Remove, remaining.route_revision.as_deref().unwrap()),
+        Err(HostError::InvalidRequest)
+    ));
+    let reopened = PeerNetwork::new(first.clone(), first_owner.clone()).unwrap();
+    assert_eq!(reopened.status(profile).unwrap().peers[0].endpoints, remaining.endpoints);
+    stopped(first).await;
+    stopped(second).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3718,23 +3856,61 @@ mod scan {
     async fn cancelled_probe_never_publishes_late_candidates() {
         let scan_id = Uuid::new_v4();
         let started = now();
-        let progress = std::sync::Mutex::new(initial_result(scan_id, started));
+        let progress = std::sync::Mutex::new(ScanState {
+            active_id: Some(scan_id),
+            result: Some(initial_result(scan_id, started)),
+            ..ScanState::default()
+        });
         let cancel = PeerCancellation::new();
         cancel.cancel();
-        let result = run_scan_probe(
+        run_scan_probe(
             scan_id,
-            started,
-            SCAN_SERVICE_PORT,
-            &[request("manual", "manual", Ipv4Addr::new(127, 0, 0, 0), 30)],
-            &HashSet::new(),
+            0,
+            vec!["127.0.0.1:43344".parse().unwrap()],
             &cancel,
             &progress,
         )
         .await;
+        let result = progress.lock().unwrap().snapshot(scan_id).unwrap();
         assert!(result.cancelled);
         assert_eq!(result.attempted, 0);
         assert_eq!(result.discovered, 0);
         assert!(result.finished_at_ms > 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_scan_exposes_identified_peer_before_slow_handshake_finishes() {
+        let _discovery = crate::peers::test_discovery::lease().await;
+        let (_root, host, owner) = super::host();
+        let network = PeerNetwork::new(host.clone(), owner).unwrap();
+        network.set_enabled(true).await.unwrap();
+        let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fast = super::loopback(&network);
+        let scope = request("isolated", "manual", Ipv4Addr::new(192, 0, 2, 0), 30);
+        let scan = network.launch_scan(&[scope], vec![slow.local_addr().unwrap(), fast], 2).unwrap();
+        let (stalled, _) = tokio::time::timeout(Duration::from_secs(2), slow.accept()).await.unwrap().unwrap();
+        let live = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let snapshot = network.scan_status(scan.scan_id).unwrap();
+                if snapshot.peer_transport_count > 0 || snapshot.finished_at_ms > 0 {
+                    break snapshot;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("a slow endpoint hid a completed handshake");
+        assert_eq!(live.finished_at_ms, 0);
+        assert_eq!((live.attempted, live.discovered, live.skipped), (2, 1, 2));
+        assert_eq!(live.peer_transport_candidates[0].address, fast.to_string());
+        assert_eq!(live.discovered_addresses, [fast.to_string()]);
+        let cancelling = network.scan_cancel(scan.scan_id).unwrap();
+        assert_eq!(cancelling.stage, "cancelling");
+        let terminal = wait_scan(&network, scan.scan_id).await;
+        assert!(terminal.cancelled);
+        assert_eq!(terminal.discovered_addresses, live.discovered_addresses);
+        drop(stalled);
+        network.stop().await.unwrap();
+        drop(network);
+        super::stopped(host).await;
     }
 
     async fn wait_scan(network: &PeerNetwork, id: Uuid) -> NetworkScanResult {

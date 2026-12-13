@@ -139,7 +139,7 @@ impl BetaHost {
         claim_id: Uuid,
         channel: PeerChannel,
     ) -> Result<PeerJoinStatus, HostError> {
-        self.join_peer_profile_over_transport_with_candidates(owner, invitation, claim_id, channel)
+        self.join_peer_profile_over_transport_with_candidates(owner, invitation, claim_id, channel, |_| {})
             .await
             .map(|(status, _)| status)
     }
@@ -150,6 +150,7 @@ impl BetaHost {
         invitation: &PeerInvitation,
         claim_id: Uuid,
         channel: PeerChannel,
+        report: impl Fn(super::PeerPairingStage) + Send + Sync,
     ) -> Result<
         (
             PeerJoinStatus,
@@ -178,6 +179,7 @@ impl BetaHost {
                 host.prepare_peer_join(&owner, &invitation, claim_id)
             })
             .await?;
+            report(super::PeerPairingStage::Claim);
             send(&channel, &Request::Claim { claim }).await?;
             let receipt = match read(&channel).await? {
                 Response::Claimed { receipt } => receipt,
@@ -188,6 +190,7 @@ impl BetaHost {
                 host.accept_peer_claim_verified(channel, &receipt)
             })
             .await?;
+            report(super::PeerPairingStage::Confirm);
             send(
                 &channel,
                 &Request::Confirm {
@@ -205,6 +208,7 @@ impl BetaHost {
         .await
         .map_err(|_| HostError::PeerTimeout)??;
         let acknowledgement = ready.acknowledgement()?;
+        report(super::PeerPairingStage::Saving);
         let status = step(self, &channel, move |host, channel| {
             let status = host.finish_peer_join_verified(channel, &ready)?;
             host.observe_join_alias(channel, &status, alias.as_ref());
@@ -213,6 +217,7 @@ impl BetaHost {
         .await?;
         // After the commit, a lost acknowledgement is not a failed dial. Do
         // not run the whole join again against another candidate in this case.
+        report(super::PeerPairingStage::Saved);
         let confirmation_error = |error| match error {
             HostError::PeerTransportUnavailable | HostError::PeerTimeout => {
                 HostError::PeerJoinConfirmationLost

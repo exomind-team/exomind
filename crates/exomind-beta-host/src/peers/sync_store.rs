@@ -195,6 +195,33 @@ fn current(
         _ => Err(HostError::PeerSyncRecoveryRequired),
     }
 }
+pub(super) fn profile_confirmations(
+    connection: &Connection,
+    profile: exomind_core::ProfileId,
+) -> Result<std::collections::HashMap<(DeviceId, DeviceId, Uuid), OriginCursor>, HostError> {
+    let mut query = connection.prepare(
+        "SELECT target_device, origin_device, origin_epoch, ack_seq, ack_hash
+         FROM peer_sync_ack WHERE profile_id=?1 AND ack_seq IS NOT NULL LIMIT ?2"
+    ).map_err(unavailable)?;
+    let mut rows = query.query(params![profile.to_string(), MAX_STREAMS + 1]).map_err(unavailable)?;
+    let mut result = std::collections::HashMap::new();
+    while let Some(row) = rows.next().map_err(unavailable)? {
+        let target = row.get::<_,String>(0).map_err(recovery)?.parse().map_err(recovery)?;
+        let source = row.get::<_,String>(1).map_err(recovery)?.parse().map_err(recovery)?;
+        let epoch = row.get::<_,String>(2).map_err(recovery)?.parse().map_err(recovery)?;
+        let cursor = OriginCursor {
+            seq: row.get(3).map_err(recovery)?,
+            hash: row.get(4).map_err(recovery)?,
+        };
+        if result.len() >= MAX_STREAMS as usize || !valid_cursor(&cursor)
+            || result.insert((target, source, epoch), cursor).is_some()
+        {
+            return Err(HostError::PeerSyncRecoveryRequired);
+        }
+    }
+    Ok(result)
+}
+
 pub(super) fn load(
     connection: &Connection,
     key: &OutgoingAckKey,

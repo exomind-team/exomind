@@ -85,39 +85,42 @@ fn valid_cursor(cursor: &OriginCursor) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn qualify_source(
+fn source_allowed(
     resources: &Resources,
     profile: ProfileId,
     source: &DeviceIdentityInfo,
-) -> Result<(), HostError> {
+) -> Result<bool, HostError> {
+    let reader = resources.core.local_human(profile)?;
+    if resources.core.origin_provenance_key(&reader, profile, source.device_id)?
+        .is_some_and(|stored| stored != key(source))
+    {
+        return Err(HostError::PeerMembershipDenied);
+    }
     if let Some(member) =
         membership_store::member(&resources.persistence.auth, profile, source.device_id)?
     {
+        if member.record.pin != source.fingerprint_sha256 {
+            return Err(HostError::PeerMembershipDenied);
+        }
         if member.record.revoked
-            || member.record.state != PeerJoinState::Ready
             || !member.record.capabilities.append_facts
-            || member.record.pin != source.fingerprint_sha256
+            || (member.record.state != PeerJoinState::Ready
+                && !super::membership::initial_link_pending(
+                    &resources.persistence.auth,
+                    resources.core.device_id(),
+                    &member,
+                )?)
         {
-            return Err(HostError::PeerMembershipDenied);
+            return Ok(false);
         }
     }
-    let reader = resources.core.local_human(profile)?;
-    if let Some(stored) =
-        resources
-            .core
-            .origin_provenance_key(&reader, profile, source.device_id)?
-    {
-        if stored != key(source) {
-            return Err(HostError::PeerMembershipDenied);
-        }
-    }
-    Ok(())
+    Ok(true)
 }
 fn qualify_offer(
     resources: &Resources,
     member: &PeerMember,
     offer: &SourceOffer,
-) -> Result<VerifiedOriginContext, HostError> {
+) -> Result<Option<VerifiedOriginContext>, HostError> {
     if offer.origin.profile_id != member.profile_id
         || offer.origin.restoration_epoch.is_nil()
         || offer.origin.device_id != offer.source.device_id
@@ -137,14 +140,20 @@ fn qualify_offer(
         &endorsement_message(offer)?,
         &offer.endorsement,
     )?;
-    qualify_source(resources, member.profile_id, &offer.source)?;
-    Ok(resources.core.trusted_verified_origin_context(
+    let context = resources.core.trusted_verified_origin_context(
         member.profile_id,
         member.device_id,
         &offer.origin,
         member.generation,
         key(&offer.source),
-    )?)
+    )?;
+    if !source_allowed(resources, member.profile_id, &offer.source)? {
+        if offer.source.device_id == member.device_id {
+            return Err(HostError::PeerMembershipDenied);
+        }
+        return Ok(None);
+    }
+    Ok(Some(context))
 }
 fn qualify_local_offer(
     resources: &Resources,
@@ -167,7 +176,9 @@ fn qualify_local_offer(
         &endorsement_message(offer)?,
         &offer.endorsement,
     )?;
-    qualify_source(resources, member.profile_id, &offer.source)?;
+    if !source_allowed(resources, member.profile_id, &offer.source)? {
+        return Err(HostError::PeerMembershipDenied);
+    }
     let reader = resources.core.local_human(member.profile_id)?;
     if offer.origin.device_id == identity.info.device_id {
         if offer.source != identity.info
@@ -329,14 +340,10 @@ impl BetaHost {
                         catalog.unavailable.push(snapshot);
                         continue;
                     };
-                    if matches!(
-                        qualify_source(resources, member.profile_id, &source),
-                        Err(HostError::PeerMembershipDenied)
-                    ) {
+                    if !source_allowed(resources, member.profile_id, &source)? {
                         catalog.unavailable.push(snapshot);
                         continue;
                     }
-                    qualify_source(resources, member.profile_id, &source)?;
                     let mut offer = SourceOffer {
                         origin: snapshot.origin,
                         materialized_head: snapshot.head,
@@ -357,14 +364,16 @@ impl BetaHost {
         channel: &PeerChannel,
         scope: &PeerProfileScope,
         offer: &SourceOffer,
-    ) -> Result<ReceivePosition, HostError> {
+    ) -> Result<Option<ReceivePosition>, HostError> {
         self.with_peer_resources(
             channel,
             scope,
             PeerOperation::ReceiveHistory,
             |resources, member| {
-                let context = qualify_offer(resources, member, offer)?;
-                Ok(resources.core.verified_origin_receive_state(&context)?)
+                let Some(context) = qualify_offer(resources, member, offer)? else {
+                    return Ok(None);
+                };
+                Ok(Some(resources.core.verified_origin_receive_state(&context)?))
             },
         )
     }
@@ -380,7 +389,8 @@ impl BetaHost {
             scope,
             PeerOperation::ReceiveHistory,
             |resources, member| {
-                let context = qualify_offer(resources, member, offer)?;
+                let context = qualify_offer(resources, member, offer)?
+                    .ok_or(HostError::PeerMembershipDenied)?;
                 if signed.page.through != offer.available_head {
                     return Err(HostError::InvalidRequest);
                 }

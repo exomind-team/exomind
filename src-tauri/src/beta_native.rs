@@ -581,6 +581,15 @@ async fn work<T: Send + 'static>(
 }
 
 #[tauri::command]
+async fn beta_native_ready(window: WebviewWindow) -> Result<bool, Failure> {
+    let Some(state) = window.try_state::<Arc<NativeState>>() else {
+        return Ok(false);
+    };
+    trusted_window(&window, state.inner())?;
+    Ok(!state.closing.load(Ordering::Acquire))
+}
+
+#[tauri::command]
 async fn beta_status(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
@@ -1468,6 +1477,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            beta_native_ready,
             original_lifecycle::beta_original_lifecycle_status,
             original_lifecycle::beta_original_lifecycle_capabilities,
             original_lifecycle::beta_apply_original_lifecycle,
@@ -1505,8 +1515,11 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             peer_commands::beta_peer_inspect_invitation,
             peer_commands::beta_peer_join_invitation,
             peer_commands::beta_peer_sync,
+            peer_commands::beta_peer_sync_cancel,
+            peer_commands::beta_peer_set_route_preference,
             peer_commands::beta_peer_revoke,
             peer_commands::beta_peer_remove_member,
+            peer_commands::beta_peer_cancel_pending,
             peer_commands::beta_peer_forget_pairing,
             peer_commands::beta_peer_clear_profile_pairings,
             peer_commands::beta_peer_pairing_check,

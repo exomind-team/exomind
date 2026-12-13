@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BetaApp } from './beta/BetaApp';
+import { BetaNativeStartup } from './beta/BetaNativeStartup';
 import { BetaDisplayWarning } from './beta/BetaDisplayWarning';
 import { useMobileDisplayWarning } from './beta/use-mobile-display-warning';
 import { initializeBetaUuid } from './beta/initialization';
@@ -76,7 +77,7 @@ try {
       bindingSource: 'persisted-settings',
     });
   }
-  root.render(<React.StrictMode><BetaEntry /></React.StrictMode>);
+  root.render(<React.StrictMode><BetaNativeStartup bypass={mockMode}><BetaEntry /></BetaNativeStartup></React.StrictMode>);
 } catch (failure) {
   root.render(<main className="flex h-full items-center justify-center bg-page p-5 dark:bg-page-dark"><p role="alert" className="text-destructive">{errorMessage(failure)}</p></main>);
 }

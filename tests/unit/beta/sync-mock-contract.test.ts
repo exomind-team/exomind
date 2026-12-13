@@ -123,6 +123,27 @@ describe('mock implements the shipping BetaPeersClient contract', () => {
     expect((await recipient.status('p')).peers).toHaveLength(0);
   });
 
+  it('ties the offer, signed preview and repeated join results to the issuing profile', async () => {
+    const pair = mock();
+    const original = '00000000-0000-4000-8000-000000000031';
+    const other = '00000000-0000-4000-8000-000000000032';
+    pair.a.bindIdentity({ profileId: original, deviceId: pair.a.self.id, runtimeId: 'runtime-a' });
+    pair.b.bindIdentity({ profileId: other, deviceId: pair.b.self.id, runtimeId: 'runtime-b' });
+    const sender = pair.clientA();
+    const receiver = pair.clientB();
+    const [candidate] = await sender.nearbyCandidates();
+    const offer = await sender.sendInvitation!(original, candidate.device_id, candidate.fingerprint_sha256, candidate.addresses[0]);
+    const [row] = await receiver.receivedInvitations!();
+    expect(row.profile_id).toBe(original);
+    const accepted = await receiver.acceptReceivedInvitation!(row.invitation_id);
+    expect(accepted.invitation_text).toBe(offer.invitation_text);
+    const preview = await receiver.inspectInvitation(accepted.invitation_text);
+    expect(preview).toMatchObject({ profile_id: original, issuer_device_id: pair.a.self.id, fingerprint_sha256: row.sender_fingerprint_sha256 });
+    expect((await receiver.status(other)).peers).toHaveLength(0);
+    expect((await receiver.joinInvitation(accepted.invitation_text)).profile_id).toBe(original);
+    expect((await receiver.joinInvitation(accepted.invitation_text)).profile_id).toBe(original);
+  });
+
   it('a delivery to a mismatched fingerprint is refused before anything is queued', async () => {
     const pair = mock();
     const sender = pair.clientA();

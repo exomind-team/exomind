@@ -242,7 +242,7 @@ describe('Beta build request validation', () => {
 
   it('validates the exact current Beta config file through the immutable request identity', () => {
     const request = resolveBetaBuildRequest(dispatchInput({
-      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta41' },
+      dispatchInputs: { ...candidateRequest, expected_version: '0.6.0-beta42' },
     }));
     const config = JSON.parse(readFileSync(resolve('src-tauri/tauri.beta.conf.json'), 'utf8')) as unknown;
     expect(validateBetaCandidateIdentity(request, CANDIDATE_SHA, config)).toBeUndefined();
@@ -394,6 +394,7 @@ describe('Beta build request validation', () => {
   it.each([
     ['0.6.0-beta40', 6040],
     ['0.6.0-beta41', 6041],
+    ['0.6.0-beta42', 6042],
   ] as const)('accepts %s only with Android versionCode %i and rejects adjacent codes', (version, expectedCode) => {
     const request = resolveBetaBuildRequest(dispatchInput({
       dispatchInputs: { ...candidateRequest, expected_version: version },

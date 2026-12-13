@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, Copy, Crosshair, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { errorMessage } from './drafts';
@@ -38,6 +38,8 @@ export function PeerAddressList({
   copyText,
   onDial,
   onSync,
+  onRoute,
+  routeRevision,
   syncDisabled = false,
 }: {
   peerDeviceId: string;
@@ -51,9 +53,13 @@ export function PeerAddressList({
   /** Hand this address to the join flow as the dial address. */
   onDial?: (address: string) => void;
   onSync?: (address: string) => void;
+  onRoute?: (address: string, action: 'prefer' | 'remove') => void;
+  routeRevision?: string | null;
   syncDisabled?: boolean;
 }) {
-  const [probing, setProbing] = useState<string | null>(null);
+  const [probing, setProbing] = useState<ReadonlySet<string>>(new Set());
+  const [remove, setRemove] = useState<{ address: string; revision: string } | null>(null);
+  const copyRevision = useRef(0);
   const [results, setResults] = useState<Record<string, ProbeResult>>({});
   const [copied, setCopied] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -62,9 +68,17 @@ export function PeerAddressList({
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
 
   async function probe(address: string) {
-    if (!peers || probing) return;
+    if (!peers || probing.has(address)) return;
+    function begin() { setProbing(previous => new Set(previous).add(address)); }
+    function end() {
+      setProbing(previous => {
+        const next = new Set(previous);
+        next.delete(address);
+        return next;
+      });
+    }
     if (peers.greetAddress) {
-      setProbing(address);
+      begin();
       try {
         const greeting = await peers.greetAddress(address);
         const matches = greeting.device_id === peerDeviceId
@@ -79,7 +93,7 @@ export function PeerAddressList({
           ok: false, text: errorMessage(failure), at: Date.now(),
         } }));
       } finally {
-        setProbing(null);
+        end();
       }
       return;
     }
@@ -99,7 +113,7 @@ export function PeerAddressList({
       }));
       return;
     }
-    setProbing(address);
+    begin();
     try {
       const scan = await peers.scanNearby({ scopeIds: [], manualCidrs: [cidr] });
       const at = Date.now();
@@ -117,19 +131,21 @@ export function PeerAddressList({
     } catch (failure) {
       setResults(current => ({ ...current, [address]: { ok: false, text: errorMessage(failure), at: Date.now() } }));
     } finally {
-      setProbing(null);
+      end();
     }
   }
 
   async function copy(address: string) {
     if (!copyText) return;
+    const revision = ++copyRevision.current;
     setCopied(null);
     setCopyError(null);
     try {
       await copyText(address);
-      setCopied(address);
+      if (copyRevision.current === revision) setCopied(address);
     } catch {
       // Copying only confirms on real success; a failure must not look done.
+      if (copyRevision.current !== revision) return;
       setCopied(null);
       setCopyError('剪贴板不可用，请手动选择地址或重试');
     }
@@ -139,16 +155,18 @@ export function PeerAddressList({
   if (addresses.length === 0) return null;
   return <div className="space-y-1" data-testid={`peer-addresses-${peerDeviceId}`}>
     <p className="text-xs font-medium text-secondary">候选地址（每条可单独探测）</p>
+    {onRoute && addresses.length === 1 && <p className="text-xs text-muted">保留最后一个地址。要换址，请先用其他地址成功同步。</p>}
     <ul className="space-y-1" aria-label="候选地址">
       {shown.map(address => {
         const result = results[address];
-        return <li key={address} className="flex flex-wrap items-center gap-2 text-xs">
+        return <li key={address} className="peer-address">
           <code className="min-w-0 select-text break-all font-mono">{address}</code>
           <span className="rounded bg-surface px-1.5 py-0.5 text-muted">{source ? SOURCE_LABEL[source] : '已保存 · 来源未记录'}</span>
-          <Button variant="ghost" size="sm" className="min-h-9 px-2" disabled={disabled || !!probing}
+          <div className="peer-address-actions">
+          <Button variant="ghost" size="sm" className="min-h-9 px-2" disabled={disabled || probing.has(address)}
             aria-label={`探测 ${address}`} onClick={() => void probe(address)}>
             <Crosshair size={12} aria-hidden="true"/>
-            {probing === address ? '探测中…' : '探测'}
+            {probing.has(address) ? '探测中…' : '探测'}
           </Button>
           {copyText && <Button variant="ghost" size="sm" className="h-6 px-2" disabled={disabled}
             aria-label={`复制地址 ${address}`} onClick={() => void copy(address)}>
@@ -159,7 +177,7 @@ export function PeerAddressList({
             aria-label={`用 ${address} 作为拨号地址`} onClick={() => onDial(address)}>
             填入拨号
           </Button>}
-          {onSync && <Button variant="ghost" size="sm" className="min-h-9 px-2" disabled={disabled || syncDisabled || !!probing}
+          {onSync && <Button variant="ghost" size="sm" className="min-h-9 px-2" disabled={disabled || syncDisabled || probing.has(address)}
             aria-label={`用 ${address} 同步`} onClick={() => onSync(address)}>
             用此地址同步
           </Button>}
@@ -168,7 +186,24 @@ export function PeerAddressList({
             onClick={() => setHidden(current => new Set(current).add(address))}>
             <EyeOff size={12} aria-hidden="true"/>隐藏
           </Button>
-          {result && <span role="status" className={result.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-secondary'}>
+          {onRoute && routeRevision && <>
+            <Button variant="ghost" size="sm" aria-label={`优先使用 ${address}`} disabled={disabled || syncDisabled}
+              onClick={() => onRoute(address, 'prefer')}>设为首选</Button>
+            <Button variant="ghost" size="sm" aria-label={`移除地址 ${address}`} disabled={disabled || syncDisabled || addresses.length === 1}
+              onClick={() => setRemove({ address, revision: routeRevision })}>移除地址</Button>
+          </>}
+          </div>
+          {remove?.address === address && remove.revision !== routeRevision &&
+            <p role="status">候选地址已变化，请核对当前顺序后重新选择。</p>}
+          {onRoute && addresses.length > 1 && remove?.address === address && remove.revision === routeRevision && <div className="peer-evidence">
+            <p>从本机保存的候选中移除 {address}，保留配对和已有记录。设备重新公布地址后仍可能再次发现。</p>
+            <div className="peer-actions">
+              <Button variant="outline" size="sm" onClick={() => setRemove(null)}>取消</Button>
+              <Button variant="destructive" size="sm" disabled={disabled || syncDisabled}
+                onClick={() => { setRemove(null); onRoute(address, 'remove'); }}>确认移除地址</Button>
+            </div>
+          </div>}
+          {result && <span role="status" className={result.ok ? 'peer-checked' : 'text-secondary'}>
             {result.ok ? '✓ ' : '· '}{result.text}
             <span className="text-muted"> · {new Date(result.at).toLocaleTimeString()}</span>
           </span>}

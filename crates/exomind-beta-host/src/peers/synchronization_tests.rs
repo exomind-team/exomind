@@ -372,7 +372,7 @@ async fn relayed_source_requires_current_carrier_endorsement_fixed_key_and_no_re
         .unwrap();
     assert!(matches!(
         r.a.peer_source_cursor(&s, &sender, reverse),
-        Err(error) if error.is_membership_denial()
+        Ok(None)
     ));
     assert_eq!(facts(&r.a, r.p).len(), 3);
     let a = third
@@ -1136,6 +1136,7 @@ async fn an_in_flight_old_cursor_is_not_a_reset_after_a_concurrent_session_advan
         .unwrap();
     let old_position = old_io
         .domain(|c| r.a.peer_source_cursor(c, &scope, source))
+        .unwrap()
         .unwrap();
     assert_eq!(old_position.data.seq, 0);
     let (c, s) = connect(&r.a, &r.oa, &r.b, &r.ob, &mut listening).await;
