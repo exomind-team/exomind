@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-`dev-0.6` 的日用基线为 **β41**（`58013d26`）。**β42** 源码纳入同档案直连、第三来源隔离、设备名、同步页重构与 Android 启动检查。升级验收保留原档案和现有配对。[β42 反例与源码验证](plans/2026-12-13-beta42-sync.md#实现与反例) · [实机验收顺序](plans/2026-12-13-beta42-sync.md#实机验收顺序) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md) · [β41 制品与现场](plans/2026-12-11-beta40-easytier-device-validation.md#β41-三端首次恢复)
+**β42 已可验收**。应用源码 `5754035c`，构建请求 `c969268b`，Android versionCode `6042`。[四平台构建 #50](https://github.com/exomind-team/exomind/actions/runs/49081722956) 和[源码合同 #157](https://github.com/exomind-team/exomind/actions/runs/49081470791) 通过。Windows 隔离重启、两种 APK 身份及签名已核对。日用基线仍为 **β41**（`58013d26`）。原档案覆盖升级时保留现有配对。[β42 制品与验证边界](plans/2026-12-13-beta42-sync.md#候选制品) · [实机验收顺序](plans/2026-12-13-beta42-sync.md#实机验收顺序) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md) · [β41 现场](plans/2026-12-11-beta40-easytier-device-validation.md#β41-三端首次恢复)
 
 ## 候选与验收入口
 
