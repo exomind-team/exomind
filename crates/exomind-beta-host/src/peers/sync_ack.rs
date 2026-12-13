@@ -10,6 +10,44 @@ use crate::{BetaHost, HostError};
 use exomind_core::{DEFAULT_ORIGIN_PAGE_BYTES, OriginCursor, OriginIdentity, OriginPageQuery};
 
 impl BetaHost {
+    pub fn event_receivers(
+        &self,
+        owner: &crate::Session,
+        profile: exomind_core::ProfileId,
+        event: exomind_core::EventId,
+    ) -> Result<Vec<exomind_core::DeviceId>, HostError> {
+        let state = self.active_state()?;
+        self.owner(owner)?;
+        let resources = crate::resources(&state)?;
+        let core = &resources.core;
+        let reader = core.local_human(profile)?;
+        let (origin, position) = core
+            .event_origin_position(&reader, profile, event)?
+            .ok_or(HostError::NotFound)?;
+        let auth = &resources.persistence.auth;
+        super::membership_store::validate(auth)?;
+        let confirmations = sync_store::profile_confirmations(auth, profile)?;
+        let mut confirmed = Vec::new();
+        for stored in super::membership_store::profile_members(auth, profile)? {
+            let member = stored.record;
+            if member.revoked
+                || member.state != super::PeerJoinState::Ready
+                || member.device_id == self.device_id
+                || member.device_id == origin.device_id
+            {
+                continue;
+            }
+            let key = (member.device_id, origin.device_id, origin.restoration_epoch);
+            if let Some(cursor) = confirmations.get(&key)
+                && cursor.seq >= position
+            {
+                core.verify_origin_checkpoint(&reader, &origin, cursor)?;
+                confirmed.push(member.device_id);
+            }
+        }
+        Ok(confirmed)
+    }
+
     pub(super) fn peer_ack_baseline(
         &self,
         channel: &PeerChannel,

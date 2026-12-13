@@ -11,6 +11,9 @@ use std::collections::HashSet;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[path = "handoff_tests.rs"]
+mod handoff_tests;
+
 struct Replica {
     root: TempDir,
     host: Arc<BetaHost>,
@@ -1479,6 +1482,13 @@ async fn a_restarted_replica_supplies_the_photo_after_its_author_goes_offline() 
     let original_id = original.original_id;
     let event = phone.capture(profile, "Photo from the phone", vec![original]);
     assert!(
+        phone
+            .host
+            .event_receivers(&phone.owner, profile, event)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
         sync(&desktop, &phone, profile)
             .await
             .local_missing_originals
@@ -1489,6 +1499,13 @@ async fn a_restarted_replica_supplies_the_photo_after_its_author_goes_offline() 
             .local_missing_originals
     );
     assert_eq!(tablet.facts(profile), HashSet::from([event]));
+    assert_eq!(
+        desktop
+            .host
+            .event_receivers(&desktop.owner, profile, event)
+            .unwrap(),
+        vec![tablet.host.device_id]
+    );
     assert!(
         tablet
             .original_bytes(profile, original_id, bytes.len())
@@ -1505,6 +1522,14 @@ async fn a_restarted_replica_supplies_the_photo_after_its_author_goes_offline() 
         Some(bytes.clone())
     );
     wait_for_automatic_original(&tablet, &desktop, profile, original_id, &bytes).await;
+    let unseen = desktop.record(profile, "Not yet delivered");
+    assert!(
+        desktop
+            .host
+            .event_receivers(&desktop.owner, profile, unseen)
+            .unwrap()
+            .is_empty()
+    );
     desktop.stop().await;
     tablet.restart_at("192.0.2.103:43344").await;
     assert_eq!(tablet.facts(profile), HashSet::from([event]));

@@ -21,7 +21,11 @@ import { BetaMessageActions, BetaMessageReferenceLinks } from './BetaMessageActi
 import { stripBetaMessageReferencesForDisplay, type BetaMessageReferenceSource, type BetaMessageReferenceIdentity, type BetaMessageReference } from './message-references';
 import type { CitationSource, CitationSelection } from './citation-selection';
 import type { CitationDisplayMode } from './citation-display';
+import type { HandoffEntry } from './BetaHandoffPanel';
+import { handoffLabels, parseHandoff } from './handoff';
 interface BetaTimelineItemRowProps {
+  distinguishMembers?: boolean;
+  onHandoff?: (entry: HandoffEntry) => void;
   onReply: (source: BetaMessageReferenceSource) => void;
   onAnnotate?: (source: CitationSource, selection?: CitationSelection) => void;
   selection?: CitationSelection | null;
@@ -91,7 +95,7 @@ export function BetaTimelineItemRow({
   dateMode,
   recordsActive,
   deviceLabel,
-  onReply, onAnnotate, selection, citationMode = 'inline', citationSourceLabel,
+  onReply, onAnnotate, onHandoff, distinguishMembers, selection, citationMode = 'inline', citationSourceLabel,
   onCorrect,
   onOpenReference,
   sourceLabel,
@@ -105,6 +109,9 @@ export function BetaTimelineItemRow({
   const [messageActionsExpanded, setMessageActionsExpanded] = useState(false);
   const [belowTarget, setBelowTarget] = useState<HTMLDivElement | null>(null);
   const capture = item.kind === 'capture' ? item.record : null;
+  const handoff = capture && onHandoff ? parseHandoff(capture) : null;
+  const openHandoff = capture && onHandoff ? () => onHandoff(handoff
+    ? { root: handoff.root ?? capture.event_id } : { source: capture }) : undefined;
   const timeblock = item.kind === 'timeblock' ? item.record : null;
   const agent = capture && capture.author_kind !== 'human' ? betaAgentIdentity(capture.author_id) : null;
   const rowStyle = agent ? ({ '--agent-hue': agent.hue } as CSSProperties) : undefined;
@@ -150,6 +157,7 @@ export function BetaTimelineItemRow({
       eventId={item.record.event_id}
       align={capture?.author_kind === 'human' ? 'end' : 'start'}
       onReply={onReply}
+      onHandoff={openHandoff} hasHandoff={!!handoff}
       onAnnotate={onAnnotate && actionContent.trim() ? () => onAnnotate(citationSource, selected) : undefined}
       hasSelection={!!selected}
       onCorrect={capture && onCorrect ? () => onCorrect(capture) : undefined}
@@ -172,7 +180,9 @@ export function BetaTimelineItemRow({
   const captureAfterBubble = capture && (citationMode === 'below' || !!capture.tags?.length || (!journal && !!capture.originals?.length))
     ? <div className={`mt-1 flex max-w-full flex-col gap-1 ${capture.author_kind === 'human' ? 'items-end' : 'items-start'}`}>
       {citationMode === 'below' && <div ref={setBelowTarget} className="max-w-full empty:hidden" />}
-      <MessageTags tags={capture.tags ?? []} align={capture.author_kind === 'human' ? 'end' : 'start'} />
+      {handoff ? <button type="button" onClick={openHandoff} className="rounded-lg border border-border-card px-2 py-1 text-xs text-secondary">
+        交接 · {handoffLabels[handoff.action]} ↗</button>
+        : <MessageTags tags={capture.tags ?? []} align={capture.author_kind === 'human' ? 'end' : 'start'} />}
       {!journal && !!capture.originals?.length && (
         <OriginalDownloads
           client={client}
@@ -187,6 +197,7 @@ export function BetaTimelineItemRow({
 
   if (item.kind === 'capture') {
     const event = item.record;
+    const member = (distinguishMembers || !!handoff) && event.author_kind === 'human' && event.device_id !== deviceId;
     return (
       <ChatMessageRowView
         eventId={event.event_id}
@@ -199,7 +210,7 @@ export function BetaTimelineItemRow({
         located={located}
         avatar={journal
           ? <div className={`beta-now-who ${event.author_kind === 'human' ? 'me' : ''}`} aria-hidden="true">
-            {event.author_kind === 'human' ? '我' : agent?.initial}
+            {event.author_kind === 'human' ? (member ? '人' : '我') : agent?.initial}
           </div>
           : <Avatar className={`${event.author_kind === 'human' ? '' : 'mt-0.5 '}h-8 w-8 shrink-0`}>
             <AvatarFallback className={event.author_kind === 'human'
@@ -210,8 +221,8 @@ export function BetaTimelineItemRow({
           </Avatar>}
         metadata={journal ? <>
           {event.author_kind === 'human'
-            ? <span className="beta-now-name">我 · {deviceLabel(event.device_id)}</span>
-            : <span className="beta-now-name">{agent?.name}</span>}
+            ? <span className="beta-now-name">{member ? '成员' : '我'} · {deviceLabel(event.device_id)}{member ? ` · ${event.author_id.slice(0, 8)}` : ''}</span>
+            : <span className="beta-now-name">{agent?.name}{distinguishMembers ? ` · ${deviceLabel(event.device_id)} · ${event.author_id.slice(0, 8)}` : ''}</span>}
           <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />
         </> : <>
           <span className="text-muted">{deviceLabel(event.device_id)}</span>

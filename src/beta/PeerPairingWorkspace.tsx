@@ -439,6 +439,7 @@ export function PeerPairingWorkspace(props: WorkspaceProps) {
       <h2><Send/>邀请另一设备</h2>
       <div className="peer-group">
         <p>邀请对方访问「{profileName}」。生成后自动复制，仅交给要配对的设备。</p>
+        <p>配对后可同步这份档案的历史与原件。与他人协作请先新建独立档案，切勿发送个人档案的邀请。</p>
         <Button variant="outline" size="sm" disabled={!!outbox.busy} onClick={() => void outbox.issue({ kind: 'create' })}>
           {outbox.busy === 'create' ? '正在生成…' : '生成邀请'}
         </Button>

@@ -48,6 +48,7 @@ mod originals;
 mod originals_http;
 mod peers;
 mod record_organization;
+pub use record_organization::ProfileWriter;
 pub use peers::{
     ApprovePeerInvitationReplacement, CreatePeerInvitation, DEFAULT_ORIGINAL_AUTO_BYTES,
     DeviceIdentityInfo, EnvironmentAliasSource, EnvironmentAliasView, IssuedPeerInvitation,

@@ -1409,6 +1409,7 @@ dependencies = [
  "clipboard-win",
  "enigo",
  "exomind-android-clipboard",
+ "exomind-android-dictation",
  "exomind-android-keep-awake",
  "exomind-android-keepalive",
  "exomind-android-share-handoff",
@@ -1446,6 +1447,15 @@ dependencies = [
 
 [[package]]
 name = "exomind-android-clipboard"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
+name = "exomind-android-dictation"
 version = "0.1.0"
 dependencies = [
  "serde",

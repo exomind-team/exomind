@@ -46,6 +46,8 @@ Wait/bundle 的 HTTP 回归已通过并提交。接入信息、授权 UI 与真�
 
 ## 接口与回归
 
+需要在共享档案中以 Agent 自身署名参与交接时，先查[写入身份和交接记录格式](beta-handoffs.md#授权与接口)。`agent_note` 可以按授权追加记录，观察者和摘要角色不获得普通写入权。收到交接不自动执行外部命令。
+
 Host 的 `grant_management` 负责按档案筛选、固定 ID 签发和撤销。
 Native `beta_grant_*` 命令负责可信窗口、关闭态、vault 材料所有权与接入 JSON 的系统剪贴板交付。
 Settings 默认只显示「管理 Agent 授权」入口，打开后才读取列表。显隐只关闭观察，材料由

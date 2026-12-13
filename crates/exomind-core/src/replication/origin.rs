@@ -384,6 +384,45 @@ impl Core {
         Ok(inventory)
     }
 
+    pub fn event_origin_position(
+        &self,
+        context: &WriterContext,
+        profile: ProfileId,
+        event: EventId,
+    ) -> Result<Option<(OriginIdentity, u64)>, CoreError> {
+        self.check_scope(context, profile)?;
+        let connection = self.connection()?;
+        let row: Option<(String, String, u64, String)> = connection
+            .query_row(
+                "SELECT origin_device, restoration_epoch, origin_seq, chain_hash
+                 FROM origin_entries WHERE profile_id=?1 AND event_id=?2",
+                params![profile.to_string(), event.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((device, epoch, seq, digest)) = row else {
+            return Ok(None);
+        };
+        let origin = OriginIdentity {
+            profile_id: profile,
+            device_id: device.parse().map_err(|_| CoreError::RecoveryRequired)?,
+            restoration_epoch: epoch.parse().map_err(|_| CoreError::RecoveryRequired)?,
+        };
+        verify_endpoint(&connection, &origin, seq, &digest)?;
+        Ok(Some((origin, seq)))
+    }
+
+    pub fn verify_origin_checkpoint(
+        &self,
+        context: &WriterContext,
+        origin: &OriginIdentity,
+        checkpoint: &OriginCursor,
+    ) -> Result<(), CoreError> {
+        self.check_scope(context, origin.profile_id)?;
+        let connection = self.connection()?;
+        verify_endpoint(&connection, origin, checkpoint.seq, &checkpoint.hash)
+    }
+
     pub fn replication_identity(
         &self,
         context: &WriterContext,

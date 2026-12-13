@@ -1,0 +1,8 @@
+[
+  { "action": "offer", "body": "校对共享说明", "writer": "issuer" },
+  { "action": "receive", "body": "签收", "writer": "recipient" },
+  { "action": "claim", "body": "认领", "writer": "recipient" },
+  { "action": "start", "body": "开始处理", "writer": "recipient" },
+  { "action": "return", "body": "已核对，补充了日期", "writer": "recipient" },
+  { "action": "accept", "body": "验收通过", "writer": "issuer" }
+]

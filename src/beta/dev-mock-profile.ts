@@ -439,6 +439,16 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
   const originals: BetaOriginalClient = createMemoryOriginalsClient(idToFind => profiles.has(idToFind), seededOriginals);
   const client: BetaClient = {
     serviceScope: `dev-mock-profile:${runtimeId}`,
+    handoffs: {
+      async writer(requestedProfileId) {
+        profileFor(requestedProfileId);
+        return { profile_id: requestedProfileId, device_id: deviceId, author_kind: 'human', author_id: deviceId };
+      },
+      async page(requestedProfileId, query, tag) {
+        const selected = eventList(requestedProfileId).filter(event => event.tags.includes(tag));
+        return clone(pageBounds(selected, query, latestSeq()));
+      },
+    },
     originals,
     timeblocks,
     timelinePage: async (requestedProfileId, query) => pageTimeline(requestedProfileId, query),

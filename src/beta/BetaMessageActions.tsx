@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ChevronDown, Copy, Link2, PencilLine, Reply, X } from 'lucide-react';
+import { ChevronDown, Copy, Inbox, Link2, PencilLine, Reply, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BetaCaptureMarkdown } from './BetaCaptureMarkdown';
 import type { UserRangeSelection } from './user-range-export-client';
@@ -59,6 +59,8 @@ export interface BetaMessageActionsProps {
   eventId: string;
   align: 'start' | 'end';
   onReply?: (source: BetaMessageReferenceSource) => void;
+  onHandoff?: () => void;
+  hasHandoff?: boolean;
   onAnnotate?: () => void;
   hasSelection?: boolean;
   referenceLabel?: string;
@@ -138,7 +140,7 @@ export function BetaMessageActions({
   profileId,
   eventId,
   align,
-  onReply, onAnnotate, hasSelection = false,
+  onReply, onAnnotate, onHandoff, hasHandoff, hasSelection = false,
   referenceLabel,
   referenceMetadata,
   onCorrect,
@@ -293,6 +295,9 @@ export function BetaMessageActions({
         ) : null}
         {onAnnotate && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
           onMouseDown={event => event.preventDefault()} onClick={() => { setExpanded(false); onAnnotate(); }}><PencilLine aria-hidden="true" />批注</Button>}
+        {onHandoff && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
+          aria-label={hasHandoff ? '查看交接详情' : '交接这条记录'}
+          onClick={() => { setExpanded(false); onHandoff(); }}><Inbox aria-hidden="true"/>{hasHandoff ? '查看交接' : '交接'}</Button>}
         {onCorrect ? (
           <Button
             type="button"

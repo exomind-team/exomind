@@ -268,6 +268,12 @@ pub struct WriterContext {
     author_kind: AuthorKind,
 }
 
+impl WriterContext {
+    pub fn attribution(&self) -> (DeviceId, uuid::Uuid, AuthorKind) {
+        (self.device_id, self.author_id, self.author_kind)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Durability {

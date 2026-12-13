@@ -18,6 +18,7 @@ export interface BetaCitationEditorHandle {
   getSelection(): DraftSelection;
   setSelectionRange(start: number, end: number): void;
   insertText(text: string): boolean;
+  insertAtCaret(text: string): boolean;
   insertCitation(marker: string): boolean;
 }
 
@@ -166,6 +167,7 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
     getSelection: selection,
     setSelectionRange: (start, end) => select({ start, end }),
     insertText: replace,
+    insertAtCaret: text => replace(text, caret(selection().start)),
     insertCitation(marker) {
       const { start } = selection();
       const draft = model.current.slice(0, start) + marker + model.current.slice(start);

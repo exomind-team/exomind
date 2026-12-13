@@ -6,7 +6,7 @@
 
 | 用途 | 阅读材料 |
 |---|---|
-| β44 当下与设置 | [拍照、相册、回复、设置定位和离线交接](2026-12-13-beta44-capture.md) |
+| β44 当下与设置 | [日用与协作修订路线图](2026-12-14-beta44-daily-collaboration.md) · [首包的拍照、相册、回复、设置定位和离线交接](2026-12-13-beta44-capture.md) |
 | β43 空闲工作与真实重档案 | [三端联调和调度边界](2026-12-13-beta43-idle.md) · [可复跑的压力和功耗验收](../development/beta-heavy-profile-performance.md) |
 | β42 同档案直连与同步页 | [设计、工作顺序与验收矩阵](2026-12-13-beta42-sync.md) · [多端路线图](2026-12-13-beta-sync-roadmap.md) |
 | β27 第一轮收束与实测 | [可测构建 #31、实测清单与暂停](2026-11-25-beta27-round1-closeout.md) · [整体包与 β28 计划](2026-11-25-beta-iteration-after-user-review.md) |

@@ -6,6 +6,8 @@ import { PanelsTopLeft, X } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
 import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { BetaComposerRow } from './BetaComposerRow';
+import { BetaDictation } from './BetaDictation';
+import { BetaHandoffPanel, type HandoffEntry } from './BetaHandoffPanel';
 import { BetaCitationEditor, type BetaCitationEditorHandle } from './BetaCitationEditor';
 import { BetaCitationAnnotation, type AnnotationTarget } from './BetaCitationAnnotation';
 import { citationFromSource, currentCitationSelection, replyCitation, selectionOffsets, type CitationSelection, type CitationSource } from './citation-selection';
@@ -75,7 +77,7 @@ import { BetaAudioRecordingController } from './beta-audio-recording';
 import { BetaAudioRecorder } from './BetaAudioRecorder';
 import { BetaCaptureTagsEditor, BetaRecordCorrectionDialog, BetaRecordTagFilter } from './BetaRecordOrganization';
 import { BetaRecordCorrectionOwner } from './record-correction-owner';
-import { DeviceAliases, DeviceNameSource, useBetaDeviceNames, useWorkspaceDeviceAliases } from './device-names';
+import { DeviceAliases, DeviceNameSource, useBetaDeviceNames, useCollaborationNames, useWorkspaceDeviceAliases } from './device-names';
 import { BetaMessageLocationBoundary, BetaMessageReferenceDraft, type BetaMessageLocationNotice } from './BetaMessageActions';
 import { locateBetaMessageReference } from './beta-message-locator';
 import { buildBetaMessageReferenceUri, removeBetaMessageReference } from './message-references';
@@ -573,6 +575,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const [page, setPage] = useState<BetaTimelinePage | null>(null);
   const deviceAliases = useWorkspaceDeviceAliases(deviceId, status.runtime_id ?? '', profileId, recordsActive, page?.highwater);
   const deviceNames = useBetaDeviceNames(deviceId, deviceAliases);
+  const distinguishMembers = useCollaborationNames(deviceId, profileId);
   const [timelineMode, setTimelineMode] = useState<'browse' | 'select-export'>('browse');  const pageRef=useRef(page);pageRef.current=page;
   const pageOwner=useRef<BetaTimelinePageOwner>({client,profileId,query:'',tag:'',mode:'all',from_ms:null,to_ms:null});
   const tagReturnView=useRef<TagReturnView|null>(null);
@@ -809,6 +812,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   }
   const draft = drafts.drafts[profileId];
   const editorRef = useRef<BetaCitationEditorHandle>(null);
+  const [dictating, setDictating] = useState(false);
+  const [handoffEntry, setHandoffEntry] = useState<HandoffEntry | null>(null);
+  useEffect(() => { if (!visible) setDictating(false); }, [visible]);
   const citationMode = useCitationMode();
   const [annotation, setAnnotation] = useState<AnnotationTarget | null>(null);
   const [selection, setSelection] = useState<CitationSelection | null>(null);
@@ -839,7 +845,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     const item = pageRef.current?.items.find(entry => entry.record.profile_id === identity.profileId && entry.record.event_id === identity.eventId)
       ?? (messageLocation?.item?.record.event_id === identity.eventId && messageLocation.item.record.profile_id === identity.profileId ? messageLocation.item : undefined);
     if (!item) return undefined;
-    const name = item.kind === 'capture' ? (item.record.author_kind === 'human' ? '我' : 'Agent 记录') :
+    const humanName = item.kind === 'capture' && distinguishMembers && item.record.device_id !== deviceId
+      ? `成员 · ${deviceNames.label(item.record.device_id)} · ${item.record.author_id.slice(0, 8)}` : '我';
+    const name = item.kind === 'capture' ? (item.record.author_kind === 'human' ? humanName : 'Agent 记录') :
       item.kind === 'timeblock' ? '时间块' : '回顾';
     return name + ' · ' + new Date(item.record.occurred_at_ms).toLocaleString();
   }
@@ -1112,6 +1120,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       deviceId={deviceId} revision={revision} now={now} dateMode={mode} recordsActive={recordsActive}
       selection={selection} citationMode={citationMode} citationSourceLabel={citationLabel}
       onReply={source => appendCitation(replyCitation(source))} onAnnotate={requestAnnotation}
+      onHandoff={client.handoffs ? setHandoffEntry : undefined}
+      distinguishMembers={distinguishMembers}
       deviceLabel={deviceNames.label} onOpenReference={openMessageReference} rangeExport={rangeExportActions}
       exportMode={timelineMode === 'select-export'}
       located={located}
@@ -1298,6 +1308,18 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     {annotation && <BetaCitationAnnotation target={annotation} onClose={() => { setAnnotation(null);
       requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
       onInsert={(range, comment) => appendCitation(citationFromSource(annotation.source, ...range, comment))} />}
+    {handoffEntry && visible && <BetaHandoffPanel client={client} profile={profileId} profileName={profileName}
+      device={deviceId} runtime={status.runtime_id ?? ''} highwater={page?.highwater} journal={intentJournal} entry={handoffEntry}
+      onClose={() => setHandoffEntry(null)} onCommitted={() => setRevision(value => value + 1)}
+      onProfiles={() => { setHandoffEntry(null); onOpenProfileDialog(); }}
+      onPeers={() => { setHandoffEntry(null); onOpenSync(); }}
+      onSettings={() => { setHandoffEntry(null); onOpenSettings(); }}
+      onLocate={eventId => { void openMessageReference({ profileId, eventId }); }}/>}
+    {dictating && visible && <BetaDictation key={profileId} profileName={profileName}
+      onClose={() => setDictating(false)} onInsert={text => {
+        if (!alive.current || !editorRef.current?.insertAtCaret(text)) throw new Error('草稿暂不可编辑');
+        requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({ preventScroll: true }); });
+      }}/>}
     <BetaComposerRow
       variant="journal"
       editor={<BetaCitationEditor ref={editorRef} value={draft?.text ?? ''} sendMode={inputSendMode}
@@ -1342,6 +1364,12 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       onSend={submitAndRestoreComposerFocus}
       onAttachmentClick={client.originals ? () => {void chooseFiles();} : undefined}
       onImages={client.originals ? images => { void controller.addFiles(profileId, images).catch(dropError); } : undefined}
+      onHandoff={client.handoffs ? () => setHandoffEntry({}) : undefined}
+      onDictate={() => {
+        const phase = audioRecorder.snapshot().phase;
+        if (phase !== 'idle' && phase !== 'failed') { setError('请先处理当前原声录音，再启动听写。'); return; }
+        setDictating(true);
+      }}
       sendDisabled={((!draft?.text.trim() && !draft?.files?.length) && !canQueueClipboardPreSend) || busy || (clipboardBusy&&!canQueueClipboardPreSend) || !!preparingPreSendCurrent || !!drafts.persistenceError}
       beforeControls={<>
        {shareHandoffs&&(shareQueue.handoffs.length>0||shareQueue.loading||shareQueue.error)&&<BetaShareHandoffInbox

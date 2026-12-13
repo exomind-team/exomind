@@ -795,6 +795,37 @@ async fn beta_provision_profile(
 }
 
 #[tauri::command]
+async fn beta_event_receivers(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    event_id: exomind_core::EventId,
+) -> Result<Vec<exomind_core::DeviceId>, Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state
+            .host
+            .event_receivers(&state.owner, profile_id, event_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn beta_profile_writer(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+) -> Result<exomind_beta_host::ProfileWriter, Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state
+            .host
+            .profile_writer(&state.human(profile_id)?, profile_id)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn beta_capture(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
@@ -1338,6 +1369,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(exomind_android_clipboard::init())
+        .plugin(exomind_android_dictation::init())
         .plugin(exomind_android_timeblock_end_alert::init())
         .plugin(exomind_android_share_handoff::init())
         .plugin(exomind_android_keepalive::init())
@@ -1585,6 +1617,8 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             attachments::beta_cancel_attachment_work,
             beta_provision_profile,
             beta_capture,
+            beta_profile_writer,
+            beta_event_receivers,
             beta_events_page,
             records::beta_events_page_with_tag,
             records::beta_record_correction,

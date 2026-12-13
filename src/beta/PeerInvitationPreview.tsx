@@ -125,6 +125,7 @@ export function PeerInvitationPreview({
         : intent.resume ? '继续原申请，核对双方的确认结果。'
         : intent.existing ? '确认后允许这台设备直接交换此档案的记录。'
         : '确认加入后才会建立或替换档案授权。'}</dd></div>
+      <div><dt>共享范围</dt><dd>按本次授权交换该档案的历史与原件。本机其他档案、Agent 凭据和个人身份不会随邀请转交。</dd></div>
     </dl>
     {expired && !applied && <p role="alert" className="text-destructive">邀请结构有效，但已过期。</p>}
     {reports.length ? <div>

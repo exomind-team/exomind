@@ -471,6 +471,21 @@ struct QueryParameters {
     tag: Option<String>,
 }
 
+async fn profile_writer(
+    State(host): State<Arc<BetaHost>>,
+    headers: HeaderMap,
+    profile: Result<Path<ProfileId>, PathRejection>,
+) -> Result<Json<crate::ProfileWriter>, HostError> {
+    let token = bearer(&headers)?;
+    let Path(profile) = profile.map_err(|_| HostError::InvalidRequest)?;
+    Ok(Json(
+        work(host, move |host| {
+            host.profile_writer(&host.authenticate(&token)?, profile)
+        })
+        .await?,
+    ))
+}
+
 async fn events(
     State(host): State<Arc<BetaHost>>,
     headers: HeaderMap,
@@ -630,6 +645,7 @@ fn router(host: Arc<BetaHost>, authorities: Vec<String>, frontend_origins: Vec<S
         .route("/beta/v1/grants/:id", delete(revoke))
         .route("/beta/v1/capture", post(capture))
         .route("/beta/v1/profiles/:profile/events", get(events))
+        .route("/beta/v1/profiles/:profile/writer", get(profile_writer))
         .route(
             "/beta/v1/profiles/:profile/corrections",
             get(corrections).post(correct),

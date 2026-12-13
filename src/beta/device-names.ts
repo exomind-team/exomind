@@ -5,6 +5,32 @@ const PREFIX='exomind:beta:device-names:';
 const CHANGE='exomind:beta:device-name-changed';
 type Names=Readonly<Record<string,string>>;
 const emptyAliases: ReadonlyMap<string, string> = new Map();
+export function collaborationNames(device: string, profile: string) {
+  const key = `exomind:beta:member-labels:${JSON.stringify([device, profile])}`;
+  const get = () => {
+    try { return localStorage.getItem(key) === 'members'; }
+    catch { return false; }
+  };
+  return {
+    get,
+    set(enabled: boolean) {
+      if (!profile || !device) throw new Error('请先打开档案');
+      localStorage.setItem(key, enabled ? 'members' : 'personal');
+      window.dispatchEvent(new Event(key));
+    },
+    subscribe(listener: (enabled: boolean) => void) {
+      const changed = () => listener(get());
+      const storage = (event: StorageEvent) => { if (event.key === key || !event.key) changed(); };
+      window.addEventListener(key, changed);
+      window.addEventListener('storage', storage);
+      return () => { window.removeEventListener(key, changed); window.removeEventListener('storage', storage); };
+    },
+  };
+}
+export function useCollaborationNames(device: string, profile: string) {
+  const option = useMemo(() => collaborationNames(device, profile), [device, profile]);
+  return useSyncExternalStore(option.subscribe, option.get, () => false);
+}
 export const DeviceNameSource = createContext<BetaPeersClient | null>(null);
 export const DeviceAliases = createContext(emptyAliases);
 

@@ -50,6 +50,8 @@ on:
       - 'tests/unit/beta/**'
       - 'tests/visual/sync-product-demo.spec.ts'
       - 'tests/visual/beta-composer-media.spec.ts'
+      - 'tests/visual/beta-daily-handoff.spec.ts'
+      - 'crates/exomind-android-dictation/**'
       - 'tests/visual/timer-quick-start.spec.ts'
       - 'tests/visual/playwright.sync-demo.config.ts'
       - 'package.json'
@@ -87,8 +89,14 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1 | tee peer-recovery.log
-          grep -Eq '^test result: ok\. 15 passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Eq '^test result: ok\. 17 passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Fq 'handoff_round_trip_preserves_writers_across_non_overlapping_connections ... ok' peer-recovery.log
+          grep -Fq 'independent_device_approval_trial_binds_applicant_scope_and_policy_epoch ... ok' peer-recovery.log
           grep -Fq 'a_restarted_replica_supplies_the_photo_after_its_author_goes_offline ... ok' peer-recovery.log
+          cargo test --locked -p exomind-beta-host --test profile_writer -- --test-threads=1 | tee peer-writer.log
+          grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' peer-writer.log
+          grep -Fq 'http_writer_exposes_only_the_authorized_public_attribution ... ok' peer-writer.log
+          grep -Fq 'writer_matches_persisted_attribution_and_cannot_outlive_the_grant ... ok' peer-writer.log
           cargo test --locked -p exomind-beta-host --lib peers::pairing::tests::losing_join_completion_keeps_the_dialed_route_with_ready_membership -- --exact | tee peer-join-interruption.log
           grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' peer-join-interruption.log
           cargo test --locked -p exomind-beta-host --lib -- --test-threads=1 message_budget_is_not_cut_short_by_the_tls_handshake_budget an_unavailable_remote_service_does_not_prove_a_local_database_error | tee peer-evidence.log

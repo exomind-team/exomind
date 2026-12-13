@@ -15,6 +15,7 @@ import type {SummaryClient} from './summary-types';
 import {nativeTimelineEventReader,webTimelineEventReader} from './timeline-event-client';
 import { nativeCorrectionSourceReader, webCorrectionSourceReader } from './correction-source-client';
 import { nativeRecordOrganizationClient, webRecordOrganizationClient } from './record-organization-client';
+import { validHandoffId, type HandoffActor } from './handoff';
 import type { BetaCorrectionEntry, BetaRecordOrganizationClient } from './record-organization-client';
 import { nativeOriginalAutoDiagnostics, type BetaOriginalAutoDiagnosticsClient } from './original-auto-diagnostics';
 import { createProfileArchiveClient, type ProfileArchiveClient } from './profile-archive-client';
@@ -72,6 +73,11 @@ export interface BetaClient {
   originals?: BetaOriginalClient;
   timeblocks?: BetaTimeblockClient;
   recordOrganization?: BetaRecordOrganizationClient;
+  handoffs?: {
+    writer(profileId: string): Promise<HandoffActor & { profile_id: string }>;
+    receivers?(profileId: string, eventId: string): Promise<string[]>;
+    page: BetaRecordOrganizationClient['eventsPageWithTag'];
+  };
   timelinePage?(profileId: string, query: BetaQuery): Promise<BetaTimelinePage>;
   timelinePeriodPage?(profileId: string, query: BetaTimelinePeriodQuery): Promise<BetaTimelinePage>;
   status(): Promise<BetaStatus>;
@@ -85,6 +91,15 @@ export interface BetaClient {
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BetaApiError('invalid_response', '服务返回了无法识别的数据');
   return value as Record<string, unknown>;
+}
+
+function humanWriter(value: unknown, profileId: string): HandoffActor & { profile_id: string } {
+  const writer = object(value);
+  if (writer.profile_id !== profileId || writer.author_kind !== 'human'
+    || !validHandoffId(writer.device_id) || !validHandoffId(writer.author_id)) {
+    throw new BetaApiError('invalid_writer', '写入身份与本机档案不匹配');
+  }
+  return { profile_id: profileId, device_id: writer.device_id, author_kind: 'human', author_id: writer.author_id };
 }
 export function validateReceipt(value: unknown, command?: Pick<BetaCommand, 'command_id' | 'event_id' | 'profile_id'>): BetaReceipt {
   const item = object(value);
@@ -169,8 +184,14 @@ export function nativeBetaClient(call: NativeInvoke = invoke): BetaClient {
     check(await call('beta_status'));
     return call<T>(name, args);
   }
+  const recordOrganization = nativeRecordOrganizationClient(checked);
   return {
     serviceScope: 'tauri-native-beta-v1',
+    handoffs: {
+      writer: async profileId => humanWriter(await checked('beta_profile_writer', { profileId }), profileId),
+      receivers: (profileId, eventId) => checked('beta_event_receivers', { profileId, eventId }),
+      page: recordOrganization.eventsPageWithTag,
+    },
     originalOpener: nativeOriginalOpener(checked),
     originalSharer: androidSystemShare ? nativeOriginalSharer(checked, call) : undefined,
     summaries:nativeSummaryClient(call,async()=>check(await call('beta_status'))),
@@ -195,7 +216,7 @@ export function nativeBetaClient(call: NativeInvoke = invoke): BetaClient {
       return call<T>(name,args);
     }),
     ...nativeTimeblockFeatures(call, async () => check(await call('beta_status'))),
-    recordOrganization: nativeRecordOrganizationClient(checked),
+    recordOrganization,
     originals: nativeOriginalClient(async <T>(name: string,args?:Record<string,unknown>) => {
       const current=check(await call('beta_status'));
       if(current.capabilities?.originals!==true) throw new BetaApiError('unsupported_originals','本机服务尚不支持原件，请更新后重试');
@@ -263,8 +284,20 @@ export function webBetaClient(endpoint: string, ownerToken: string, fetcher: typ
     }
     return grant;
   }
+  const recordOrganization = webRecordOrganizationClient({
+    async json(profileId, path, method, body) {
+      return request(path, await humanToken(profileId), method, body);
+    },
+  });
   return {
     serviceScope: base,
+    handoffs: {
+      async writer(profileId) {
+        const response = await request(`/profiles/${encodeURIComponent(profileId)}/writer`, await humanToken(profileId));
+        return humanWriter(response, profileId);
+      },
+      page: recordOrganization.eventsPageWithTag,
+    },
     summaries:webSummaryClient({identity:hello,async json(profileId,path,method,body){return request(path,await humanToken(profileId),method,body);},async ownerJson(path,method){await hello();return request(path,ownerToken,method);}}),
     timelineEvent:webTimelineEventReader({identity:hello,async json(profileId,path){return request(path,await humanToken(profileId));}}),
     correctionSource:webCorrectionSourceReader({identity:hello,async json(profileId,path){return request(path,await humanToken(profileId));}}),
@@ -273,11 +306,7 @@ export function webBetaClient(endpoint: string, ownerToken: string, fetcher: typ
       return request(path,ownerToken,method,body);
     }}),
     ...webTimeblockFeatures({ identity: hello, async json(profileId,path,method,body) { return request(path,await humanToken(profileId),method,body); } }),
-    recordOrganization: webRecordOrganizationClient({
-      async json(profileId, path, method, body) {
-        return request(path, await humanToken(profileId), method, body);
-      },
-    }),
+    recordOrganization,
     originals: webOriginalClient({
       async json(profileId,path,method,body) { return request(path,await humanToken(profileId,true),method,body); },
       async binary(profileId,path,method,body,responseLimit) { return request(path,await humanToken(profileId,true),method,body,body!==undefined,responseLimit); },

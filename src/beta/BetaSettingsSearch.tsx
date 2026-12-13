@@ -6,6 +6,8 @@ import type { SettingsItem } from '@/ui/app/config/settings/settings-types';
 
 const aliases: Record<string, string> = {
   'beta-composer-shortcut': '输入 图片 照片 文件',
+  'beta-member-labels': '档案 署名 作者 身份 人员 共享',
+  'beta-dictation-mode': '听写 ASR 识别 麦克风 离线',
   'beta-citation-display': '输入 引用 消息',
   'beta-runtime-diagnostics': 'CPU 内存 存储 性能',
   'beta-runtime-location': '服务 连接 地址',

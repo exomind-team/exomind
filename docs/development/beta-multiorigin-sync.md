@@ -93,6 +93,8 @@ node ./node_modules/vitest/vitest.mjs run tests/unit/beta/peers-page.test.tsx te
 ```
 
 - 邀请码和直送邀请都走到双方持久 Ready。完整握手后读回两端各自产生的事实，按事件 ID 检查去重，并在第三端读取可解释的时间块。
+- `handoff_round_trip_preserves_writers_across_non_overlapping_connections` 使用[共享样本](../../tests/fixtures/beta/handoff-v1.json)在两台不同写入设备上提交各自步骤。每条命令重放一次，两端通过第三台设备分时接力。每段重开中间副本，最终重开两端核对每条来源、作者、正文与前序。记录动作规则与读回边界见[交接接口](beta-handoffs.md)。
+- `independent_device_approval_trial_binds_applicant_scope_and_policy_epoch` 只使用临时密钥。三台登记设备中的两台批准，第四台确认申请。检查单签、重复签名、名单缩减、错误申请人、跨邀请、代次和档案拒绝。没有把此实验接到生产授权。
 - `same_profile_adds_a_direct_link_without_rebinding_the_first_issuer` 在已有档案新增第三条边，重启后让电脑离线，检查两个移动副本互传、重新授权及删除直连后原关系仍可用。
 - `pending_direct_link_keeps_verified_history_moving_in_both_dial_directions` 覆盖来源指纹冲突、首次申请中断、重启接力和撤权。撤权后再生成一条受限记录，并在两个拨号方向分别生成允许的记录，核对双方实际读回和被拒来源的 ACK。
 - `cancelling_an_old_pending_link_cannot_remove_a_new_or_completed_pairing` 覆盖代次复用和确认先于取消到达。两次迟到取消都必须被拒绝。

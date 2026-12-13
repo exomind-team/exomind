@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Activity, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, MapPin, Monitor, MousePointerClick, Paperclip, RefreshCw, Reply, Timer } from 'lucide-react';
+import { Activity, AudioLines, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, Languages, MapPin, Monitor, MousePointerClick, Paperclip, RefreshCw, Reply, Timer } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
 import type { SettingsItem } from '@/ui/app/config/settings/settings-types';
@@ -13,6 +13,9 @@ import {
 } from './preferences';
 import { getBetaInputSendMode, setBetaInputSendMode, subscribeBetaInputSendMode } from './input-preferences';
 import { getCitationMode, setCitationMode, subscribeCitationMode } from './citation-display';
+import { dictationLanguage, dictationLanguages, dictationMode, dictationModes } from './dictation';
+import { DictationHistory } from './BetaDictation';
+import { collaborationNames } from './device-names';
 import { betaDesktopPreferences } from './desktop-preferences';
 import { BetaReminderRulesSettings } from './BetaReminderRulesSettings';
 
@@ -166,6 +169,7 @@ function ReminderRulesPanel() {
 }
 
 export interface BetaSettingsBindings {
+  deviceId?: string;
   nativeDesktop: boolean;
   android: boolean;
   desktopLoading: boolean;
@@ -192,6 +196,12 @@ const subscribeQuickFocus = (listener: (value: boolean) => void) => betaDesktopP
  * persistence/platform differences; no legacy Runtime or profile is opened. */
 export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): SettingsItem[] {
   const items: SettingsItem[] = [
+    {
+      id: 'beta-member-labels', label: '区分协作成员', category: 'appearance', icon: KeyRound, type: 'boolean',
+      description: '本机只对此档案生效。开启后，其他设备的人类记录显示成员、设备和作者短标识。不会更改档案授权。',
+      visible: () => !!bindings.deviceId && !!bindings.profileId,
+      ...collaborationNames(bindings.deviceId ?? '', bindings.profileId),
+    },
     {
       ...PORTABLE_SETTINGS.theme, type: 'enum', options: THEME_SETTING_OPTIONS,
       optionTestId: value => `new-settings-theme-${value}`,
@@ -250,11 +260,26 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
       dialogDescription: '选好的照片和文件会先加入草稿，点发送后才保存为记录。',
       options: [
         { value: 'none', label: '不固定' },
+        { value: 'dictation', label: '听写', description: '语音转文字，校对后加入当前草稿。' },
+        { value: 'handoff', label: '交接', description: '查看当前档案的交接、回传和验收。' },
         ...(canRequestCameraCapture() ? [{ value: 'camera', label: '拍照', description: '请系统打开相机。设备不支持时可能转到图片选择器。' }] : []),
         { value: 'album', label: '相册' }, { value: 'file', label: '附件' },
       ],
       get: getBetaComposerShortcut, set: setBetaComposerShortcut,
       subscribe: (listener: (value: string) => void) => subscribeBetaDisplayPreference(() => listener(getBetaComposerShortcut())),
+    },
+    {
+      id: 'beta-dictation-mode', label: '语音转文字', category: 'voice', icon: AudioLines, type: 'enum', enumStyle: 'dialog',
+      options: dictationModes, ...dictationMode,
+      description: '在「当下」点＋选择听写。原声录音单独保存，听写不会自动发送。',
+      dialogDescription: '默认只用本机识别。系统服务可能传出音频，每次听写前需单独确认。',
+    },
+    {
+      id: 'beta-dictation-language', label: '听写语言', category: 'voice', icon: Languages, type: 'enum', enumStyle: 'dialog',
+      options: dictationLanguages, ...dictationLanguage,
+    },
+    {
+      id: 'beta-dictation-history', label: '听写授权记录', category: 'voice', type: 'custom', component: DictationHistory,
     },
     {
       id: 'beta-citation-display', label: '回复与批注', category: 'input', icon: Reply, type: 'enum',

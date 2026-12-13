@@ -9,6 +9,7 @@
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-read-image",
     "exomind-android-clipboard:allow-read-image",
+    "exomind-android-dictation:allow-control",
     "core:image:allow-size",
     "core:image:allow-rgba",
     "core:resources:allow-close",

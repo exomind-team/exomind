@@ -33,7 +33,11 @@ fn owner_intent_roundtrip_preserves_opaque_json_without_business_facts() {
         .unwrap();
     let human = host.native_human_session(&owner, profile).unwrap();
     let raw = " \n{\"text\":\"草稿\\n\\u0000\",\"extra\":[1,true,null],\"text\":\"opaque duplicate key retained\"}\t";
-    for key in [capture_key(&host), timeblock_key(&host, profile)] {
+    for key in [
+        capture_key(&host),
+        timeblock_key(&host, profile),
+        timeblock_key(&host, profile).replace(":timeblocks:", ":handoffs:"),
+    ] {
         assert!(host.read_local_intent(&owner, &key).unwrap().is_none());
         host.write_local_intent(&owner, &key, raw).unwrap();
         assert_eq!(

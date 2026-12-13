@@ -1,14 +1,16 @@
 import { useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
-import { ArrowUp, Camera, ClipboardPaste, Images, Paperclip, Plus } from 'lucide-react';
+import { ArrowUp, AudioLines, Camera, ClipboardPaste, Inbox, Images, Paperclip, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { canRequestCameraCapture, useBetaComposerShortcut } from './preferences';
 
 /** The Beta-specific body editor shares the existing controller and attachment controls. */
 export function BetaComposerRow({ editor, voiceControl, beforeControls, inputStatus, onSend, onPasteClick,
-  onAttachmentClick, onImages, pasteFeedback, sendLabel, sendDisabled, hasContent, tags, showTags, variant = 'default' }: {
+  onAttachmentClick, onImages, onDictate, onHandoff, pasteFeedback, sendLabel, sendDisabled, hasContent, tags, showTags, variant = 'default' }: {
   tags: ReactNode; showTags: boolean; editor: ReactNode; voiceControl: ReactNode; beforeControls: ReactNode; inputStatus: ReactNode;
   onSend: () => void; onPasteClick: () => void; onAttachmentClick?: () => void;
   onImages?: (images: File[]) => void;
+  onDictate?: () => void;
+  onHandoff?: () => void;
   pasteFeedback: 'idle' | 'success' | 'error'; sendLabel: string; sendDisabled: boolean; hasContent: boolean;
   variant?: 'default' | 'journal';
 }) {
@@ -38,7 +40,9 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
   const actions = [
     ...(showCamera ? [{ key: 'camera', label: '拍照', icon: Camera, run: () => camera.current?.click() }] : []),
     ...(onImages ? [{ key: 'album', label: '相册', icon: Images, run: () => album.current?.click() }] : []),
+    ...(onDictate ? [{ key: 'dictation', label: '听写', icon: AudioLines, run: onDictate }] : []),
     ...(onAttachmentClick ? [{ key: 'file', label: '附件', icon: Paperclip, run: onAttachmentClick }] : []),
+    ...(onHandoff ? [{ key: 'handoff', label: '交接', icon: Inbox, run: onHandoff }] : []),
     { key: 'paste', label: '剪贴板', icon: ClipboardPaste, run: onPasteClick },
   ];
   const pinned = actions.find(action => action.key === shortcut);

@@ -1,7 +1,7 @@
 /* Beta "now" journal. This layer reproduces the integrated-final concept:
  * a 560px centered column with header, timeline, timeblock status and
  * composer. It never references the shared blue --brand token. */
-.beta-now-app {
+.beta-now-app, .beta-handoffs, .beta-dictation {
   --bp-page: #FAF7F5;
   --bp-card: #FFFFFF;
   --bp-well: #F5F2EF;
@@ -17,6 +17,8 @@
   --bp-tint: #FEF0ED;
   --bp-tint-ink: #9A3412;
   --bp-user-bubble: linear-gradient(145deg, #E8866F 0%, #D4664A 50%, #C75B3A 100%);
+}
+.beta-now-app {
   width: 100%;
   max-width: none;
   height: 100%;
@@ -28,7 +30,7 @@
   color: var(--bp-ink);
   font-family: system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
 }
-.dark .beta-now-app {
+.dark .beta-now-app, .dark .beta-handoffs, .dark .beta-dictation {
   --bp-page: #0C0A09;
   --bp-card: #1C1917;
   --bp-well: #292524;
@@ -45,6 +47,20 @@
   --bp-tint-ink: #FDBA74;
   --bp-user-bubble: linear-gradient(145deg, #8B3A25 0%, #6B2E1E 50%, #4A1F14 100%);
 }
+.beta-handoffs, .beta-dictation {
+  width: min(94vw, 640px); color: var(--bp-ink); background: var(--bp-card);
+}
+.beta-handoffs .handoff-status {
+  justify-self: start; color: var(--bp-tint-ink); background: var(--bp-tint);
+  padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 12px;
+}
+:is(.beta-handoffs, .beta-dictation) button.bg-primary {
+  background: var(--bp-accent); color: var(--bp-card); min-height: 42px; border-radius: 14px;
+}
+:is(.beta-handoffs, .beta-dictation) button[aria-pressed="true"] {
+  background: var(--bp-tint); color: var(--bp-tint-ink); border-color: var(--bp-accent);
+}
+.beta-handoffs .handoff-actions { position: sticky; bottom: 0; padding: 6px 0; background: var(--bp-card); }
 .beta-now-top {
   display: flex;
   align-items: center;
@@ -298,8 +314,11 @@
 .beta-now-composer .beta-now-more[aria-expanded="true"] { color: var(--bp-tint-ink); background: var(--bp-tint); }
 .beta-now-more[aria-expanded="true"] svg { transform: rotate(45deg); }
 .beta-now-tools {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(64px, 100%), 1fr));
-  gap: 6px; max-width: 420px; margin: 10px auto 4px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(58px, 100%), 1fr));
+  gap: 6px; max-width: 480px; margin: 10px auto 4px;
+}
+@media (max-width: 405px) {
+  .beta-now-tools:has(> :nth-child(6)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .beta-now-tools > button {
   height: auto; min-height: 64px; padding: 8px 2px; border-radius: 14px;

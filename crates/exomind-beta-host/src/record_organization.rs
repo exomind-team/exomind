@@ -1,10 +1,36 @@
 use crate::{BetaHost, GrantKind, HostError, Session, context, resources};
 use exomind_core::{
-    CorrectionEntry, CorrectionPage, EventId, EventPage, EventQuery, ProfileId, Receipt,
-    RecordCorrectionCommand,
+    AuthorKind, CorrectionEntry, CorrectionPage, DeviceId, EventId, EventPage, EventQuery,
+    ProfileId, Receipt, RecordCorrectionCommand,
 };
 
+#[derive(serde::Serialize)]
+pub struct ProfileWriter {
+    pub profile_id: ProfileId,
+    pub device_id: DeviceId,
+    pub author_id: uuid::Uuid,
+    pub author_kind: AuthorKind,
+}
+
 impl BetaHost {
+    pub fn profile_writer(
+        &self,
+        session: &Session,
+        profile: ProfileId,
+    ) -> Result<ProfileWriter, HostError> {
+        let state = self.active_state()?;
+        let resources = resources(&state)?;
+        let authority = self.profile_authority(resources, session, profile, true)?;
+        let (device_id, author_id, author_kind) =
+            context(&resources.core, &authority)?.attribution();
+        Ok(ProfileWriter {
+            profile_id: profile,
+            device_id,
+            author_id,
+            author_kind,
+        })
+    }
+
     pub fn events_page_with_tag(
         &self,
         session: &Session,

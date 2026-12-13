@@ -87,10 +87,10 @@ export function BetaSettingsPage({ profileName, profileId='', deviceId='', summa
     },
   }), [desktopLayout, native]);
   const items = useMemo(() => createBetaSettingsRegistry({
-    nativeDesktop, android, desktopLoading, desktopError, profileName, profileId,
+    nativeDesktop, android, desktopLoading, desktopError, profileName, profileId, deviceId,
     appVersion: build.appVersion, buildHash: build.buildHash, fullscreen: fullscreenBinding,
     refreshDesktop, onManageProfile, onDisconnect,
-  }).filter(item => !item.visible || item.visible(ctx)), [nativeDesktop, android, desktop, desktopLoading, desktopError, profileName, profileId, build.appVersion, build.buildHash, fullscreenBinding, onManageProfile, onDisconnect, ctx]);
+  }).filter(item => !item.visible || item.visible(ctx)), [nativeDesktop, android, desktop, desktopLoading, desktopError, profileName, profileId, deviceId, build.appVersion, build.buildHash, fullscreenBinding, onManageProfile, onDisconnect, ctx]);
   return <PageShell title="设置" contentClassName="overflow-y-auto">
     <div ref={settingsRoot} className="mx-auto max-w-3xl space-y-5 px-5 pb-8 pt-5 md:px-8 md:py-8 [&_[data-setting-id]:focus]:rounded-xl [&_[data-setting-id]:focus]:outline [&_[data-setting-id]:focus]:outline-2 [&_[data-setting-id]:focus]:outline-brand-accent">
       <BetaSettingsSearch root={settingsRoot} items={items} desktopSound={nativeDesktop}/>

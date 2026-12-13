@@ -20,6 +20,7 @@ const SCHEMA: i64 = 1;
 const LAYOUT: &str = "exomind-native-local-intent/1";
 const CAPTURE_PREFIX: &str = "exomind:beta:drafts:";
 const TIMEBLOCK_PREFIX: &str = "exomind:beta:timeblocks:";
+const HANDOFF_PREFIX: &str = "exomind:beta:handoffs:";
 const SUMMARY_PREFIX: &str = "exomind:beta:summaries:";
 const CORRECTION_PREFIX: &str = "exomind:beta:record-corrections:";
 const SUMMARY_CONSENT_PREFIX: &str = "exomind:beta:summary-consent:";
@@ -86,6 +87,7 @@ fn validate_key(key: &str, device: DeviceId, core: &Core) -> Result<(), HostErro
     }
     let encoded = key
         .strip_prefix(TIMEBLOCK_PREFIX)
+        .or_else(|| key.strip_prefix(HANDOFF_PREFIX))
         .or_else(|| key.strip_prefix(SUMMARY_PREFIX))
         .ok_or(HostError::InvalidRequest)?;
     let pair: [String; 2] = serde_json::from_str(encoded).map_err(|_| HostError::InvalidRequest)?;
