@@ -8,6 +8,7 @@ import type { FileSourceStore } from '@/beta/file-source-store';
 import type { BetaBeginStage, BetaOriginalClient, BetaStage } from '@/beta/original-types';
 import { applyKeyboardStateFromSignal } from '@/config/hardware-keyboard';
 import { setBetaInputSendMode } from '@/beta/input-preferences';
+import { setBetaComposerShortcut } from '@/beta/preferences';
 import { asyncDraftLocks, chooseBetaProfile, deferred, fakeClient, openBetaNowMenu } from './fixtures';
 
 const locks=Object.getOwnPropertyDescriptor(navigator,'locks');
@@ -40,6 +41,70 @@ function clipboardImageItem():ClipboardItem{
 }
 
 describe('Beta original composer uses the shared Alpha input',()=>{
+  it('opens the Android camera from an idle composer and adds selected photos to the same unsent draft', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android');
+    try {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: asyncDraftLocks() });
+      const { client, sourceStore } = clipboardAttachmentFixture();
+      render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
+      const editor = await screen.findByRole('textbox', { name: '记录当下' });
+      const tools = screen.getByRole('button', { name: '更多输入工具' });
+      fireEvent.click(tools);
+      const camera = screen.getByLabelText('拍摄照片');
+      const album = screen.getByLabelText('从相册选择图片');
+      expect(camera).toHaveAttribute('capture', 'environment');
+      expect(camera).toHaveAttribute('accept', 'image/*');
+      expect(camera).not.toHaveAttribute('multiple');
+      expect(album).not.toHaveAttribute('capture');
+      expect(album).toHaveAttribute('accept', 'image/*');
+      expect(album).toHaveAttribute('multiple');
+      const shoot = vi.spyOn(camera, 'click');
+      const pick = vi.spyOn(album, 'click');
+      fireEvent.click(screen.getByRole('button', { name: '拍照' }));
+      expect(shoot).toHaveBeenCalledOnce();
+      expect(pick).not.toHaveBeenCalled();
+      fireEvent.change(camera, { target: { files: [] } });
+      editComposer(editor, '看这里');
+      fireEvent.change(camera, { target: { files: [new File(['photo'], 'camera.jpg', { type: 'image/jpeg' })] } });
+      expect(await screen.findByText('camera.jpg')).toBeInTheDocument();
+      expect(tools).toHaveAttribute('aria-expanded', 'false');
+      act(() => setBetaComposerShortcut('album'));
+      fireEvent.click(screen.getByRole('button', { name: '快捷打开相册' }));
+      expect(pick).toHaveBeenCalledOnce();
+      fireEvent.change(album, { target: { files: [
+        new File(['one'], 'one.png', { type: 'image/png' }),
+        new File(['two'], 'two.jpg', { type: 'image/jpeg' }),
+      ] } });
+      expect(await screen.findByText('two.jpg')).toBeInTheDocument();
+      expect(readComposer(editor)).toBe('看这里');
+      expect(client.capture).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      await waitFor(() => expect(client.capture).toHaveBeenCalledOnce());
+      expect(client.capture.mock.calls[0][0].text).toBe('看这里');
+      expect(client.capture.mock.calls[0][0].originals?.map(item => item.file_name)).toEqual(['camera.jpg', 'one.png', 'two.jpg']);
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
+  it('rejects empty or unrelated images without losing text or offering a desktop camera', async () => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: asyncDraftLocks() });
+    const { client, sourceStore } = clipboardAttachmentFixture();
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
+    const editor = await screen.findByRole('textbox', { name: '记录当下' });
+    editComposer(editor, '保留草稿');
+    fireEvent.click(screen.getByRole('button', { name: '更多输入工具' }));
+    expect(screen.queryByRole('button', { name: '拍照' })).toBeNull();
+    const album = screen.getByLabelText('从相册选择图片');
+    for (const file of [new File([], 'empty.jpg', { type: 'image/jpeg' }), new File(['text'], 'note.txt', { type: 'text/plain' })]) {
+      fireEvent.change(album, { target: { files: [file] } });
+      expect(screen.getByText(/未加入图片/)).toBeVisible();
+      expect(screen.queryByText(file.name)).toBeNull();
+    }
+    expect(readComposer(editor)).toBe('保留草稿');
+    expect(client.capture).not.toHaveBeenCalled();
+  });
+
   it('restores focus to the same composer after a successful send',async()=>{
     Object.defineProperty(navigator,'locks',{configurable:true,value:asyncDraftLocks()});
     const client=fakeClient();
@@ -141,7 +206,7 @@ describe('Beta original composer uses the shared Alpha input',()=>{
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} sourceStore={sourceStore}/>);
     const editor=await screen.findByRole('textbox',{name:'记录当下'});
     expect(screen.getByTestId('new-now-input-row')).toBeInTheDocument();
-    expect(screen.queryByRole('button',{name:'更多输入工具'})).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'更多输入工具'})).toHaveAttribute('aria-expanded','false');
     act(() => editor.focus());
     fireEvent.click(screen.getByRole('button',{name:'更多输入工具'}));
     const attachmentButton = screen.getByRole('button',{name:'附件'});

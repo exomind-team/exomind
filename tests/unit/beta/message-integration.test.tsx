@@ -8,6 +8,7 @@ import { BetaApp } from '@/beta/BetaApp';
 import type { BetaClient, BetaEvent, BetaQuery } from '@/beta/client';
 import type { BetaTimelineItem, BetaTimelinePage } from '@/beta/timeblocks-types';
 import { buildBetaMessageReferenceLine, buildBetaMessageReferenceUri } from '@/beta/message-references';
+import { parseBetaCitationBody, parseBetaCitationMarker, serializeBetaCitation } from '@/beta/citation-markers';
 
 const PROFILE = '11111111-1111-4111-8111-111111111111';
 const OTHER_PROFILE = '44444444-4444-4444-8444-444444444444';
@@ -162,10 +163,10 @@ describe('Beta message actions in the record workspace', () => {
   });
 
   it.each([
-    { kind: 'timeblock' as const, body: '暂停时间块', label: '系统时间块' },
-    { kind: 'summary/1' as const, body: '保存的 AI 总结正文', label: 'AI 总结' },
-    { kind: 'agent_summary/1' as const, body: '外部 Agent 总结正文', label: '外部 Agent 回顾' },
-  ])('uses the same $kind row for history actions and the location peek', async ({ kind, body, label }) => {
+    { kind: 'timeblock' as const, body: '暂停时间块' },
+    { kind: 'summary/1' as const, body: '保存的 AI 总结正文' },
+    { kind: 'agent_summary/1' as const, body: '外部 Agent 总结正文' },
+  ])('uses the same $kind row for history actions and the location peek', async ({ kind, body }) => {
     const target = typedTimelineFact(kind);
     const sourceText = buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: TARGET, text: '定位摘要' });
     const source = { kind: 'capture' as const, record: eventRecord(PROFILE, EVENT, sourceText, 2) };
@@ -189,8 +190,9 @@ describe('Beta message actions in the record workspace', () => {
     expect(historyToggle).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(within(historyTarget).getByRole('button', { name: '复制消息正文' }));
     await waitFor(() => expect(writeText).toHaveBeenNthCalledWith(1, body));
-    fireEvent.click(within(historyTarget).getByRole('button', { name: '引用消息' }));
-    expect(readComposer(editor)).toBe(buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: TARGET, text: body, label }) + '\n\n');
+    expect(within(historyTarget).queryByRole('button', { name: '引用消息' })).toBeNull();
+    fireEvent.click(within(historyTarget).getByRole('button', { name: '回复' }));
+    expect(parseBetaCitationMarker(readComposer(editor))).toMatchObject({ kind: 'reply', profileId: PROFILE, eventId: TARGET, text: body });
 
     await waitFor(() => expect(document.querySelector(`[data-event-id="${EVENT}"]`)).not.toBeNull());
     const sourceRow = document.querySelector(`[data-event-id="${EVENT}"]`) as HTMLElement;
@@ -249,15 +251,12 @@ describe('Beta message actions in the record workspace', () => {
     expect(toggle.className.split(/\s+/)).not.toContain('pointer-events-none');
     fireEvent.click(toggle);
     expect(within(row).getByRole('button', { name: '复制消息正文' })).toBeDisabled();
-    fireEvent.click(within(row).getByRole('button', { name: '引用消息' }));
-
-    const referenceLine = buildBetaMessageReferenceLine({
-      profileId: PROFILE, eventId: EVENT, text: '', label: '附件记录', metadata: '附件名：receipt.pdf',
+    fireEvent.click(within(row).getByRole('button', { name: '回复' }));
+    expect(parseBetaCitationMarker(readComposer(editor))).toMatchObject({
+      profileId: PROFILE, eventId: EVENT, kind: 'reply', text: '附件名：receipt.pdf',
     });
-    expect(readComposer(editor)).toBe(referenceLine + '\n\n');
-    expect(referenceLine).toContain('· 元数据：附件名：receipt.pdf');
-    expect(referenceLine).not.toContain(' | ');
-    expect(screen.getByRole('region', { name: '草稿中的外心档案内引用' })).toHaveTextContent('附件名：receipt.pdf');
+    expect(editor).toHaveTextContent('receipt.pdf');
+    expect(readComposer(editor)).not.toContain(attachment.original_id);
   });
 
   it('copies the original body and scoped link, quotes into the current draft, and removes only that quote', async () => {
@@ -278,14 +277,18 @@ describe('Beta message actions in the record workspace', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(body));
     fireEvent.click(within(row).getByRole('button', { name: '复制外心档案内定位链接' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(buildBetaMessageReferenceUri({ profileId: PROFILE, eventId: EVENT })));
-    fireEvent.click(within(row).getByRole('button', { name: '引用消息' }));
+    expect(within(row).queryByRole('button', { name: '引用消息' })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: '回复' }));
+    const marker = readComposer(editor).slice(1, -5);
+    expect(parseBetaCitationMarker(marker)).toMatchObject({ kind: 'reply', profileId: PROFILE, eventId: EVENT, text: body });
+    expect(readComposer(editor)).toBe('先' + marker + '写下的内容');
+    await waitFor(() => expect(readComposerSelection(editor)).toEqual({ start: marker.length + 1, end: marker.length + 1 }));
+    expect(document.activeElement).toBe(editor);
+    fireEvent.click(within(editor).getByRole('button', { name: /移除回复/ }));
+    expect(readComposer(editor)).toBe('先写下的内容');
 
     const referenceLine = buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: EVENT, text: body });
-    expect(readComposer(editor)).toBe(referenceLine + '\n\n先写下的内容');
-    const prefixLength = referenceLine.length + 2;
-    await waitFor(() => expect(readComposerSelection(editor)).toEqual({ start: prefixLength + 1, end: prefixLength + 3 }));
-    expect(document.activeElement).toBe(editor);
-    expect(screen.getByText('引用已加入当前草稿')).toHaveAttribute('role', 'status');
+    editComposer(editor, referenceLine + '\n\n旧草稿');
     expect(screen.getByRole('region', { name: '草稿中的外心档案内引用' })).toHaveTextContent('原消息正文');
     fireEvent.click(screen.getByRole('button', { name: '档案内引用如何保存' }));
     expect(screen.getByText(/只用于外心档案内定位/)).toBeInTheDocument();
@@ -294,6 +297,30 @@ describe('Beta message actions in the record workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: /从草稿移除引用/ }));
     expect(readComposer(editor)).toBe('期间继续输入的内容');
     expect(screen.queryByRole('region', { name: '草稿中的外心档案内引用' })).not.toBeInTheDocument();
+  });
+
+  it('replies to the immediate event without nesting encoded markers or changing a historical quote', async () => {
+    const client = profileClient();
+    const marker = serializeBetaCitation({ profileId: PROFILE, eventId: TARGET, kind: 'reply', text: '更早的记录',
+      start: 0, end: 5, prefix: '', suffix: '' });
+    const legacy = buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: TARGET, text: '早期格式' });
+    client.eventsPage.mockResolvedValueOnce({
+      items: [eventRecord(PROFILE, EVENT, marker + '最新意见', 2), eventRecord(PROFILE, TARGET, legacy + '\n\n历史意见')],
+      next_before: null, highwater: 2,
+    });
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client as BetaClient} />);
+    const editor = await screen.findByRole('textbox', { name: '记录当下' });
+    await screen.findByText('最新意见');
+    for (const id of [EVENT, TARGET]) {
+      const row = within(document.querySelector(`[data-event-id="${id}"]`) as HTMLElement);
+      fireEvent.click(row.getByRole('button', { name: '显示消息操作' }));
+      fireEvent.click(row.getByRole('button', { name: '回复' }));
+    }
+    expect(parseBetaCitationBody(readComposer(editor))).toMatchObject([
+      { type: 'citation', citation: { eventId: EVENT, text: '最新意见', start: marker.length } },
+      { type: 'citation', citation: { eventId: TARGET, text: '历史意见', start: legacy.length + 2 } },
+    ]);
+    expect(readComposer(editor)).not.toMatch(/exomind-beta|exomind-citation%3A/);
   });
 
   it('renders reference links inside the synthetic source message bubble', async () => {

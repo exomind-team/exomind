@@ -75,6 +75,17 @@ function fixture(namespace = beta) {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('isolated Beta Android preparation', () => {
+  it('makes only the system camera intent discoverable without camera or gallery permissions', async () => {
+    const { prepareBetaAndroid } = await import('../../../scripts/dev/beta-android-prepare');
+    const work = fixture();
+    prepareBetaAndroid(work.root, { ndkVersion: null });
+    const { manifest } = work.snapshot();
+    expect(manifest).toMatch(/<queries>\s*<intent>\s*<action android:name="android.media.action.IMAGE_CAPTURE"\s*\/>\s*<\/intent>\s*<\/queries>/);
+    expect(manifest).not.toMatch(/android\.permission\.(CAMERA|READ_MEDIA_IMAGES|READ_EXTERNAL_STORAGE|QUERY_ALL_PACKAGES)/);
+    expect(prepareBetaAndroid(work.root, { ndkVersion: null }).changedFiles).toEqual([]);
+    writeFileSync(work.files.manifest, manifest.replace('android.media.action.IMAGE_CAPTURE', 'android.intent.action.VIEW'));
+    expect(() => prepareBetaAndroid(work.root, { ndkVersion: null })).toThrow(/Manifest/);
+  });
   it('uses the stable 0.5 application identity and the locked Beta26 display name by default', async () => {
     const { prepareBetaAndroid } = await import('../../../scripts/dev/beta-android-prepare');
     const work = fixture();

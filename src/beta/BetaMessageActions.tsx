@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ChevronDown, Copy, Link2, PencilLine, Quote, X } from 'lucide-react';
+import { ChevronDown, Copy, Link2, PencilLine, Reply, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BetaCaptureMarkdown } from './BetaCaptureMarkdown';
 import type { UserRangeSelection } from './user-range-export-client';
@@ -58,8 +58,7 @@ export interface BetaMessageActionsProps {
   profileId: string;
   eventId: string;
   align: 'start' | 'end';
-  onQuote?: (source: BetaMessageReferenceSource) => void;
-  onReply?: () => void;
+  onReply?: (source: BetaMessageReferenceSource) => void;
   onAnnotate?: () => void;
   hasSelection?: boolean;
   referenceLabel?: string;
@@ -139,7 +138,6 @@ export function BetaMessageActions({
   profileId,
   eventId,
   align,
-  onQuote,
   onReply, onAnnotate, hasSelection = false,
   referenceLabel,
   referenceMetadata,
@@ -271,19 +269,15 @@ export function BetaMessageActions({
           <Link2 aria-hidden="true" />
           <span>复制档案内链接</span>
         </Button>
-        {onReply && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
-          onClick={() => { setExpanded(false); onReply(); }}><Quote aria-hidden="true" />回复</Button>}
-        {onAnnotate && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
-          onMouseDown={event => event.preventDefault()} onClick={() => { setExpanded(false); onAnnotate(); }}><PencilLine aria-hidden="true" />批注</Button>}
-        {onQuote && referenceUri && (content.trim().length > 0 || referenceLabel?.trim() || referenceMetadata?.trim()) ? (
+        {onReply && referenceUri && (content.trim().length > 0 || referenceLabel?.trim() || referenceMetadata?.trim()) ? (
           <Button
             type="button"
             variant="ghost"
             className={MESSAGE_ACTION_BUTTON_CLASS + ' focus-visible:ring-1'}
-            aria-label="引用消息"
+            onMouseDown={event => event.preventDefault()}
             onClick={() => {
               setExpanded(false);
-              onQuote({
+              onReply({
                 profileId,
                 eventId,
                 text: content,
@@ -291,12 +285,14 @@ export function BetaMessageActions({
                 ...(referenceMetadata?.trim() ? { metadata: referenceMetadata.trim() } : {}),
               });
             }}
-            data-testid="beta-message-quote"
+            data-testid="beta-message-reply"
           >
-            <Quote aria-hidden="true" />
-            <span>引用</span>
+            <Reply aria-hidden="true" />
+            <span>回复</span>
           </Button>
         ) : null}
+        {onAnnotate && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
+          onMouseDown={event => event.preventDefault()} onClick={() => { setExpanded(false); onAnnotate(); }}><PencilLine aria-hidden="true" />批注</Button>}
         {onCorrect ? (
           <Button
             type="button"

@@ -120,7 +120,7 @@ async function inspect(page: Page, theme: Theme, width: number, height: number, 
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(reply).toBeVisible();
     await expect(annotate).toBeVisible();
-    await expect(row.getByRole('button', { name: '引用消息' })).toBeVisible();
+    await expect(row.getByRole('button', { name: '引用消息' })).toHaveCount(0);
     const bubble = await row.getByTestId('beta-message-bubble').boundingBox();
     const action = await reply.boundingBox();
     rowStructure = rowStructure && !!bubble && !!action && action.y >= bubble.y + bubble.height - 1

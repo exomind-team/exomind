@@ -7,6 +7,33 @@ vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => false, invoke: vi.fn() }
 
 afterEach(cleanup);
 
+it('locates settings by option without firing actions, remounting panels or searching private values', async () => {
+  const disconnect = vi.fn();
+  const sample = vi.fn();
+  render(<BetaSettingsPage profileName="私有实验档案" onDisconnect={disconnect} deadlineAlerts={null}
+    diagnosticsClient={{ sample, scanStorage: vi.fn(), cancelStorage: vi.fn() }}/>);
+  const search = await screen.findByRole('searchbox', { name: '搜索设置' });
+  const entry = screen.getByRole('button', { name: '查看运行诊断' });
+  fireEvent.change(search, { target: { value: '私有实验档案' } });
+  expect(screen.getByText(/没有匹配的设置/)).toBeVisible();
+  fireEvent.change(search, { target: { value: '相册' } });
+  fireEvent.keyDown(search, { key: 'Enter', isComposing: true });
+  expect(search).toHaveValue('相册');
+  fireEvent.click(screen.getByRole('button', { name: '定位到当下快捷入口' }));
+  expect(document.activeElement).toHaveAttribute('data-setting-id', 'beta-composer-shortcut');
+  expect(search).toHaveValue('');
+  fireEvent.change(search, { target: { value: '断开' } });
+  fireEvent.keyDown(search, { key: 'Enter' });
+  expect(document.activeElement).toHaveAttribute('data-setting-id', 'beta-disconnect');
+  expect(disconnect).not.toHaveBeenCalled();
+  fireEvent.change(search, { target: { value: '引用' } });
+  expect(screen.getByRole('button', { name: '定位到回复与批注' })).toBeVisible();
+  fireEvent.keyDown(search, { key: 'Escape' });
+  expect(search).toHaveValue('');
+  expect(screen.getByRole('button', { name: '查看运行诊断' })).toBe(entry);
+  expect(sample).not.toHaveBeenCalled();
+});
+
 it('opens diagnostics from Settings on demand and restores the entry after close', async () => {
   const client: BetaDiagnosticsClient = {
     sample: vi.fn().mockRejectedValue(new Error('synthetic unavailable')),

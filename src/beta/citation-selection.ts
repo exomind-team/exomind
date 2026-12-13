@@ -1,5 +1,5 @@
-import type { BetaCitation } from './citation-markers';
-import type { BetaMessageReferenceIdentity } from './message-references';
+import { parseBetaCitationBody, type BetaCitation } from './citation-markers';
+import { extractBetaMessageReferences, type BetaMessageReferenceIdentity, type BetaMessageReferenceSource } from './message-references';
 
 export interface CitationSelection {
   eventId: string;
@@ -10,6 +10,28 @@ export interface CitationSelection {
 
 export interface CitationSource extends BetaMessageReferenceIdentity {
   body: string;
+}
+
+export function replyCitation({ profileId, eventId, text, label, metadata }: BetaMessageReferenceSource): BetaCitation {
+  const excluded = extractBetaMessageReferences(text).map(reference => reference.isQuoteLine
+    ? { start: reference.lineStart, end: reference.lineEnd }
+    : { start: reference.start, end: reference.end });
+  for (const part of parseBetaCitationBody(text)) {
+    if (part.type === 'citation') excluded.push({ start: part.start, end: part.end });
+  }
+  excluded.sort((left, right) => left.start - right.start);
+  let from = 0;
+  for (const range of [...excluded, { start: text.length, end: text.length }]) {
+    const fragment = text.slice(from, range.start);
+    if (fragment.trim()) {
+      const start = from + fragment.length - fragment.trimStart().length;
+      const excerpt = fragment.trim().slice(0, 8000).replace(/[\uD800-\uDBFF]$/u, '');
+      return { profileId, eventId, kind: 'reply', text: excerpt, start, end: start + excerpt.length, prefix: '', suffix: '' };
+    }
+    from = Math.max(from, range.end);
+  }
+  const snapshot = (metadata || label || '仅含引用的记录').slice(0, 8000).replace(/[\uD800-\uDBFF]$/u, '');
+  return citationFromSource({ profileId, eventId, body: snapshot }, 0, snapshot.length);
 }
 
 export function currentCitationSelection(workspace: HTMLElement): CitationSelection | null {

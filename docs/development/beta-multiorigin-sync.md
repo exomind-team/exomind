@@ -97,6 +97,7 @@ node ./node_modules/vitest/vitest.mjs run tests/unit/beta/peers-page.test.tsx te
 - `pending_direct_link_keeps_verified_history_moving_in_both_dial_directions` 覆盖来源指纹冲突、首次申请中断、重启接力和撤权。撤权后再生成一条受限记录，并在两个拨号方向分别生成允许的记录，核对双方实际读回和被拒来源的 ACK。
 - `cancelling_an_old_pending_link_cannot_remove_a_new_or_completed_pairing` 覆盖代次复用和确认先于取消到达。两次迟到取消都必须被拒绝。
 - `three_hosts_catch_up_concurrent_offline_batches_after_restart_without_manual_sync` 模拟两个移动端分别向电脑单向拨号。每轮断开链路，三端并发各写 64 条，再开放链路，第二轮只用磁盘上的启动设置。两轮共 384 条，逐来源核对代次、序号、链哈希及已验证前缀，并在每轮重启后按固定水位翻页，检查所有事件 ID 唯一且齐全。
+- `a_restarted_replica_supplies_the_photo_after_its_author_goes_offline` 先让三台 Host 交换记录，验证末端已收到事件但读取图片返回 `OriginalNotReady`。中间副本自动取得原件后关闭来源端、重启中间副本。末端只连接中间副本，自动补齐图片。再关闭中间副本并重启末端，核对唯一事件 ID 和全部字节。使用小型合成 PNG、完整授权和模拟网络。此用例不测跨人授权、大文件、安卓息屏或真实网络时延。
 - `device_names_travel_with_an_invitation_and_pairing_without_udp` 从无广播的直送、预览、加入开始，检查双向名称、记录读回、重启保留、无新记录时的改名和错误签名拒绝。[名称与身份边界](beta-nearby-discovery.md#按名称识别设备)
 - 断线后以原数据根重启并增量补齐。加入方应用 Ready 前断线，仍须继续原申请。应用后丢失 `Finished`，双方各自保留可用地址。双方支持补交回执时，首次完整同步核对同一 claim 的 Ready 摘要，无需重发邀请。
 - 换址重配同时检查当前地址和复制水位。删除后代次可能重用，最终资格门通过双方 claim 拒绝旧会话。

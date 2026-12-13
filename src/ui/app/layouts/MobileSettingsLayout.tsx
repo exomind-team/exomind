@@ -65,7 +65,7 @@ export function MobileSettingsLayout({
             toneColor={SETTINGS_CATEGORY_TONE_COLORS[category] ?? null}
           >
             {categoryItems.map((item, index) => (
-              <div key={item.id}>
+              <div key={item.id} data-setting-id={item.id} tabIndex={-1}>
                 <SettingsItemRenderer item={item} ctx={ctx} />
                 {index < categoryItems.length - 1 ? <Divider toneColor={SETTINGS_CATEGORY_TONE_COLORS[category] ?? null} /> : null}
               </div>

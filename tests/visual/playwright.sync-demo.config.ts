@@ -11,7 +11,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65534) throw new Error('Invali
 
 export default defineConfig({
   testDir: '.',
-  testMatch: ['sync-product-demo.spec.ts', 'timer-quick-start.spec.ts'],
+  testMatch: ['sync-product-demo.spec.ts', 'timer-quick-start.spec.ts', 'beta-composer-media.spec.ts'],
   fullyParallel: false,
   workers: 1,
   retries: 0,

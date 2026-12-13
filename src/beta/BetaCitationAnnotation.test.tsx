@@ -42,15 +42,15 @@ describe('message selection and pending annotations', () => {
     expect(insert).toHaveBeenCalledWith([5, 7], '只要片段');
   });
 
-  it('offers reply, annotation and old quote as independent message actions', () => {
-    const reply = vi.fn(), annotate = vi.fn(), quote = vi.fn();
+  it('offers one reply action alongside selection annotation', () => {
+    const reply = vi.fn(), annotate = vi.fn();
     render(<BetaMessageActions {...source} content={source.body} align="start" expanded
-      onReply={reply} onQuote={quote} onAnnotate={annotate} hasSelection/>);
+      onReply={reply} onAnnotate={annotate} hasSelection/>);
     fireEvent.click(screen.getByRole('button', { name: '回复' }));
     fireEvent.click(screen.getByRole('button', { name: '批注选中文本' }));
-    fireEvent.click(screen.getByRole('button', { name: '引用消息' }));
+    expect(screen.queryByRole('button', { name: '引用消息' })).toBeNull();
     expect(reply).toHaveBeenCalledTimes(1); expect(annotate).toHaveBeenCalledTimes(1);
-    expect(quote).toHaveBeenCalledWith(expect.objectContaining({ text: source.body, eventId: source.eventId }));
+    expect(reply).toHaveBeenCalledWith(expect.objectContaining({ text: source.body, eventId: source.eventId }));
     const whole = citationFromSource(source, 0, source.body.length);
     expect(whole.text).toBe(source.body); expect(whole).not.toHaveProperty('comment');
   });

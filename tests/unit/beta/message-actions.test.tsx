@@ -93,8 +93,8 @@ describe('Beta message actions', () => {
   });
 
   it('progressively reveals keyboard and touch reachable actions with readable labels', async () => {
-    const onQuote = vi.fn();
-    render(<BetaMessageActions profileId={PROFILE} eventId={EVENT} content={PRIVATE_BODY} align="end" onQuote={onQuote} />);
+    const onReply = vi.fn();
+    render(<BetaMessageActions profileId={PROFILE} eventId={EVENT} content={PRIVATE_BODY} align="end" onReply={onReply} />);
 
     const toggle = screen.getByRole('button', { name: '显示消息操作' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -111,7 +111,7 @@ describe('Beta message actions', () => {
     await user.keyboard('{Enter}');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(toggle.className).toContain('[@media(pointer:coarse)]:min-h-11');
-    const quote = screen.getByRole('button', { name: '引用消息' });
+    const quote = screen.getByRole('button', { name: '回复' });
     expect(quote.tagName).toBe('BUTTON');
     expect(quote.classList.contains('h-7')).toBe(true);
     expect(quote.classList.contains('min-h-7')).toBe(true);
@@ -127,10 +127,10 @@ describe('Beta message actions', () => {
     await user.tab();
     expect(document.activeElement).toBe(quote);
     await user.keyboard('{Enter}');
-    expect(onQuote).toHaveBeenNthCalledWith(1, { profileId: PROFILE, eventId: EVENT, text: PRIVATE_BODY });
+    expect(onReply).toHaveBeenNthCalledWith(1, { profileId: PROFILE, eventId: EVENT, text: PRIVATE_BODY });
     fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole('button', { name: '引用消息' }));
-    expect(onQuote).toHaveBeenNthCalledWith(2, { profileId: PROFILE, eventId: EVENT, text: PRIVATE_BODY });
+    fireEvent.click(screen.getByRole('button', { name: '回复' }));
+    expect(onReply).toHaveBeenNthCalledWith(2, { profileId: PROFILE, eventId: EVENT, text: PRIVATE_BODY });
   });
 
   it('keeps export selection out of browsing actions and only exposes it in the explicit export mode', () => {
@@ -175,17 +175,17 @@ describe('Beta message actions', () => {
   });
 
   it('keeps attachment-only citation metadata separate from an empty body', () => {
-    const onQuote = vi.fn();
+    const onReply = vi.fn();
     render(<BetaMessageActions profileId={PROFILE} eventId={EVENT} content="" align="start"
-      referenceLabel="附件记录" referenceMetadata="附件名：receipt.pdf" onQuote={onQuote}/>);
+      referenceLabel="附件记录" referenceMetadata="附件名：receipt.pdf" onReply={onReply}/>);
 
     fireEvent.click(screen.getByRole('button', { name: '显示消息操作' }));
     expect(screen.getByRole('button', { name: '复制消息正文' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '复制外心档案内定位链接' })).toBeEnabled();
-    const quote = screen.getByRole('button', { name: '引用消息' });
+    const quote = screen.getByRole('button', { name: '回复' });
     expect(quote).toBeEnabled();
     fireEvent.click(quote);
-    expect(onQuote).toHaveBeenCalledWith({
+    expect(onReply).toHaveBeenCalledWith({
       profileId: PROFILE, eventId: EVENT, text: '', label: '附件记录', metadata: '附件名：receipt.pdf',
     });
   });

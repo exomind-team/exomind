@@ -39,6 +39,16 @@ function setup(initial = '', mode: 'enter-send' | 'ctrl-enter-send' = 'enter-sen
 }
 
 describe('BetaCitationEditor', () => {
+  it('keeps code literal and refuses a citation that would become a raw URI', () => {
+    const editor = setup('`字面量`');
+    editor.place(2);
+    expect(editor.ref.current!.insertCitation(marker)).toBe(false);
+    expect(editor.text()).toBe('`字面量`');
+    editor.place(5);
+    act(() => { expect(editor.ref.current!.insertCitation(marker)).toBe(true); });
+    expect(editor.text()).toBe('`字面量`' + marker);
+  });
+
   it('does not resubmit or insert a newline on keyboard repeat of the send gesture', () => {
     const editor = setup('待发送');
     editor.key('Enter', { repeat: true });

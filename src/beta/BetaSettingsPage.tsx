@@ -25,9 +25,11 @@ import { createBetaDiagnosticsClient, type BetaDiagnosticsClient } from './diagn
 import { BetaAgentGrantsEntry } from './BetaAgentGrantsPanel';
 import { createAgentGrantsClient } from './agent-grants-client';
 import { BetaTimeblockEndSoundSetting } from './BetaTimeblockEndSoundSetting';
+import { BetaSettingsSearch } from './BetaSettingsSearch';
 
 export function BetaSettingsPage({ profileName, profileId='', deviceId='', summaryModel, onDisconnect, onManageProfile, endpoint, deadlineAlerts, visible=true, diagnosticsClient }: { profileName: string; profileId?:string; deviceId?:string; summaryModel?:SummaryModelConfigurationService|null; onDisconnect?: () => void; onManageProfile?: () => void; endpoint?: string; deadlineAlerts?: BetaDeadlineAlertsClient | null; visible?:boolean; diagnosticsClient?:BetaDiagnosticsClient|null }) {
   const wide = useIsDesktop();
+  const settingsRoot = useRef<HTMLDivElement>(null);
   const desktopLayout = useBetaDesktopAdaptiveEnabled() && wide;
   const native = isTauri();
   const android = native && /android/i.test(navigator.userAgent);
@@ -90,7 +92,8 @@ export function BetaSettingsPage({ profileName, profileId='', deviceId='', summa
     refreshDesktop, onManageProfile, onDisconnect,
   }).filter(item => !item.visible || item.visible(ctx)), [nativeDesktop, android, desktop, desktopLoading, desktopError, profileName, profileId, build.appVersion, build.buildHash, fullscreenBinding, onManageProfile, onDisconnect, ctx]);
   return <PageShell title="设置" contentClassName="overflow-y-auto">
-    <div className="mx-auto max-w-3xl space-y-5 px-5 pb-8 pt-5 md:px-8 md:py-8">
+    <div ref={settingsRoot} className="mx-auto max-w-3xl space-y-5 px-5 pb-8 pt-5 md:px-8 md:py-8 [&_[data-setting-id]:focus]:rounded-xl [&_[data-setting-id]:focus]:outline [&_[data-setting-id]:focus]:outline-2 [&_[data-setting-id]:focus]:outline-brand-accent">
+      <BetaSettingsSearch root={settingsRoot} items={items} desktopSound={nativeDesktop}/>
       <BetaSettingsPanels.Provider value={{
         model: modelHost,
         alerts: <DeadlineAlertSettings client={alerts}/>,
@@ -104,7 +107,7 @@ export function BetaSettingsPage({ profileName, profileId='', deviceId='', summa
       }}>
         {desktopLayout ? <DesktopSettingsLayout items={items} ctx={ctx}/> : <MobileSettingsLayout items={items} ctx={ctx}/>}
       </BetaSettingsPanels.Provider>
-      <BetaTimeblockEndSoundSetting visible={nativeDesktop}/>
+      {nativeDesktop && <div data-setting-id="beta-end-sound" tabIndex={-1}><BetaTimeblockEndSoundSetting visible/></div>}
       {createPortal(<SummaryModelSettings service={summaryModel??null} deviceId={deviceId} profileId={profileId} profileName={profileName}/>, modelHost, 'beta-settings-model')}
       {createPortal(<BetaDiagnosticsEntry client={diagnostics} visible={visible&&diagnosticsMounted}/>, diagnosticsHost, 'beta-settings-diagnostics')}
       {createPortal(<BetaAgentGrantsEntry client={nativeAgentGrants} profileId={profileId || null} profileName={profileName || null} visible={visible&&agentGrantsMounted}/>, agentGrantsHost, 'beta-settings-agent-grants')}

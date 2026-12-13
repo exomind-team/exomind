@@ -270,7 +270,15 @@ function assertApplication(xml: string): string {
   return application;
 }
 
-function assertManifest(source: string, requireAudio = false): void {
+const cameraIntentQuery = '<queries><intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent></queries>';
+
+function ensureCameraIntentQuery(xml: string): string {
+  if (xml.replace(/<!--[\s\S]*?-->/g, '').includes(cameraIntentQuery)) return xml;
+  const newline = xml.includes('\r\n') ? '\r\n' : '\n';
+  return xml.replace(/<manifest\b[^>]*>/, opening => `${opening}${newline}    ${cameraIntentQuery}`);
+}
+
+function assertManifest(source: string, prepared = false): void {
   // XML MIME wildcards such as */* resemble block comment delimiters, so only
   // remove XML comments here. The generic source validator is for code files.
   const xml = source.replace(/<!--[\s\S]*?-->/g, '');
@@ -286,7 +294,7 @@ function assertManifest(source: string, requireAudio = false): void {
   }
   const packageName = attribute(manifest, 'package');
   if (packageName && packageName !== BETA_PACKAGE) reject('Android Manifest package must match Beta');
-  assertPermissions(xml, requireAudio);
+  assertPermissions(xml, prepared);
 
   const features = [...xml.matchAll(/<uses-feature\b[^>]*\/>/g)];
   if ([...xml.matchAll(/<uses-feature\b/g)].length !== features.length || features.length !== 1
@@ -300,7 +308,8 @@ function assertManifest(source: string, requireAudio = false): void {
     .replace(application, '')
     .replace(/<uses-permission(?=\s|\/?>)[^>]*\/>/g, '')
     .replace(/<uses-feature\b[^>]*\/>/g, '');
-  if (/<[A-Za-z_]/.test(rootBody)) reject('Unsupported Android Manifest content in the generated Beta template');
+  if (prepared && !rootBody.includes(cameraIntentQuery)) reject('Missing camera intent query in the Beta Android Manifest');
+  if (/<[A-Za-z_]/.test(rootBody.replace(cameraIntentQuery, ''))) reject('Unsupported Android Manifest content in the generated Beta template');
 }
 
 function assertActivity(source: string, integrated: boolean): void {
@@ -486,7 +495,7 @@ export function prepareBetaAndroid(projectRoot: string, options: {ndkVersion?: s
   const audioManifest = ensureWebViewAudioCapturePermissionsInManifest(
     ensureConfigChangesInManifest(manifest).manifestXml,
   ).manifestXml;
-  const nextManifest = ensureShareHandoffActivity(ensureBetaApplicationIcons(audioManifest));
+  const nextManifest = ensureCameraIntentQuery(ensureShareHandoffActivity(ensureBetaApplicationIcons(audioManifest)));
   const nextActivity = applyBetaImeInsets(ensureAndroidSystemBarsInMainActivity(activity, { ensureConfigurationChanged: true }).activityKotlin);
   const testRevision = testSuffix?.match(/^beta[1-9][0-9]*testci([1-9][0-9]{0,2})$/)?.[1];
   const testLabel = testSuffix

@@ -1,11 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Activity, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, MapPin, Monitor, MousePointerClick, RefreshCw, Timer } from 'lucide-react';
+import { Activity, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, MapPin, Monitor, MousePointerClick, Paperclip, RefreshCw, Reply, Timer } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
 import type { SettingsItem } from '@/ui/app/config/settings/settings-types';
 import { DATE_DISPLAY_SETTING_OPTIONS, INPUT_SEND_SETTING_OPTIONS, PORTABLE_SETTINGS, THEME_SETTING_OPTIONS } from '@/ui/app/config/settings/portable-settings';
 import { QuickExitShortcutSetting } from '@/ui/app/components/settings/quick-exit-shortcut-setting';
-import { getBetaDateDisplayMode, getBetaDesktopAdaptiveEnabled, getBetaOverlayEnabled, getBetaTheme, getBetaTimerStripClick, getBetaTimerStripPosition, setBetaDateDisplayMode, setBetaDesktopAdaptiveEnabled, setBetaOverlayEnabled, setBetaTheme, setBetaTimerStripClick, setBetaTimerStripPosition, subscribeBetaDisplayPreference } from './preferences';
+import {
+  canRequestCameraCapture, getBetaComposerShortcut, getBetaDateDisplayMode, getBetaDesktopAdaptiveEnabled,
+  getBetaOverlayEnabled, getBetaTheme, getBetaTimerStripClick, getBetaTimerStripPosition,
+  setBetaComposerShortcut, setBetaDateDisplayMode, setBetaDesktopAdaptiveEnabled, setBetaOverlayEnabled,
+  setBetaTheme, setBetaTimerStripClick, setBetaTimerStripPosition, subscribeBetaDisplayPreference,
+} from './preferences';
 import { getBetaInputSendMode, setBetaInputSendMode, subscribeBetaInputSendMode } from './input-preferences';
 import { getCitationMode, setCitationMode, subscribeCitationMode } from './citation-display';
 import { betaDesktopPreferences } from './desktop-preferences';
@@ -240,8 +245,21 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
       errorMessagePrefix: '全屏模式切换失败',
     },
     {
-      id: 'beta-citation-display', label: '引用呈现', category: 'input', icon: Command, type: 'enum',
-      options: [{ value: 'inline', label: '气泡内' }, { value: 'below', label: '气泡下方' }, { value: 'compact', label: '紧凑批注' }],
+      id: 'beta-composer-shortcut', label: '当下快捷入口', category: 'input', icon: Paperclip, type: 'enum', enumStyle: 'dialog',
+      description: '在本机输入框旁固定一个常用工具。其他工具仍可点「＋」打开。',
+      dialogDescription: '选好的照片和文件会先加入草稿，点发送后才保存为记录。',
+      options: [
+        { value: 'none', label: '不固定' },
+        ...(canRequestCameraCapture() ? [{ value: 'camera', label: '拍照', description: '请系统打开相机。设备不支持时可能转到图片选择器。' }] : []),
+        { value: 'album', label: '相册' }, { value: 'file', label: '附件' },
+      ],
+      get: getBetaComposerShortcut, set: setBetaComposerShortcut,
+      subscribe: (listener: (value: string) => void) => subscribeBetaDisplayPreference(() => listener(getBetaComposerShortcut())),
+    },
+    {
+      id: 'beta-citation-display', label: '回复与批注', category: 'input', icon: Reply, type: 'enum',
+      description: '选择消息中引用卡片的位置。点卡片可回到原记录，长按或右键查看引用片段。',
+      options: [{ value: 'inline', label: '随正文' }, { value: 'below', label: '气泡下方' }, { value: 'compact', label: '紧凑' }],
       get: getCitationMode, set: setCitationMode, subscribe: subscribeCitationMode,
     },
     {

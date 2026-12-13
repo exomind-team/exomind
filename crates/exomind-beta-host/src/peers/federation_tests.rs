@@ -80,6 +80,15 @@ impl Replica {
     }
 
     fn record(&self, profile: ProfileId, text: &str) -> EventId {
+        self.capture(profile, text, vec![])
+    }
+
+    fn capture(
+        &self,
+        profile: ProfileId,
+        text: &str,
+        originals: Vec<exomind_core::OriginalRef>,
+    ) -> EventId {
         let event_id = EventId::new();
         let human = self
             .host
@@ -95,11 +104,61 @@ impl Replica {
                     occurred_at_ms: 1794680000000,
                     text: text.into(),
                     tags: vec![],
-                    originals: vec![],
+                    originals,
                 },
             )
             .unwrap();
         event_id
+    }
+
+    fn stage_original(
+        &self,
+        profile: ProfileId,
+        bytes: &[u8],
+        file_name: &str,
+        media_type: &str,
+    ) -> exomind_core::OriginalRef {
+        let stage_id = StageId::new();
+        let human = self
+            .host
+            .native_human_session(&self.owner, profile)
+            .unwrap();
+        self.host
+            .begin_stage(
+                &human,
+                &BeginStageCommand {
+                    profile_id: profile,
+                    stage_id,
+                    original_id: OriginalId::new(),
+                    expected_sha256: format!("{:x}", Sha256::digest(bytes)),
+                    byte_length: bytes.len() as u64,
+                    file_name: file_name.into(),
+                    media_type: media_type.into(),
+                },
+            )
+            .unwrap();
+        self.host
+            .write_stage_chunk(&human, profile, stage_id, 0, bytes)
+            .unwrap();
+        self.host
+            .verify_stage(&human, profile, stage_id)
+            .unwrap()
+            .original
+    }
+
+    fn original_bytes(&self, profile: ProfileId, id: OriginalId, length: usize) -> Option<Vec<u8>> {
+        let human = self
+            .host
+            .native_human_session(&self.owner, profile)
+            .unwrap();
+        match self
+            .host
+            .read_original_range(&human, profile, id, 0, length)
+        {
+            Ok(chunk) => Some(chunk.bytes),
+            Err(HostError::Core(exomind_core::CoreError::OriginalNotReady)) => None,
+            Err(error) => panic!("could not read the referenced original: {error:?}"),
+        }
     }
 
     fn facts(&self, profile: ProfileId) -> HashSet<EventId> {
@@ -1374,6 +1433,88 @@ async fn deleting_the_original_issuer_does_not_require_unpairing_other_replicas(
     }
 }
 
+async fn wait_for_automatic_original(
+    receiver: &Replica,
+    source: &Replica,
+    profile: ProfileId,
+    original_id: OriginalId,
+    expected: &[u8],
+) {
+    let link = test_transport::DialTable::install(&receiver.host, receiver.address);
+    link.serve(source.address, &source.host, &source.owner);
+    let network = PeerNetwork::new(receiver.host.clone(), receiver.owner.clone()).unwrap();
+    network.set_enabled(true).await.unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if let Some(bytes) = receiver.original_bytes(profile, original_id, expected.len()) {
+                break bytes;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    network.stop().await.unwrap();
+    link.drain().await;
+    assert_eq!(result.expect("automatic original delivery"), expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_replica_supplies_the_photo_after_its_author_goes_offline() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let phone = Replica::new("192.0.2.101:43344");
+    let mut desktop = Replica::new("192.0.2.102:43344");
+    let mut tablet = Replica::new("192.0.2.103:43344");
+    let profile = ProfileId::new();
+    desktop
+        .host
+        .provision_profile(&desktop.owner, profile, "Offline photo")
+        .unwrap();
+    join(&phone, &desktop, &desktop.invite(profile)).await;
+    join(&tablet, &desktop, &desktop.invite(profile)).await;
+    let bytes = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq5sAAAAASUVORK5CYII=")
+        .unwrap();
+    let original = phone.stage_original(profile, &bytes, "photo.png", "image/png");
+    let original_id = original.original_id;
+    let event = phone.capture(profile, "Photo from the phone", vec![original]);
+    assert!(
+        sync(&desktop, &phone, profile)
+            .await
+            .local_missing_originals
+    );
+    assert!(
+        sync(&tablet, &desktop, profile)
+            .await
+            .local_missing_originals
+    );
+    assert_eq!(tablet.facts(profile), HashSet::from([event]));
+    assert!(
+        tablet
+            .original_bytes(profile, original_id, bytes.len())
+            .is_none()
+    );
+    tablet.restart_at("192.0.2.103:43344").await;
+
+    wait_for_automatic_original(&desktop, &phone, profile, original_id, &bytes).await;
+    phone.stop().await;
+    desktop.restart_at("192.0.2.102:43344").await;
+    desktop.assert_ready(profile, &tablet);
+    assert_eq!(
+        desktop.original_bytes(profile, original_id, bytes.len()),
+        Some(bytes.clone())
+    );
+    wait_for_automatic_original(&tablet, &desktop, profile, original_id, &bytes).await;
+    desktop.stop().await;
+    tablet.restart_at("192.0.2.103:43344").await;
+    assert_eq!(tablet.facts(profile), HashSet::from([event]));
+    assert_eq!(
+        tablet.original_bytes(profile, original_id, bytes.len()),
+        Some(bytes)
+    );
+    tablet.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clearing_a_profile_removes_orphaned_pairings_and_preserves_facts() {
     let desktop = Replica::new("192.0.2.30:43344");
@@ -1390,52 +1531,9 @@ async fn clearing_a_profile_removes_orphaned_pairings_and_preserves_facts() {
         .unwrap();
     join(&tablet, &desktop, &desktop.invite(profile)).await;
     let bytes = b"Original data retained across pairing reset";
-    let original_id = OriginalId::new();
-    let stage_id = StageId::new();
-    let human = desktop
-        .host
-        .native_human_session(&desktop.owner, profile)
-        .unwrap();
-    desktop
-        .host
-        .begin_stage(
-            &human,
-            &BeginStageCommand {
-                profile_id: profile,
-                stage_id,
-                original_id,
-                expected_sha256: format!("{:x}", Sha256::digest(bytes)),
-                byte_length: bytes.len() as u64,
-                file_name: "retained.txt".into(),
-                media_type: "text/plain".into(),
-            },
-        )
-        .unwrap();
-    desktop
-        .host
-        .write_stage_chunk(&human, profile, stage_id, 0, bytes)
-        .unwrap();
-    let original = desktop
-        .host
-        .verify_stage(&human, profile, stage_id)
-        .unwrap()
-        .original;
-    let old = EventId::new();
-    desktop
-        .host
-        .capture(
-            &human,
-            &CaptureCommand {
-                command_id: CommandId::new(),
-                event_id: old,
-                profile_id: profile,
-                occurred_at_ms: 1794680000000,
-                text: "Retained across pairing reset".into(),
-                tags: vec![],
-                originals: vec![original],
-            },
-        )
-        .unwrap();
+    let original = desktop.stage_original(profile, bytes, "retained.txt", "text/plain");
+    let original_id = original.original_id;
+    let old = desktop.capture(profile, "Retained across pairing reset", vec![original]);
     assert!(
         sync(&tablet, &desktop, profile)
             .await

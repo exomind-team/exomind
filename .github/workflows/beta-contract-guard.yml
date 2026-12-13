@@ -49,6 +49,7 @@ on:
       - 'scripts/dev/supervised-command*'
       - 'tests/unit/beta/**'
       - 'tests/visual/sync-product-demo.spec.ts'
+      - 'tests/visual/beta-composer-media.spec.ts'
       - 'tests/visual/timer-quick-start.spec.ts'
       - 'tests/visual/playwright.sync-demo.config.ts'
       - 'package.json'
@@ -86,7 +87,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1 | tee peer-recovery.log
-          grep -Eq '^test result: ok\. 14 passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Eq '^test result: ok\. 15 passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Fq 'a_restarted_replica_supplies_the_photo_after_its_author_goes_offline ... ok' peer-recovery.log
           cargo test --locked -p exomind-beta-host --lib peers::pairing::tests::losing_join_completion_keeps_the_dialed_route_with_ready_membership -- --exact | tee peer-join-interruption.log
           grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' peer-join-interruption.log
           cargo test --locked -p exomind-beta-host --lib -- --test-threads=1 message_budget_is_not_cut_short_by_the_tls_handshake_budget an_unavailable_remote_service_does_not_prove_a_local_database_error | tee peer-evidence.log

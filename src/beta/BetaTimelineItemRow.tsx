@@ -22,7 +22,7 @@ import { stripBetaMessageReferencesForDisplay, type BetaMessageReferenceSource, 
 import type { CitationSource, CitationSelection } from './citation-selection';
 import type { CitationDisplayMode } from './citation-display';
 interface BetaTimelineItemRowProps {
-  onReply?: (source: CitationSource) => void;
+  onReply: (source: BetaMessageReferenceSource) => void;
   onAnnotate?: (source: CitationSource, selection?: CitationSelection) => void;
   selection?: CitationSelection | null;
   citationMode?: CitationDisplayMode;
@@ -35,7 +35,6 @@ interface BetaTimelineItemRowProps {
   dateMode: EventDateDisplayMode;
   recordsActive: boolean;
   deviceLabel: (deviceId: string) => string;
-  onQuote: (source: BetaMessageReferenceSource) => void;
   onCorrect?: (record: BetaEvent) => void;
   onOpenReference: (reference: BetaMessageReferenceIdentity) => void;
   sourceLabel: (reference: BetaMessageReference) => string | undefined;
@@ -92,7 +91,6 @@ export function BetaTimelineItemRow({
   dateMode,
   recordsActive,
   deviceLabel,
-  onQuote,
   onReply, onAnnotate, selection, citationMode = 'inline', citationSourceLabel,
   onCorrect,
   onOpenReference,
@@ -140,7 +138,6 @@ export function BetaTimelineItemRow({
       ? `附件名：${attachmentNames.join('、')}`
       : `附件数：${capture?.originals?.length ?? 0}`
     : undefined;
-  const canQuote = actionContent.trim().length > 0 || !!referenceLabel || !!referenceMetadata;
   const exportChoices: TimelineExportChoice[] = !rangeExport ? [] : capture
     ? [{ selection: { kind: 'event', event_id: capture.event_id }, label: '此消息' }]
     : timeblock ? timeblockExportChoices(timeblock) : [];
@@ -152,8 +149,7 @@ export function BetaTimelineItemRow({
       profileId={item.record.profile_id}
       eventId={item.record.event_id}
       align={capture?.author_kind === 'human' ? 'end' : 'start'}
-      onQuote={canQuote ? onQuote : undefined}
-      onReply={onReply && actionContent.trim() ? () => onReply(citationSource) : undefined}
+      onReply={onReply}
       onAnnotate={onAnnotate && actionContent.trim() ? () => onAnnotate(citationSource, selected) : undefined}
       hasSelection={!!selected}
       onCorrect={capture && onCorrect ? () => onCorrect(capture) : undefined}

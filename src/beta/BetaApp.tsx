@@ -8,8 +8,8 @@ import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { BetaComposerRow } from './BetaComposerRow';
 import { BetaCitationEditor, type BetaCitationEditorHandle } from './BetaCitationEditor';
 import { BetaCitationAnnotation, type AnnotationTarget } from './BetaCitationAnnotation';
-import { citationFromSource, currentCitationSelection, selectionOffsets, type CitationSelection, type CitationSource } from './citation-selection';
-import { serializeBetaCitation } from './citation-markers';
+import { citationFromSource, currentCitationSelection, replyCitation, selectionOffsets, type CitationSelection, type CitationSource } from './citation-selection';
+import { serializeBetaCitation, type BetaCitation } from './citation-markers';
 import { useCitationMode } from './citation-display';
 import { BetaDeliveryFeedback, BetaFeedbackAdapters, type BetaCaptureFeedbackAdapters } from './BetaCaptureFeedback';
 import { Button } from '@/components/ui/button';
@@ -78,8 +78,8 @@ import { BetaRecordCorrectionOwner } from './record-correction-owner';
 import { DeviceAliases, DeviceNameSource, useBetaDeviceNames, useWorkspaceDeviceAliases } from './device-names';
 import { BetaMessageLocationBoundary, BetaMessageReferenceDraft, type BetaMessageLocationNotice } from './BetaMessageActions';
 import { locateBetaMessageReference } from './beta-message-locator';
-import { buildBetaMessageReferenceUri, insertBetaMessageReference, removeBetaMessageReference } from './message-references';
-import type { BetaMessageReference, BetaMessageReferenceIdentity, BetaMessageReferenceSource } from './message-references';
+import { buildBetaMessageReferenceUri, removeBetaMessageReference } from './message-references';
+import type { BetaMessageReference, BetaMessageReferenceIdentity } from './message-references';
 import { betaProfileLabels } from './profile-display';
 import { BetaShareHandoffInbox } from './BetaShareHandoffInbox';
 import { nativeBetaShareHandoffsClient, type BetaShareHandoffsClient } from './share-handoff-client';
@@ -726,7 +726,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     const observer = new ResizeObserver(() => {
       if (followTail.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
     });
-    observer.observe(historyContent.current); return () => observer.disconnect();
+    observer.observe(historyContent.current);
+    if (scroll.current) observer.observe(scroll.current);
+    return () => observer.disconnect();
   }, [recordsActive]);
   async function older():Promise<BetaTimelinePage|null> {
     if (!page || page.next_before === null || loading) return null;
@@ -813,16 +815,16 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const [undoFile, setUndoFile] = useState<{ name: string; restore: () => Promise<void> } | null>(null);
   const confirmations = drafts.confirmed.filter(entry => entry.receipt.profile_id === profileId);
   const latestConfirmation = confirmations[confirmations.length - 1];
-  function appendCitation(source: CitationSource, offsets: [number, number], comment?: string) {
-    if (!editorRef.current || source.profileId !== profileId) return false;
+  function appendCitation(citation: BetaCitation) {
+    if (!editorRef.current || citation.profileId !== profileId) return false;
     try {
-      const marker = serializeBetaCitation(citationFromSource(source, ...offsets, comment));
-      if (!editorRef.current.insertText(marker)) {
-        setError('当前输入正在组合或暂时不可编辑，请完成输入后重试。');
+      const marker = serializeBetaCitation(citation);
+      if (!editorRef.current.insertCitation(marker)) {
+        setError('未加入草稿。请完成输入法选字，将光标移到代码或文档属性之外的正文后重试。');
         return false;
       }
-      setMessageDraftNotice(comment === undefined ? '回复已加入待发送正文' : '批注已加入待发送正文');
-      requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); });
+      setMessageDraftNotice(citation.kind === 'reply' ? '回复已加入待发送正文' : '批注已加入待发送正文');
+      if (citation.kind === 'annotation') requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); });
       return true;
     } catch {
       setError('引用未加入。请检查来源和选区，文字及批注上限均为 8000 个字符，片段内不能嵌套引用。');
@@ -930,25 +932,6 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     messageLocationOrigin.current=null;
     setMessageLocation(null);
     setMessageLocationRestoreRevision(value=>value+1);
-  }
-  function quoteMessage(source:BetaMessageReferenceSource){
-    const currentText=controller.snapshot().drafts[profileId]?.text??'';
-    const { start: selectionStart, end: selectionEnd } = editorRef.current?.getSelection() ??
-      { start: currentText.length, end: currentText.length };
-    try{
-      const inserted=insertBetaMessageReference(currentText,source);
-      if(!inserted.inserted){setMessageDraftNotice('这条消息已在当前草稿中；可在引用列表中移除。');return;}
-      controller.setDraft(profileId,inserted.text);
-      const insertedRevision=controller.snapshot().drafts[profileId]?.revision;
-      setMessageDraftNotice('引用已加入当前草稿');
-      requestAnimationFrame(()=>{
-        const latest=controller.snapshot().drafts[profileId];
-        if(!alive.current||!latest||latest.text!==inserted.text||latest.revision!==insertedRevision||!editorRef.current)return;
-        editorRef.current.focus({preventScroll:true});
-        const mapDraftOffset=(offset:number)=>inserted.referencePrefixLength+Math.max(0,offset-inserted.removedLeadingWhitespace);
-        editorRef.current.setSelectionRange(mapDraftOffset(selectionStart),mapDraftOffset(selectionEnd));
-      });
-    }catch(failure){setError(errorMessage(failure));}
   }
   function removeDraftReference(reference:BetaMessageReferenceIdentity){
     const currentText=controller.snapshot().drafts[profileId]?.text??'';
@@ -1128,8 +1111,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     return <BetaTimelineItemRow key={item.record.event_id} item={item} client={client}
       deviceId={deviceId} revision={revision} now={now} dateMode={mode} recordsActive={recordsActive}
       selection={selection} citationMode={citationMode} citationSourceLabel={citationLabel}
-      onReply={source => appendCitation(source, [0, source.body.length])} onAnnotate={requestAnnotation}
-      deviceLabel={deviceNames.label} onQuote={quoteMessage} onOpenReference={openMessageReference} rangeExport={rangeExportActions}
+      onReply={source => appendCitation(replyCitation(source))} onAnnotate={requestAnnotation}
+      deviceLabel={deviceNames.label} onOpenReference={openMessageReference} rangeExport={rangeExportActions}
       exportMode={timelineMode === 'select-export'}
       located={located}
       journal
@@ -1314,11 +1297,18 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     <BetaSummarySourceDialog profileId={profileId} sourceProfileId={summarySource?.profileId??null} source={summarySource?.source??null} reader={sourceReader} correctionReader={correctionSourceReader} onClose={()=>setSummarySource(null)} now={now} dateMode={mode}/>
     {annotation && <BetaCitationAnnotation target={annotation} onClose={() => { setAnnotation(null);
       requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
-      onInsert={(range, comment) => appendCitation(annotation.source, range, comment)} />}
+      onInsert={(range, comment) => appendCitation(citationFromSource(annotation.source, ...range, comment))} />}
     <BetaComposerRow
       variant="journal"
       editor={<BetaCitationEditor ref={editorRef} value={draft?.text ?? ''} sendMode={inputSendMode}
         onSubmit={submitAndRestoreComposerFocus} sourceLabel={citationLabel}
+        onResumeWriting={() => {
+          const history = scroll.current;
+          if (!history || !recordsActive || messageLocation || periodViewActive || query || tagFilter || timelineMode === 'select-export') return;
+          followTail.current = true;
+          history.scrollTop = history.scrollHeight;
+          readingTop.current = history.scrollTop;
+        }}
         onEscape={() => { if (messageLocation) closeMessageLocation('reading'); }}
         onChange={next => { try {
         const cancelledPreparingPreSend=applyingClipboard.current ? null : preparingPreSendCurrent;
@@ -1351,6 +1341,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       pasteFeedback={pasteFeedback}
       onSend={submitAndRestoreComposerFocus}
       onAttachmentClick={client.originals ? () => {void chooseFiles();} : undefined}
+      onImages={client.originals ? images => { void controller.addFiles(profileId, images).catch(dropError); } : undefined}
       sendDisabled={((!draft?.text.trim() && !draft?.files?.length) && !canQueueClipboardPreSend) || busy || (clipboardBusy&&!canQueueClipboardPreSend) || !!preparingPreSendCurrent || !!drafts.persistenceError}
       beforeControls={<>
        {shareHandoffs&&(shareQueue.handoffs.length>0||shareQueue.loading||shareQueue.error)&&<BetaShareHandoffInbox
@@ -1369,7 +1360,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
         <Button type="button" size="sm" variant="outline" onClick={() => {if(completingPreSend.current===preparingPreSendCurrent)completingPreSend.current=null;if(clipboardPreSendFlight.current?.flight===preparingPreSendCurrent.clipboardAttempt)clipboardPreSendFlight.current=null;setPreparingPreSend(null);setMessageDraftNotice('预发送已取消；当前输入和附件保留，尚未发送。');}}>取消预发送</Button>
       </div>}
       {messageDraftNotice&&<p role="status" className="mb-2 text-xs text-secondary">{messageDraftNotice}</p>}
-      {!!draft?.files?.length && <div className="mb-2 flex max-h-none flex-col gap-2 overflow-visible sm:max-h-[28dvh] sm:overflow-y-auto sm:overscroll-contain" aria-label="原件队列">
+      {!!draft?.files?.length && <div className="mb-2 flex max-h-[26dvh] flex-col gap-2 overflow-y-auto overscroll-contain [&>*]:shrink-0" aria-label="原件队列">
         {draft.files.length>1&&<p role="status" className="text-[11px] text-secondary">附件 {draft.files.filter(file=>file.state==='verified').length}/{draft.files.length} 件已校验；任何附件未就绪时，记录都不会提交。</p>}
         {draft.files.map(file => <BetaDraftAttachment key={file.id}
           className="flex items-center gap-2 rounded-2xl border border-border-card bg-card px-3 py-2 shadow-sm"

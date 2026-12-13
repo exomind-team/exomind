@@ -257,10 +257,10 @@ function CitationCard({ citation, view }: { citation: BetaCitation; view: Citati
         } else if (event.key === 'Enter' || event.key === ' ') consumed.current = false;
       }}
     >
-      <span className="flex min-w-0 max-w-full items-center gap-1 font-medium">
-        <Icon size={13} aria-hidden="true" />{label}<span className="truncate font-normal text-muted">{source}</span>
+      <span className="flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap font-medium">
+        <Icon className="shrink-0" size={13} aria-hidden="true" />{label}<span className="min-w-0 truncate font-normal text-muted">{source}</span>
       </span>
-      <span className={compact ? 'line-clamp-1 break-words' : 'whitespace-pre-wrap break-words'}>{citation.text}</span>
+      <span className={compact ? 'line-clamp-1 break-words' : 'line-clamp-3 whitespace-pre-wrap break-words'}>{citation.text}</span>
       {citation.kind === 'annotation' && <span className={'mt-0.5 border-l-2 border-[#C75B3A] pl-1.5 ' + (compact ? 'line-clamp-1' : 'whitespace-pre-wrap')}>{citation.comment}</span>}
     </button>
   );

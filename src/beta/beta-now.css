@@ -280,6 +280,7 @@
 .beta-now-composer .beta-now-input { flex: 1; min-width: 0; display: flex; }
 .beta-now-composer .beta-citation-editor {
   width: 100%; min-height: 44px; border: 1px solid var(--bp-line);
+  max-height: clamp(48px, 18dvh, 160px); overflow-y: auto;
   background: var(--bp-card); color: var(--bp-ink); border-radius: 24px;
   padding: 11px 14px; font: inherit; font-size: 14px; line-height: 1.45;
   white-space: pre-wrap; overflow-wrap: anywhere; outline: none;
@@ -294,6 +295,19 @@
   display: grid; place-items: center; cursor: pointer; flex: none;
 }
 .beta-now-composer .beta-now-icon-btn:hover { background: var(--bp-well); color: var(--bp-ink-2); }
+.beta-now-composer .beta-now-more[aria-expanded="true"] { color: var(--bp-tint-ink); background: var(--bp-tint); }
+.beta-now-more[aria-expanded="true"] svg { transform: rotate(45deg); }
+.beta-now-tools {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(64px, 100%), 1fr));
+  gap: 6px; max-width: 420px; margin: 10px auto 4px;
+}
+.beta-now-tools > button {
+  height: auto; min-height: 64px; padding: 8px 2px; border-radius: 14px;
+  background: var(--bp-card); color: var(--bp-ink-2); border: 1px solid var(--bp-line);
+  flex-direction: column; gap: 5px; font-size: 12px;
+}
+.beta-now-tools > button svg { width: 21px; height: 21px; color: var(--bp-tint-ink); }
+.beta-now-tools > button:is(:hover, :focus-visible, :active) { background: var(--bp-tint); }
 .beta-now-composer .beta-now-send {
   width: 36px; height: 36px; border-radius: 50%; border: 0;
   background: var(--bp-accent); color: #fff;

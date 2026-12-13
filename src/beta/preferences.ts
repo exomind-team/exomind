@@ -8,10 +8,12 @@ const ADAPTIVE_KEY = 'exomind:beta:desktop-adaptive';
 const OVERLAY_KEY = 'exomind:beta:overlay-enabled';
 const TIMER_POSITION_KEY = 'exomind:beta:timer-strip-position';
 const TIMER_CLICK_KEY = 'exomind:beta:timer-strip-click';
+const COMPOSER_SHORTCUT_KEY = 'exomind:beta:composer-shortcut';
 const CHANGE_EVENT = 'exomind:beta:display-preference-changed';
 export type BetaTheme = 'system' | 'light' | 'dark';
 export type BetaTimerStripPosition = 'bottom' | 'top';
 export type BetaTimerStripClick = 'expand' | 'ignore';
+export type BetaComposerShortcut = 'none' | 'camera' | 'album' | 'file';
 
 function read(key: string): string | null {
   try { return typeof window === 'undefined' ? null : localStorage.getItem(key); }
@@ -29,6 +31,21 @@ export function getBetaDesktopAdaptiveEnabled(): boolean { return read(ADAPTIVE_
 export function getBetaOverlayEnabled(): boolean { return read(OVERLAY_KEY) === 'true'; }
 export function getBetaTimerStripPosition(): BetaTimerStripPosition { return read(TIMER_POSITION_KEY) === 'top' ? 'top' : 'bottom'; }
 export function getBetaTimerStripClick(): BetaTimerStripClick { return read(TIMER_CLICK_KEY) === 'ignore' ? 'ignore' : 'expand'; }
+export function canRequestCameraCapture(): boolean {
+  return typeof navigator !== 'undefined' && (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+}
+export function getBetaComposerShortcut(): BetaComposerShortcut {
+  const value = read(COMPOSER_SHORTCUT_KEY);
+  if (value === 'camera' && canRequestCameraCapture()) return value;
+  return value === 'album' || value === 'file' ? value : 'none';
+}
+export function setBetaComposerShortcut(value: string): void {
+  if (value !== 'none' && value !== 'album' && value !== 'file' && !(value === 'camera' && canRequestCameraCapture())) {
+    throw new Error('请选择当前设备支持的输入工具');
+  }
+  persist(COMPOSER_SHORTCUT_KEY, value);
+}
 function persist(key: string, value: string): void {
   if (typeof window === 'undefined') throw new Error('当前环境无法保存显示设置');
   localStorage.setItem(key, value);
@@ -145,12 +162,15 @@ export async function openBetaOverlayForProfile(profileId: string): Promise<void
 }
 function subscribe(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY].includes(event.key)) listener(); };
+  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY, COMPOSER_SHORTCUT_KEY].includes(event.key)) listener(); };
   window.addEventListener(CHANGE_EVENT, listener);
   window.addEventListener('storage', storage);
   return () => { window.removeEventListener(CHANGE_EVENT, listener); window.removeEventListener('storage', storage); };
 }
 export const subscribeBetaDisplayPreference = subscribe;
+export function useBetaComposerShortcut(): BetaComposerShortcut {
+  return useSyncExternalStore(subscribe, getBetaComposerShortcut, () => 'none');
+}
 export function useBetaDesktopAdaptiveEnabled(): boolean {
   return useSyncExternalStore(subscribe, getBetaDesktopAdaptiveEnabled, () => true);
 }

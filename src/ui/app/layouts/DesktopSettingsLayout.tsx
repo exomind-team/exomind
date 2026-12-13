@@ -65,7 +65,7 @@ export function DesktopSettingsLayout({
           sectionRefs.current[tab.key] = node;
         }}>
           {tabItems.map((item, index) => (
-            <div key={item.id}>
+            <div key={item.id} data-setting-id={item.id} tabIndex={-1} onFocus={() => setActiveTab(tab.key)}>
               <SettingsItemRenderer item={item} ctx={ctx} />
               {index < tabItems.length - 1 ? <Divider toneColor={toneColor} /> : null}
             </div>

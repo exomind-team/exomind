@@ -18,6 +18,7 @@ export interface BetaCitationEditorHandle {
   getSelection(): DraftSelection;
   setSelectionRange(start: number, end: number): void;
   insertText(text: string): boolean;
+  insertCitation(marker: string): boolean;
 }
 
 interface Props {
@@ -28,6 +29,7 @@ interface Props {
   onEscape?: () => void;
   onPaste?: (event: ClipboardEvent<HTMLDivElement>) => void;
   onFocus?: () => void;
+  onResumeWriting?: () => void;
   onBlur?: () => void;
   disabled?: boolean;
   sourceLabel?: (citation: BetaCitation) => string | undefined;
@@ -164,6 +166,12 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
     getSelection: selection,
     setSelectionRange: (start, end) => select({ start, end }),
     insertText: replace,
+    insertCitation(marker) {
+      const { start } = selection();
+      const draft = model.current.slice(0, start) + marker + model.current.slice(start);
+      if (!parseBetaCitationBody(draft).some(part => part.type === 'citation' && part.start === start && part.raw === marker)) return false;
+      return replace(marker, caret(start));
+    },
   }));
 
   useLayoutEffect(() => {
@@ -294,7 +302,11 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
       if (event.target instanceof Element && event.target.closest('[data-remove-citation]')) event.preventDefault();
     }}
     onClick={event => {
-      if (!(event.target instanceof Element) || !event.target.closest('[data-remove-citation]')) return;
+      if (!(event.target instanceof Element)) return;
+      if (!event.target.closest('[data-remove-citation]')) {
+        if (event.target === event.currentTarget && selection().start === selection().end) props.onResumeWriting?.();
+        return;
+      }
       const range = chipRange(event.currentTarget, event.target);
       if (range) replace('', range);
     }} />;
