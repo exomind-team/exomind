@@ -1,10 +1,10 @@
 # ExoMind 0.6 · 版本与维护入口
 
-多端同步核对日期为 2026-12-13，公开分发记录沿用 2026-12-04 的快照。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
+多端同步核对日期为 2026-12-14，公开分发记录沿用 2026-12-04 的快照。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
 
 ## 当前阶段
 
-**β43 已出内部验收包**。应用源码 `2218e400`，构建请求 `9df90dbd`，Android versionCode `6043`。[四平台构建 #51](https://github.com/exomind-team/exomind/actions/runs/49095169506) 和[源码检查 #158](https://github.com/exomind-team/exomind/actions/runs/49095130228) 通过。电脑已用原档案切换 β43，移动端最后核验为 β42。手机与平板直连和 β43 安卓功耗仍待实测。[制品与复测边界](plans/2026-12-13-beta43-idle.md#候选制品) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [β42 制品](plans/2026-12-13-beta42-sync.md#候选制品) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
+**β44 已出内部验收包**。应用源码 `a8c6ac6f`，构建请求 `67d3ad5e`，Android versionCode `6044`。[四平台构建 #52](https://github.com/exomind-team/exomind/actions/runs/49131663751) 和[源码检查 #160](https://github.com/exomind-team/exomind/actions/runs/49131583388) 通过。此包包含提交唤醒、在途补查、当下拍照和相册入口、统一回复与设置搜索。Windows β44 已在独立目录重启验证。日用电脑仍为 β43，两台移动端的当前安装与功耗需单独取证。[β44 制品与实测边界](plans/2026-12-13-beta44-capture.md#候选制品) · [β43 制品](plans/2026-12-13-beta43-idle.md#候选制品) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
 
 电脑异常重启后复核了原配对和移动端读回。**提交唤醒与在途补查属于 β43 之后的源码**。复测请区分[设备现场](plans/2026-12-13-beta43-idle.md#日用电脑异常重启后的回读)和[三端副本的时延对照](plans/2026-12-13-beta43-idle.md#β43-出包后的提交唤醒)。
 

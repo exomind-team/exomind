@@ -28,3 +28,17 @@ Android 由现有 WebView 处理 `image/*` 与 `capture="environment"`。构建�
 - [Edge 操作](../../tests/visual/beta-composer-media.spec.ts) 用合成档案验证窄屏、平板和桌面布局，发送后从消息行核对图片和回复。浏览器提供测试文件，未操作移动端系统相机。
 - [多 Host 回归](../development/beta-multiorigin-sync.md#配对与复制回归) 只替换网络字节路径。候选实测仍按[重档案与功耗手册](../development/beta-heavy-profile-performance.md)核对真实安装、功耗与无线环境。
 - 下一轮语音先进入可编辑草稿。麦克风启动、识别是否出端、是否保留原音分别决定，停止或取消后核对实际资源释放。
+
+## 候选制品
+
+2026-12-14，应用源码 [`a8c6ac6f`](https://github.com/exomind-team/exomind/commit/a8c6ac6ff0dc02e2fcebdb64ca9b0168e777e37d)，构建请求 [`67d3ad5e`](https://github.com/exomind-team/exomind/commit/67d3ad5ecfc910f1f60d7987c1d762d2dc1c31a7)。[源码检查 #160](https://github.com/exomind-team/exomind/actions/runs/49131583388) 和[四平台构建 #52](https://github.com/exomind-team/exomind/actions/runs/49131663751) 成功。仅用于内部验收，未发布公开版本。已含 `d129b671` 的同步调度，时延对照见[隔离样本](2026-12-13-beta43-idle.md#β43-出包后的提交唤醒)。
+
+| 验证制品 | 字节数 | SHA-256 |
+|---|---:|---|
+| Windows x64 | 52,772,864 | `d5bd462e3f4e28f99aa2acc748e5a1250e4bb7b7d85498bff84f2b94e3e56ca5` |
+| Android arm64-v8a | 62,748,734 | `57b969cba09f7440d3d1404f4c5cb969af6fa25ac9bbaf72bf03975798248023` |
+| Android x86_64 | 71,379,003 | `d5746d8cda2ea7b6335a3ea9db36788c429c4b3ef1aed0d9ab2a3857b85e713f` |
+
+本机核对了归档摘要、构建来源、配置和依赖锁摘要、解包后文件、Windows 产品版本以及两份 Android debug APK 的包名 `com.exomind.app`、版本码 `6044`、架构、对齐和签名。签名与 β43 一致，打包后的清单包含相机应用查询。Windows 在隔离目录启动两次，设备身份保持，运行实例变化，两个监听均已释放。电脑通过内网地址回读 ARM64 全包并核对摘要，另验了分段下载。
+
+本地 Web 与构建脚本 144 个文件、1,371 项通过。类型检查、Web 构建、8 项当下浏览器回归和 34 项联调浏览器回归通过。两组浏览器用例有交集。源码合同执行 44 项 UI、3 项 Native。15 项多 Host 回归在本机及 Windows、Linux、macOS CI 通过。未对手机和平板执行安装。系统相机、相册、移动端之间的直连、重启后原件读回、无线延迟与息屏功耗待验。
