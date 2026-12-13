@@ -33,7 +33,9 @@ impl BetaHost {
             return Err(HostError::Forbidden);
         }
         let context = context(&resources.core, &authority)?;
-        Ok(resources.core.record_correction(&context, command)?)
+        let receipt = resources.core.record_correction(&context, command)?;
+        self.peers.committed(&receipt);
+        Ok(receipt)
     }
 
     /// Read one exact correction for a granted profile. Read grants can inspect

@@ -736,7 +736,9 @@ impl BetaHost {
             // Tests observe final qualification without timing the gate/SQLite gap.
             let _ = admitted.send(());
         }
-        Ok(resources.core.submit(&context, command)?)
+        let receipt = resources.core.submit(&context, command)?;
+        self.peers.committed(&receipt);
+        Ok(receipt)
     }
 
     pub fn events_page(

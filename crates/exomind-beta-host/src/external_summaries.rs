@@ -23,6 +23,8 @@ impl BetaHost {
         )?;
         // Qualification and the Core transaction share this final Host gate;
         // revocation/stop cannot interleave between them.
-        Ok(resources.core.append_external_summary(&producer, command)?)
+        let receipt = resources.core.append_external_summary(&producer, command)?;
+        self.peers.committed(&receipt);
+        Ok(receipt)
     }
 }

@@ -67,6 +67,18 @@ ACK 按 P / 原始来源 device+epoch / 目标 device 持久保存，并经当�
 
 关键代码：[元数据 inventory](../../crates/exomind-core/src/replication/origin.rs)、[Native memo/probe](../../crates/exomind-beta-host/src/peers/network.rs)、[服务探测](../../crates/exomind-beta-host/src/peers/service.rs)。
 
+## 写入后的同步调度
+
+这是 β43 出包后的源码变更。已发出的 `2218e400` 仍按周期发现历史变化。
+
+记录、更正、时间块、到点结果、原件生命周期、摘要请求与控制、摘要产出在成功提交后通知当前 Host 的同步工作线程。重放回执不重复唤醒。收到新事实时按实际交付设备排除原路，允许接力到同档案的其他设备。通知中只含档案和目标范围，既不携带正文也不授予同步权限。
+
+[通知合并](../../crates/exomind-beta-host/src/peers/history_wake.rs) 从首条通知起等 100 ms，单批最多 64 条。等待被其他任务暂时打断时保留首条通知和原截止时刻。队列溢出后继续处理最近的通知。触发和定时两种调度使用独立轮转位置，复用当前可用路由、最多两项自动拨号、配对资格、单次取消和失败退避。写入不会强制重拨，也不消耗另一项操作留下的强制检查请求。
+
+如果收发正在进行，按当前关系记住需要补查。只有匹配代次、配对和尝试的成功回执可以触发这次定向补查。迟到回执不能替换当前任务，失败或取消仍按原规则处理。新数据在发送目录冻结之后到来时，补查会重新核对真实来源目录。通知不是持久队列。无可用地址、无空闲拨号位置、接收端离线、重开或丢了通知时，仍靠原有周期调度和磁盘上的签名历史恢复。
+
+单独执行 `cargo test --locked -p exomind-beta-host --lib -- peers::network::tests::committed_records_ peers::history_wake::tests:: --test-threads=1`，按名称核对每个反例。真实负载另见[三端重档案复制](beta-heavy-profile-performance.md#三端重档案复制)。
+
 ## 配对与复制回归
 
 变更配对或恢复流程时，先写能暴露缺陷的回归。让多个无头 Host 各自创建独立磁盘 SQLite 根，

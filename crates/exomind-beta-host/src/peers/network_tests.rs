@@ -2122,6 +2122,177 @@ fn idle_probe_schedule_is_bounded_and_reset_by_an_exchange() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn committed_records_do_not_advance_the_periodic_rotation_for_unrelated_profiles() {
+    let (_root, sender, owner) = host();
+    let table = super::super::transport::test_transport::DialTable::install(
+        &sender,
+        "192.0.2.44:43344".parse().unwrap(),
+    );
+    let network = PeerNetwork::new(sender.clone(), owner.clone()).unwrap();
+    let worker = network.worker();
+    let mut pending = sender.peers.history.subscribe();
+    let profile = ProfileId::new();
+    sender.provision_profile(&owner, profile, "Active").unwrap();
+    record(&sender, &owner, profile, "one active profile");
+    let batch = tokio::time::timeout(Duration::from_secs(1), pending.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let routes = [profile, ProfileId::new(), ProfileId::new()]
+        .map(|profile| Route {
+            profile,
+            device: DeviceId::new(),
+            endpoints: vec!["192.0.2.48:43344".parse().unwrap()],
+        })
+        .to_vec();
+    let cancel = PeerCancellation::new();
+    let mut jobs = JoinSet::new();
+    let before = network.shared.lock().unwrap().route_cursor;
+    worker.dispatch_routes(routes, &mut jobs, &cancel, 0, Some(&batch));
+    assert_eq!(jobs.len(), 1);
+    while let Some(job) = jobs.join_next().await {
+        job.unwrap();
+    }
+    let after = network.shared.lock().unwrap().route_cursor;
+    table.drain().await;
+    stopped(sender).await;
+    assert_eq!(before, after, "a targeted wake changed the next periodic peer");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn committed_records_during_an_attempt_are_rechecked_only_after_the_matching_completion() {
+    let (_sender_root, sender, owner) = host();
+    let (_target_root, target, target_owner) = host();
+    let profile = pair_hosts(&target, &target_owner, &sender, &owner).await;
+    let remote = "192.0.2.46:43344".parse().unwrap();
+    let table = super::super::transport::test_transport::DialTable::install(
+        &sender,
+        "192.0.2.47:43344".parse().unwrap(),
+    );
+    table.serve(remote, &target, &target_owner);
+    sender
+        .save_peer_routes(&owner, profile, target.device_id, vec![remote])
+        .unwrap();
+    let controller = PeerNetwork::new(sender.clone(), owner.clone()).unwrap();
+    let worker = controller.worker();
+    let key = (profile, target.device_id);
+    let pairing = worker.sync_members(key).unwrap().1;
+    let reader = target.native_human_session(&target_owner, profile).unwrap();
+    let generation = controller.shared.lock().unwrap().generation;
+    let mut pending = sender.peers.history.subscribe();
+    let attempt = Uuid::new_v4();
+    let start_attempt = |id| {
+        controller.shared.lock().unwrap().progress.insert(
+            key,
+            Progress {
+                busy: true,
+                busy_id: Some(id),
+                pairing: Some(pairing),
+                ..Default::default()
+            },
+        );
+    };
+    start_attempt(attempt);
+    let added = record(&sender, &owner, profile, "arrived during an exchange");
+    let batch = tokio::time::timeout(Duration::from_secs(1), pending.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(batch.needs_check(profile, target.device_id));
+    let cancel = PeerCancellation::new();
+    let mut jobs = JoinSet::new();
+    let dispatch = |jobs: &mut JoinSet<()>| {
+        worker.dispatch_routes(
+            worker.routes().unwrap(),
+            jobs,
+            &cancel,
+            generation,
+            Some(&batch),
+        );
+    };
+    dispatch(&mut jobs);
+    dispatch(&mut jobs);
+    assert!(jobs.is_empty());
+    assert!(target.timeline_event(&reader, profile, added).unwrap().is_none());
+    worker.publish(key, generation, pairing, Some(Uuid::new_v4()), &Ok(None));
+    assert!(tokio::time::timeout(Duration::from_millis(180), pending.next()).await.is_err());
+    worker.publish(key, generation, pairing, Some(attempt), &Ok(None));
+    let recheck = tokio::time::timeout(Duration::from_secs(1), pending.next())
+        .await
+        .expect("an in-flight commit was dropped")
+        .unwrap();
+    assert!(recheck.needs_check(profile, key.1));
+    assert!(!recheck.needs_check(profile, DeviceId::new()));
+    for error in [HostError::PeerCancelled, HostError::PeerTimeout] {
+        let id = Uuid::new_v4();
+        start_attempt(id);
+        dispatch(&mut jobs);
+        worker.publish(key, generation, pairing, Some(id), &Err(error));
+        dispatch(&mut jobs);
+        assert!(jobs.is_empty(), "a write bypassed the retry deadline");
+        assert!(tokio::time::timeout(Duration::from_millis(180), pending.next()).await.is_err());
+    }
+    table.drain().await;
+    stopped(sender).await;
+    stopped(target).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn committed_records_wake_the_sender_between_periodic_checks() {
+    let (_sender_root, sender, owner) = host();
+    let (_target_root, target, target_owner) = host();
+    let profile = pair_hosts(&target, &target_owner, &sender, &owner).await;
+    let remote = "192.0.2.44:43344".parse().unwrap();
+    let table = super::super::transport::test_transport::DialTable::install(
+        &sender,
+        "192.0.2.45:43344".parse().unwrap(),
+    );
+    table.serve(remote, &target, &target_owner);
+    sender
+        .save_peer_routes(&owner, profile, target.device_id, vec![remote])
+        .unwrap();
+    let network = PeerNetwork::new(sender.clone(), owner.clone()).unwrap();
+    let human = sender.native_human_session(&owner, profile).unwrap();
+    let reader = target.native_human_session(&target_owner, profile).unwrap();
+    network.set_enabled(true).await.unwrap();
+    until(|| network.status(profile).unwrap().peers[0].last_exchange.is_some()).await;
+    let delivered = tokio::time::timeout(Duration::from_secs(3), async {
+        for index in 0..3 {
+            let command = CaptureCommand {
+                command_id: CommandId::new(),
+                event_id: EventId::new(),
+                profile_id: profile,
+                occurred_at_ms: 1000 + index,
+                text: format!("Observe before submitting again {index}"),
+                tags: vec![],
+                originals: vec![],
+            };
+            let saved = sender.capture(&human, &command).unwrap();
+            assert!(!saved.replayed);
+            loop {
+                if let Some(exomind_core::TimelineItem::Capture(item)) =
+                    target.timeline_event(&reader, profile, command.event_id).unwrap()
+                {
+                    assert_eq!(item.text, command.text);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            until(|| !network.shared.lock().unwrap().progress[&(profile, target.device_id)].busy)
+                .await;
+        }
+    })
+    .await;
+    let view = network.status(profile).unwrap().peers.remove(0);
+    network.stop().await.unwrap();
+    table.drain().await;
+    stopped(sender).await;
+    stopped(target).await;
+    assert!(view.last_manual_attempt.is_none());
+    assert!(delivered.is_ok(), "each local commit waited for a periodic peer check");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unchanged_probe_sleeps_without_faking_an_attempt_and_a_new_fact_wakes_it() {
     let (_root_a, first, first_owner) = host();
     let (_root_b, second, second_owner) = host();

@@ -232,6 +232,7 @@ pub struct NearbyPeerCandidate {
 #[derive(Clone, Default)]
 struct Progress {
     busy: bool,
+    history_pending: bool,
     connection: &'static str,
     last_sync: Option<i64>,
     error: Option<&'static str>,
@@ -359,6 +360,7 @@ struct Shared {
     nearby: HashMap<NearbyKey, NearbyCandidate>,
     observed_aliases: HashMap<(DeviceId, String), ObservedAlias>,
     route_cursor: usize,
+    history_cursor: usize,
     auto_deferred: bool,
     auto_error: Option<&'static str>,
     #[cfg(test)]
@@ -506,6 +508,7 @@ impl Drop for Busy {
                         cancel.cancel();
                     }
                     p.busy = false;
+                    p.history_pending = false;
                     p.busy_id = None;
                     if matches!(p.connection, "connecting" | "syncing") {
                         p.connection = "waiting";
@@ -1695,6 +1698,7 @@ impl PeerNetwork {
                 nearby: HashMap::new(),
                 observed_aliases: HashMap::new(),
                 route_cursor: 0,
+                history_cursor: 0,
                 auto_deferred: false,
                 auto_error: None,
                 #[cfg(test)]
@@ -3360,6 +3364,12 @@ impl Worker {
                 if p.busy_id != Some(id) {
                     return;
                 }
+                if std::mem::take(&mut p.history_pending)
+                    && result.is_ok()
+                    && p.pairing == Some(pairing)
+                {
+                    self.host.peers.history.recheck(key.0, key.1);
+                }
                 p.busy = false;
                 p.busy_id = None;
                 p.attempt_cancel = None;
@@ -3817,6 +3827,63 @@ impl Worker {
         }
         Err(failure.map_or(HostError::PeerRouteMissing, |(_, error)| error))
     }
+    fn dispatch_routes(
+        &self,
+        mut routes: Vec<Route>,
+        jobs: &mut JoinSet<()>,
+        cancel: &PeerCancellation,
+        generation: u64,
+        changes: Option<&super::history_wake::Batch>,
+    ) {
+        if let Some(batch) = changes {
+            routes.retain(|route| batch.needs_check(route.profile, route.device));
+        }
+        if routes.is_empty() || jobs.len() >= 2 {
+            return;
+        }
+        let Ok(mut state) = self.shared.lock() else {
+            return;
+        };
+        if state.generation != generation || cancel.is_cancelled() {
+            return;
+        }
+        let count = routes.len();
+        if changes.is_some() {
+            routes.rotate_left(state.history_cursor % count);
+            state.history_cursor = state.history_cursor.wrapping_add(1);
+        } else {
+            routes.rotate_left(state.route_cursor % count);
+            state.route_cursor = state.route_cursor.wrapping_add(1);
+            routes.sort_by_key(|route| !state.forced.contains(&(route.profile, route.device)));
+        }
+        for route in routes {
+            let key = (route.profile, route.device);
+            let force = changes.is_none() && state.forced.contains(&key);
+            if let Some(progress) = state.progress.get_mut(&key) {
+                if progress.busy {
+                    progress.history_pending |= changes.is_some();
+                    continue;
+                }
+                if !force && progress.retry.is_some_and(|at| at > Instant::now()) {
+                    continue;
+                }
+            }
+            if jobs.len() >= 2 {
+                continue;
+            }
+            if force {
+                state.forced.remove(&key);
+            }
+            let network = self.clone();
+            let cancel = cancel.clone();
+            jobs.spawn(async move {
+                let _ = network
+                    .attempt(route, cancel, generation, SyncTrigger::Automatic { force })
+                    .await;
+            });
+        }
+    }
+
     async fn run(
         self,
         mut listener: super::PeerTransportListener,
@@ -3843,6 +3910,7 @@ impl Worker {
         let mut auto_jobs = JoinSet::<AutoCompletion>::new();
         let mut auto = AutoQueue::new();
         let mut next_recovery = Instant::now();
+        let mut changes = self.host.peers.history.subscribe();
         loop {
             if cancel.is_cancelled() || self.host.peers.cancel.is_cancelled() {
                 break;
@@ -3852,6 +3920,16 @@ impl Worker {
             tokio::select! {
                 _=cancel.cancelled()=>break,
                 _=self.host.peers.cancel.cancelled()=>break,
+                batch = changes.next(), if jobs.len() < 2 => {
+                    let Some(batch) = batch else { break };
+                    #[cfg(test)]
+                    if self.host.peers.dial_table.get().is_some_and(|table| table.manual_only()) {
+                        continue;
+                    }
+                    if let Ok(routes) = self.routes() {
+                        self.dispatch_routes(routes, &mut jobs, &cancel, generation, Some(&batch));
+                    }
+                },
                 _=self.restore_wake.notified()=>{
                     #[cfg(test)]
                     if !self.auto_ticks_paused_for_test() {
@@ -3870,33 +3948,8 @@ impl Worker {
                     if let Ok(mut state)=self.shared.lock(){if state.generation!=generation{break;}state.addresses=listener_endpoints(&self.host, listener.addr());}
                     if let Some(socket)=&udp {if let Ok(identity)=self.host.transport_identity(&self.owner){let alias=self.host.environment_alias_announcement(&self.owner).ok().map(|(effective_alias,source,revision)|AnnouncementAlias{effective_alias,source,revision});let (legacy,enriched)=discovery_frames(&identity,listener.addr().port(),alias);for bytes in [legacy,enriched].into_iter().flatten(){let _=socket.try_send_to(&bytes,SocketAddr::from((DISCOVERY_GROUP,discovery_port())));let _=socket.try_send_to(&bytes,SocketAddr::from((Ipv4Addr::BROADCAST,discovery_port())));}}}
                     if jobs.len() >= 2 { continue; }
-                    if let Ok(mut routes) = self.automatic_routes(&cancel, generation, &mut next_recovery) {
-                        if !routes.is_empty() {
-                            let Ok(mut state) = self.shared.lock() else { return };
-                            let count = routes.len();
-                            routes.rotate_left(state.route_cursor % count);
-                            state.route_cursor = state.route_cursor.wrapping_add(1);
-                            routes.sort_by_key(|route| !state.forced.contains(&(route.profile, route.device)));
-                        }
-                        for route in routes {
-                            if jobs.len() >= 2 { break; }
-                            let key = (route.profile, route.device);
-                            let force = {
-                                let Ok(mut state) = self.shared.lock() else { return };
-                                let force = state.forced.remove(&key);
-                                if state.progress.get(&key).is_some_and(|progress| {
-                                    progress.busy || (!force && progress.retry.is_some_and(|at| at > Instant::now()))
-                                }) {
-                                    continue;
-                                }
-                                force
-                            };
-                            let network = self.clone();
-                            let cancel = cancel.clone();
-                            jobs.spawn(async move {
-                                let _ = network.attempt(route, cancel, generation, SyncTrigger::Automatic { force }).await;
-                            });
-                        }
+                    if let Ok(routes) = self.automatic_routes(&cancel, generation, &mut next_recovery) {
+                        self.dispatch_routes(routes, &mut jobs, &cancel, generation, None);
                     }
                     #[cfg(test)]
                     if !self.auto_ticks_paused_for_test() {
@@ -3937,6 +3990,7 @@ impl Worker {
                 shared.candidates.clear();
                 for progress in shared.progress.values_mut() {
                     progress.busy = false;
+                    progress.history_pending = false;
                     progress.busy_id = None;
                     if let Some(cancel) = progress.attempt_cancel.take() {
                         cancel.cancel();

@@ -310,6 +310,7 @@ impl BetaHost {
         let receipt = r
             .core
             .request_summary(&context(&r.core, &authority)?, command)?;
+        self.peers.committed(&receipt);
         self.summary_jobs.notify_work();
         Ok(receipt)
     }
@@ -337,6 +338,7 @@ impl BetaHost {
         let store = ensure_local_intents(r, self.device_id)?;
         summary_material_consent::store_request(store, command, consent)?;
         let receipt = r.core.request_summary(&core_context, command)?;
+        self.peers.committed(&receipt);
         self.summary_jobs.invalidate();
         Ok(receipt)
     }
@@ -362,6 +364,7 @@ impl BetaHost {
             }
         }
         let receipt = r.core.control_summary(&core_context, command)?;
+        self.peers.committed(&receipt);
         self.summary_jobs.notify_work();
         Ok(receipt)
     }
@@ -397,6 +400,7 @@ impl BetaHost {
         let store = ensure_local_intents(r, self.device_id)?;
         summary_material_consent::store_control(store, command, selection, consent)?;
         let receipt = r.core.control_summary(&core_context, command)?;
+        self.peers.committed(&receipt);
         self.summary_jobs.invalidate();
         Ok(receipt)
     }
@@ -665,8 +669,12 @@ impl BetaHost {
             Ok(Some(config))
                 if config.enabled && config.revision == claim.configuration.revision =>
             {
-                r.core
-                    .finish_summary_attempt(executor, &claim.work.ticket, output)?;
+                if let exomind_core::SummaryCommitOutcome::Applied { receipt, .. } = r
+                    .core
+                    .finish_summary_attempt(executor, &claim.work.ticket, output)?
+                {
+                    self.peers.committed(&receipt);
+                }
             }
             Ok(_) => {
                 r.core.fail_summary_attempt(

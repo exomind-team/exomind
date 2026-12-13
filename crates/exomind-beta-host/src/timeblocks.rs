@@ -306,9 +306,12 @@ impl BetaHost {
             if !self.accepting.load(Ordering::Acquire) {
                 return Err(HostError::Stopped);
             }
-            resources
+            if let exomind_core::DeadlineOutcome::Applied(receipt) = resources
                 .core
-                .complete_deadline(&scheduler, &ticket, &stamp)?;
+                .complete_deadline(&scheduler, &ticket, &stamp)?
+            {
+                self.peers.committed(&receipt);
+            }
         }
         Ok(())
     }
@@ -348,12 +351,16 @@ impl BetaHost {
             if !self.accepting.load(Ordering::Acquire) {
                 return Err(HostError::Stopped);
             }
-            resources
+            if let exomind_core::DeadlineOutcome::Applied(receipt) = resources
                 .core
-                .complete_deadline(&scheduler, &ticket, &stamp)?;
+                .complete_deadline(&scheduler, &ticket, &stamp)?
+            {
+                self.peers.committed(&receipt);
+            }
         }
         let result = resources.core.apply_timeblock(&context, command, &stamp)?;
         drop(state);
+        self.peers.committed(&result);
         self.wake_services();
         Ok(result)
     }

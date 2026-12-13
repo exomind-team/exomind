@@ -504,6 +504,19 @@ jobs:
               ],
             },
             {
+              name: 'peer-commit-wake',
+              args: ['test', '--locked', '-p', 'exomind-beta-host', '--lib', '--',
+                'peers::network::tests::committed_records_', 'peers::history_wake::tests::', '--test-threads=1'],
+              expected: [
+                'committed_records_wake_the_sender_between_periodic_checks',
+                'committed_records_during_an_attempt_are_rechecked_only_after_the_matching_completion',
+                'committed_records_do_not_advance_the_periodic_rotation_for_unrelated_profiles',
+                'coalesces_commits_and_does_not_lose_the_first_wake_when_select_is_cancelled',
+                'relay_skips_only_a_single_known_carrier',
+                'lagged_consumer_keeps_the_latest_hint_and_a_new_worker_has_no_old_queue',
+              ],
+            },
+            {
               name: 'idle-sync-probes',
               args: ['test', '--locked', '-p', 'exomind-beta-host', '--lib', '--',
                 'unchanged_probe_sleeps', 'idle_probe_schedule', 'restore_pending_bypasses_auto_size_limit',

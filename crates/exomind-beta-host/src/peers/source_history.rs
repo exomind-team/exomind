@@ -404,6 +404,7 @@ impl BetaHost {
                     },
                 )?;
                 if ack.inserted != 0 {
+                    self.peers.history.imported(member.profile_id, member.device_id);
                     self.summary_jobs.notify_work();
                 }
                 let position = resources.core.verified_origin_receive_state(&context)?;

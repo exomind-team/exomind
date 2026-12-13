@@ -6,11 +6,14 @@ mod original_transfer;
 mod test_discovery;
 #[cfg(test)]
 mod federation_tests;
+#[cfg(test)]
+mod heavy_sync_tests;
 pub use original_transfer::{OriginalTransferOptions, OriginalTransferResult};
 pub(crate) mod framing;
 pub(crate) mod identity;
 mod origin_proof;
 mod source_history;
+mod history_wake;
 mod network;
 mod network_management;
 mod network_store;
@@ -127,6 +130,7 @@ struct Counts {
 }
 pub(crate) struct Runtime {
     cancel: PeerCancellation,
+    history: history_wake::HistoryWake,
     counts: Mutex<Counts>,
     idle: Condvar,
     connections: Arc<tokio::sync::Semaphore>,
@@ -145,6 +149,7 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             cancel: PeerCancellation::new(),
+            history: history_wake::HistoryWake::default(),
             counts: Mutex::new(Counts::default()),
             idle: Condvar::new(),
             connections: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),

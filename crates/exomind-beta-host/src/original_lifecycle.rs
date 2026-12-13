@@ -126,7 +126,7 @@ impl BetaHost {
         let state = self.active_state()?;
         let resources = crate::resources(&state)?;
         let human = resources.core.local_human(command.profile_id)?;
-        Ok(resources.core.apply_original_lifecycle_with_clock(
+        let receipt = resources.core.apply_original_lifecycle_with_clock(
             &human,
             command,
             OriginalLifecycleClock {
@@ -135,7 +135,9 @@ impl BetaHost {
                 elapsed_ms: sample.elapsed_ms,
             },
             self.original_reclaim_window_ms,
-        )?)
+        )?;
+        self.peers.committed(&receipt);
+        Ok(receipt)
     }
 
     /// Explicitly retries bytes after a failed hash verification. The Core
