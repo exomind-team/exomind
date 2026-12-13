@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**β42 三端日用，β43 验证中**。β42 应用源码 `5754035c`，构建请求 `c969268b`，Android versionCode `6042`。[四平台构建 #50](https://github.com/exomind-team/exomind/actions/runs/49081722956) 和[源码合同 #157](https://github.com/exomind-team/exomind/actions/runs/49081470791) 通过。原档案上的两条电脑配对已恢复接力，手机和平板直连仍待验收。[β43 联调与调度修订](plans/2026-12-13-beta43-idle.md) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [β42 制品与验证边界](plans/2026-12-13-beta42-sync.md#候选制品) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
+**β43 已出内部验收包**。应用源码 `2218e400`，构建请求 `9df90dbd`，Android versionCode `6043`。[四平台构建 #51](https://github.com/exomind-team/exomind/actions/runs/49095169506) 和[源码检查 #158](https://github.com/exomind-team/exomind/actions/runs/49095130228) 通过。电脑已用原档案切换 β43，移动端最后核验为 β42。手机与平板直连和 β43 安卓功耗仍待实测。[制品与复测边界](plans/2026-12-13-beta43-idle.md#候选制品) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [β42 制品](plans/2026-12-13-beta42-sync.md#候选制品) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
 
 ## 候选与验收入口
 
