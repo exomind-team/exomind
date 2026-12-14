@@ -6,7 +6,9 @@
 
 **β44 听写与交接修订包已出**。应用源码 `8312df44`，构建请求 `3ab24a13`，Android versionCode `6044`。[四平台构建 #53](https://github.com/exomind-team/exomind/actions/runs/49142922008) 通过。与 [β44 首包](plans/2026-12-13-beta44-capture.md#候选制品) 同版本号，请按设置中的构建标识区分。修订保留提交唤醒、拍照、相册、回复和设置搜索，加入系统听写、协作署名、交接簿和按记录查证设备回执。Windows 制品已在独立档案用真实人类及 Agent 授权验证交接、去重、撤权和重启读回。日用电脑仍为 β43。远端设备安装、识别服务、跨人协作和息屏功耗另验。
 
-[β44 修订路线及制品](plans/2026-12-14-beta44-daily-collaboration.md#交付记录) · [交接与工具接入](development/beta-handoffs.md) · [β43 制品](plans/2026-12-13-beta43-idle.md#候选制品) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
+[β44 修订路线及制品](plans/2026-12-14-beta44-daily-collaboration.md#交付记录) · [身份与提及（替代交接的方向）](development/2026-12-15-identity-and-mention.md) · [交接（降级为实验）](development/beta-handoffs.md) · [β43 制品](plans/2026-12-13-beta43-idle.md#候选制品) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
+
+**2026-12-15 方向调整**：交接不再进入主路径。用户裁定轻量级消息总线不承担任务状态机；后续以「身份 + 提及（`@XX`）」替代，见[身份与提及](development/2026-12-15-identity-and-mention.md)。β44 已有的交接记录保留可读，不新增。
 
 电脑异常重启后复核了原配对和移动端读回。**提交唤醒与在途补查属于 β43 之后的源码**。复测请区分[设备现场](plans/2026-12-13-beta43-idle.md#日用电脑异常重启后的回读)和[三端副本的时延对照](plans/2026-12-13-beta43-idle.md#β43-出包后的提交唤醒)。
 
