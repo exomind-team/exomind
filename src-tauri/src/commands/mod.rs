@@ -1,7 +1,6 @@
 //! 命令模块导出
 //! 导出所有 Tauri 命令
 
-#[cfg(feature = "alpha-legacy-runtime")]
 pub mod asr_commands;
 #[cfg(feature = "alpha-legacy-runtime")]
 pub mod dev_commands;

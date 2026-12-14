@@ -1,163 +1,296 @@
-import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Mic, Square } from 'lucide-react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { AudioLines, RotateCcw, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { betaUuid } from './initialization';
+import { providerFor, type DictationAdapter, type DictationSession, type DictationUpdate } from './dictation';
 import {
-  dictationLanguage, dictationLanguages, dictationMode, dictationProblems, logSystemConsent,
-  observeDictationHistory, readDictationHistory, systemDictation,
-  type DictationAdapter, type DictationSession, type DictationUpdate,
-} from './dictation';
+  approveDictation, dictationApproved, dictationLabels, dictationProblems, logDictation, observeDictationSettings,
+  readDictationSettings, type DictationMode, type DictationSettings,
+} from './dictation-settings';
+import './beta-dictation.css';
 
+export interface BetaDictationHandle { stop(): void }
 type View = DictationUpdate | { phase: 'consent' };
-type Attempt = { id: string; session?: DictationSession; network: boolean; started: number };
-const outcomeLabels = { requested: '已同意，结果未知', failed: '未成功', cancelled: '已取消', result: '已返回文字' };
-
-export function DictationHistory() {
-  const [records, setRecords] = useState(readDictationHistory);
-  useEffect(() => observeDictationHistory(() => setRecords(readDictationHistory())), []);
-  return <details className="px-4 py-3 text-xs text-secondary">
-    <summary className="cursor-pointer py-1 text-sm text-strong">听写授权记录 · {records.length}</summary>
-    <p className="my-2">本机最近 20 次允许系统服务联网的请求。仅记录授权和结果，实际网络传输由系统服务决定。</p>
-    {records.map(record => <div key={record.id} className="flex flex-wrap justify-between gap-1 py-1">
-      <time>{new Date(record.time).toLocaleString()}</time><span>{outcomeLabels[record.outcome]}</span>
-    </div>)}
-  </details>;
+type Attempt = {
+  id: string;
+  mode: DictationMode;
+  started: number;
+  approved: boolean;
+  session?: DictationSession;
+  generation: number;
+  previous: string;
+  text: string;
+  stopping: boolean;
+  continuation?: ReturnType<typeof setTimeout>;
+};
+interface Props {
+  profileName: string;
+  onInsert: (text: string) => void | Promise<void>;
+  onPreview?: (text: string) => void;
+  onClose: () => void;
+  adapter?: DictationAdapter;
+  desktop?: boolean;
+  onCopy?: (text: string) => Promise<void>;
+  copyOnly?: boolean;
 }
 
-export function BetaDictation({ profileName, onInsert, onClose, adapter }: {
-  profileName: string; onInsert: (text: string) => void; onClose: () => void; adapter?: DictationAdapter;
-}) {
-  const [engine] = useState(() => adapter ?? systemDictation());
-  const [language] = useState(dictationLanguage.get);
-  const [network] = useState(() => dictationMode.get() === 'system');
-  const [oneTime, setOneTime] = useState(false);
-  const [view, setView] = useState<View>({ phase: network ? 'consent' : 'preparing' });
+function configuration(): { settings: DictationSettings; approved: boolean } | undefined {
+  try {
+    const settings = readDictationSettings();
+    return { settings, approved: dictationApproved(settings.mode) };
+  } catch { return undefined; }
+}
+
+function concatenate(before: string, next: string) {
+  return /[a-z0-9]$/i.test(before) && /^[a-z0-9]/i.test(next) ? before + ' ' + next : before + next;
+}
+
+export const BetaDictation = forwardRef<BetaDictationHandle, Props>(function BetaDictation(props, ref) {
+  const [{ settings, approved }] = useState(() => configuration() ?? { settings: undefined, approved: false });
+  const [mode, setMode] = useState<DictationMode>(settings?.mode ?? 'system');
+  const [remember, setRemember] = useState(false);
+  const [view, setView] = useState<View>(() => !settings ? { phase: 'failed', code: 'configuration' }
+    : { phase: approved ? 'preparing' : 'consent' });
   const [seconds, setSeconds] = useState(0);
   const [edited, setEdited] = useState('');
   const [insertError, setInsertError] = useState(false);
   const [logError, setLogError] = useState(false);
+  const [inserting, setInserting] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
   const active = useRef<Attempt | null>(null);
   const inserted = useRef(false);
+  const mounted = useRef(false);
+  const preserved = useRef('');
+  const latest = useRef(props);
+  latest.current = props;
   const running = view.phase === 'listening' || view.phase === 'preparing' || view.phase === 'processing';
 
-  function retire(outcome: 'failed' | 'cancelled' | 'result') {
+  function preview(text: string) {
+    preserved.current = text;
+    latest.current.onPreview?.(text);
+  }
+  function retire(outcome: 'failed' | 'cancelled' | 'result', code?: string) {
     const attempt = active.current;
     active.current = null;
     if (!attempt) return;
+    clearTimeout(attempt.continuation);
     try { attempt.session?.cancel(); } catch {}
-    if (attempt.network) {
-      try { logSystemConsent(attempt.id, outcome); } catch { setLogError(true); }
+    try { logDictation(attempt, outcome, code); } catch { if (mounted.current) setLogError(true); }
+  }
+  function close() {
+    retire('cancelled');
+    preview('');
+    latest.current.onClose();
+  }
+  function insert(text: string) {
+    if (inserted.current || !text.trim()) return;
+    inserted.current = true;
+    latest.current.onPreview?.('');
+    const recover = () => {
+      if (!mounted.current) return;
+      inserted.current = false;
+      setInserting(false);
+      setInsertError(true);
+      setEdited(text);
+      setView({ phase: 'result', text });
+    };
+    try {
+      const result = latest.current.onInsert(text);
+      if (result) {
+        setInserting(true);
+        void result.then(() => { if (mounted.current) close(); }, recover);
+      } else close();
+    } catch { recover(); }
+  }
+  function finish(attempt: Attempt, code?: string) {
+    if (active.current !== attempt) return;
+    const text = attempt.text;
+    const problem = code ?? (text.trim() ? undefined : 'no_match');
+    retire(problem ? 'failed' : 'result', problem);
+    if (problem) {
+      preview(text);
+      setView({ phase: 'failed', code: problem, text });
+    } else {
+      setEdited(text);
+      setView({ phase: 'result', text });
+      if (!latest.current.desktop) insert(text);
     }
   }
-  function begin(allowNetwork: boolean) {
-    if (active.current) return;
+  function segment(attempt: Attempt) {
+    if (!settings || attempt !== active.current) return;
+    attempt.continuation = undefined;
+    const generation = ++attempt.generation;
+    const engine = latest.current.adapter ?? providerFor(attempt.mode).adapter();
+    try {
+      const session = engine.start({
+        network: attempt.mode !== 'device', language: settings.language, pauseForMs: settings.pauseForMs,
+        minimumMs: settings.minimumMs, timeoutMs: settings.timeoutMs,
+      }, update => {
+        if (active.current !== attempt || generation !== attempt.generation) return;
+        if (update.text?.trim()) {
+          const text = concatenate(attempt.previous, update.text);
+          if (text.length > 8000) {
+            attempt.text = text.slice(0, 8000);
+            finish(attempt, 'limit');
+            return;
+          }
+          if (attempt.text !== text) {
+            attempt.text = text;
+            preview(text);
+          }
+        }
+        if (update.phase === 'failed') {
+          finish(attempt, update.code);
+        } else if (update.phase === 'result') {
+          if (attempt.stopping || attempt.mode === 'volcano' || !update.text.trim()) {
+            finish(attempt);
+            return;
+          }
+          attempt.generation++;
+          attempt.session?.cancel();
+          attempt.session = undefined;
+          attempt.previous = attempt.text;
+          setView({ phase: 'preparing', text: attempt.text });
+          attempt.continuation = setTimeout(() => segment(attempt), 180);
+        } else {
+          setView({ ...update, phase: attempt.stopping ? 'processing' : update.phase, text: attempt.text });
+        }
+      });
+      if (active.current !== attempt || generation !== attempt.generation) session.cancel();
+      else attempt.session = session;
+    } catch { finish(attempt, 'unavailable'); }
+  }
+  function begin(provider: DictationMode, authorized: boolean) {
+    if (!settings || active.current || !mounted.current) return;
+    if (document.hidden) { setView({ phase: 'failed', code: 'interrupted' }); return; }
     setInsertError(false);
     setSeconds(0);
-    setEdited('');
-    const attempt: Attempt = { id: betaUuid(), network: allowNetwork, started: Date.now() };
-    if (allowNetwork) {
-      try { logSystemConsent(attempt.id, 'requested'); }
-      catch { setView({ phase: 'failed', code: 'consent' }); return; }
-    }
+    const attempt: Attempt = {
+      id: betaUuid(), mode: provider, started: Date.now(), approved: authorized,
+      generation: 0, previous: preserved.current, text: preserved.current, stopping: false,
+    };
+    try { logDictation(attempt, 'requested'); }
+    catch { setView({ phase: 'failed', code: 'consent' }); return; }
     active.current = attempt;
-    setView({ phase: 'preparing' });
-    try {
-      attempt.session = engine.start({ network: allowNetwork, language }, update => {
-        if (active.current !== attempt) return;
-        if (update.phase === 'result' || update.phase === 'failed') {
-          if (update.phase === 'result') setEdited(update.text);
-          retire(update.phase);
-        }
-        setView(update);
-      });
-      if (active.current !== attempt) attempt.session.cancel();
-    } catch {
-      retire('failed');
-      setView({ phase: 'failed', code: 'unavailable' });
-    }
+    setView({ phase: 'preparing', text: attempt.previous });
+    segment(attempt);
   }
-  useEffect(() => {
-    let mounted = true;
-    if (!network) void Promise.resolve().then(() => { if (mounted && !document.hidden) begin(false); });
-    function interrupt() {
-      if (!document.hidden || !active.current) return;
-      retire('cancelled');
-      setView({ phase: 'failed', code: 'interrupted' });
+  function authorize() {
+    try {
+      if (remember) approveDictation(mode);
+      begin(mode, remember);
+    } catch { setView({ phase: 'failed', code: 'consent' }); }
+  }
+  function retry(provider: DictationMode) {
+    setRemember(false);
+    setMode(provider);
+    try {
+      if (dictationApproved(provider)) begin(provider, true);
+      else setView({ phase: 'consent' });
+    } catch { setView({ phase: 'failed', code: 'configuration' }); }
+  }
+  function stop() {
+    const attempt = active.current;
+    if (!attempt || attempt.stopping) return;
+    attempt.stopping = true;
+    if (attempt.continuation) {
+      finish(attempt);
+      return;
     }
-    document.addEventListener('visibilitychange', interrupt);
-    return () => { mounted = false; document.removeEventListener('visibilitychange', interrupt); retire('cancelled'); };
-  }, [engine, network]);
+    setView({ phase: 'processing', text: attempt.text });
+    try { attempt.session?.stop(); }
+    catch { finish(attempt, 'interrupted'); }
+  }
+  useImperativeHandle(ref, () => ({ stop }));
   useEffect(() => {
-    if (!running) return;
+    mounted.current = true;
+    let cancelled = false;
+    if (settings && approved) void Promise.resolve().then(() => {
+      if (!cancelled) retry(settings.mode);
+    });
+    const interrupt = (event: Event) => {
+      if ((document.hidden || event.type === 'pagehide') && active.current) finish(active.current, 'interrupted');
+    };
+    const changed = observeDictationSettings(() => {
+      const attempt = active.current;
+      if (!attempt || !attempt.approved || attempt.mode === 'device') return;
+      try {
+        if (!dictationApproved(attempt.mode)) finish(attempt, 'revoked');
+      } catch { finish(attempt, 'configuration'); }
+    });
+    document.addEventListener('visibilitychange', interrupt);
+    window.addEventListener('pagehide', interrupt);
+    return () => {
+      mounted.current = false;
+      cancelled = true;
+      changed();
+      document.removeEventListener('visibilitychange', interrupt);
+      window.removeEventListener('pagehide', interrupt);
+      retire('cancelled');
+      latest.current.onPreview?.('');
+    };
+  }, [settings, approved]);
+  useEffect(() => {
+    if (!running || !settings) return;
     const interval = setInterval(() => {
-      if (!active.current) return;
-      const elapsed = Math.floor((Date.now() - active.current.started) / 1000);
-      setSeconds(elapsed);
-      if (elapsed >= 60) {
-        retire('failed');
-        setView({ phase: 'failed', code: 'timeout' });
-      }
+      const attempt = active.current;
+      if (!attempt) return;
+      const elapsed = Math.max(0, Date.now() - attempt.started);
+      setSeconds(Math.floor(elapsed / 1000));
+      if (elapsed >= settings.timeoutMs) finish(attempt, 'timeout');
     }, 1000);
     return () => clearInterval(interval);
-  }, [running]);
-  function close() { retire('cancelled'); onClose(); }
-  function stop() {
-    setView({ phase: 'processing' });
-    try { active.current?.session?.stop(); }
-    catch { retire('failed'); setView({ phase: 'failed', code: 'interrupted' }); }
-  }
-  function insert() {
-    if (inserted.current || !edited.trim()) return;
-    try { onInsert(edited); }
-    catch { setInsertError(true); return; }
-    inserted.current = true;
-    close();
-  }
+  }, [running, settings]);
+
   const level = view.phase === 'listening' && view.level !== undefined ? Math.round(view.level * 100) : null;
-  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
-    <DialogContent className="beta-dictation max-h-[88dvh] max-w-md overflow-y-auto rounded-3xl" onCloseAutoFocus={event => {
-      if (inserted.current) event.preventDefault();
-    }}>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2"><AudioLines aria-hidden size={20}/>语音转文字</DialogTitle>
-        <DialogDescription>{profileName} · {dictationLanguages.find(option => option.value === language)?.label}
-          {' · '}{network || oneTime ? '系统服务' : '仅在本机识别'}</DialogDescription>
-      </DialogHeader>
-      {view.phase === 'consent' && <p className="text-sm leading-relaxed">系统识别服务可能把本次麦克风音频发送给服务提供方。外心不保存原声，只在本机记下本次授权时间和处理结果。取消不会启动麦克风。</p>}
-      {running && <div className="space-y-3 rounded-2xl bg-surface p-4">
-        <div className="flex items-center justify-between text-sm">
-          <span role="status">{view.phase === 'preparing' ? '正在等待麦克风权限和识别服务' : view.phase === 'processing' ? '正在整理文字' : '正在听，请说话'}</span>
-          <span className="shrink-0 font-mono tabular-nums">{seconds} / 60 秒</span>
-        </div>
-        {level !== null && <div role="meter" aria-label="输入音量" aria-valuenow={level} aria-valuemin={0} aria-valuemax={100}
-          className="flex h-10 items-center gap-1">{Array.from({ length: 20 }, (_, index) => <span key={index}
-            className={'flex-1 rounded-full ' + (index * 5 < level ? 'bg-brand-accent' : 'bg-border-card')}
-            style={{ height: `${20 + index * 4}%` }}/>)}</div>}
-        {view.text && <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{view.text}</p>}
-      </div>}
-      {view.phase === 'failed' && <p role="alert" className="text-sm text-destructive">{dictationProblems[view.code] ?? dictationProblems.interrupted}</p>}
-      {view.phase === 'result' && <label className="grid gap-2 text-sm">听写文字
-        <textarea className="min-h-28 resize-none rounded-2xl border border-border-card bg-surface p-3" maxLength={8000}
-          value={edited} onChange={event => setEdited(event.target.value)}/>
-      </label>}
-      {insertError && <p role="alert">未能加入草稿。请保留或复制文字，再重试。</p>}
-      {logError && <p role="alert">授权已记录，处理结果未能更新。</p>}
-      <p className="text-xs text-muted">不自动发送。要保留原声，请使用输入框旁的录音按钮。</p>
-      <DialogFooter className="gap-2">
-        <Button type="button" variant="ghost" onClick={close}>{running ? '取消听写' : '取消'}</Button>
-        {view.phase === 'listening' && <Button type="button" onClick={stop}><Square size={14} aria-hidden/>说完了</Button>}
-        {view.phase === 'consent' && <Button type="button" onClick={() => begin(true)}>同意本次使用系统服务</Button>}
-        {view.phase === 'failed' && !network && !oneTime && view.code === 'offline_unavailable' &&
-          <Button type="button" variant="outline" onClick={() => { setOneTime(true); setView({ phase: 'consent' }); }}>本次改用系统服务</Button>}
-        {view.phase === 'failed' && <Button type="button" onClick={() => {
-          setOneTime(false);
-          if (network) setView({ phase: 'consent' });
-          else begin(false);
-        }}>
-          <Mic aria-hidden size={16}/>重新听写</Button>}
-        {view.phase === 'result' && <Button type="button" onClick={insert} disabled={!edited.trim()}>加入草稿</Button>}
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>;
-}
+  return <section aria-label="语音转文字" className="beta-dictation beta-voice-bar" onKeyDown={event => {
+    if (event.key === 'Escape' && !inserting) { event.preventDefault(); event.stopPropagation(); close(); }
+  }}>
+    {view.phase === 'consent' && <div className="beta-voice-consent">
+      <strong>开启{dictationLabels[mode]}语音识别？</strong>
+      <span className="ml-2 text-xs">{props.profileName}</span>
+      <p>{mode === 'volcano' ? '麦克风音频将发送给火山引擎，可能产生费用。' : '系统识别服务可能把麦克风音频发送给服务提供方。'}
+        外心不保存原声，只在本机记录服务、时间、时长和结果。可在设置撤销。</p>
+      <label className="inline-flex items-center gap-2"><input type="checkbox" checked={remember}
+        onChange={event => setRemember(event.target.checked)}/>以后默认开启</label>
+    </div>}
+    {running && <div className="beta-voice-state">
+      <AudioLines size={17} aria-hidden/><span role="status">{view.phase === 'preparing' ? '正在准备听写'
+        : view.phase === 'processing' ? '正在整理文字' : '正在听'}</span>
+      <span className="text-xs">{dictationLabels[mode]} · {seconds} / {(settings?.timeoutMs ?? 0) / 1000} 秒</span>
+      {level !== null && <meter aria-label="输入音量" aria-valuenow={level} min={0} max={100} value={level}/>}
+    </div>}
+    {view.phase === 'failed' && <div role="alert">
+      {preserved.current && <strong>识别已中断，已保留部分文字。 </strong>}
+      {Object.prototype.hasOwnProperty.call(dictationProblems, view.code) ? dictationProblems[view.code] : dictationProblems.interrupted}
+    </div>}
+    {(props.desktop || !props.onPreview) && view.phase !== 'consent' && view.phase !== 'result'
+      && preserved.current && <p className="beta-voice-text">{preserved.current}</p>}
+    {view.phase === 'result' && <label className="grid gap-1">听写文字
+      <textarea className="beta-voice-text border" maxLength={8000} rows={2} value={edited}
+        readOnly={props.desktop} onChange={event => setEdited(event.target.value)}/>
+    </label>}
+    {insertError && <p role="alert">{props.desktop ? '目标窗口已变化或无法插入，请核对原窗口，或复制文字。' : '未能加入草稿，请保留或复制文字，再重试。'}</p>}
+    {logError && <p role="alert">处理结果未能写入听写记录。</p>}
+    {copyStatus && <p role="status">{copyStatus}</p>}
+    <div className="beta-voice-actions">
+      <Button type="button" variant="ghost" size="sm" onClick={close} disabled={inserting}>{running ? '取消听写' : '取消'}</Button>
+      {running && <Button type="button" size="sm" onClick={stop} disabled={!!active.current?.stopping}><Square size={13}/>说完了</Button>}
+      {view.phase === 'consent' && <Button type="button" size="sm" onClick={authorize}>开启</Button>}
+      {view.phase === 'failed' && (view.code === 'offline_unavailable' || view.code === 'offline_language') && mode === 'device' &&
+        <Button type="button" size="sm" variant="outline" onClick={() => retry('system')}>本次改用系统服务</Button>}
+      {view.phase === 'failed' && settings &&
+        <Button type="button" size="sm" variant="outline" onClick={() => retry(mode)}><RotateCcw size={14}/>重新听写</Button>}
+      {view.phase === 'failed' && preserved.current &&
+        <Button type="button" size="sm" onClick={() => {
+          if (props.desktop) { setEdited(preserved.current); setView({ phase: 'result', text: preserved.current }); }
+          else insert(preserved.current);
+        }}>就这样</Button>}
+      {view.phase === 'result' && props.onCopy && <Button type="button" size="sm" variant="outline"
+        onClick={() => void props.onCopy?.(edited).then(() => setCopyStatus('已复制到系统剪贴板'), () => setCopyStatus('未能复制，请重试'))}
+        disabled={inserting || !edited.trim()}>复制</Button>}
+      {view.phase === 'result' && !props.copyOnly && <Button type="button" size="sm" onClick={() => insert(edited)}
+        disabled={inserting || !edited.trim()}>{props.desktop ? '插入原窗口' : '加入草稿'}</Button>}
+    </div>
+  </section>;
+});

@@ -1,16 +1,16 @@
 import { useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
-import { ArrowUp, AudioLines, Camera, ClipboardPaste, Inbox, Images, Paperclip, Plus } from 'lucide-react';
+import { ArrowUp, Camera, ClipboardPaste, Images, Mic, Paperclip, Plus, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { canRequestCameraCapture, useBetaComposerShortcut } from './preferences';
 
 /** The Beta-specific body editor shares the existing controller and attachment controls. */
 export function BetaComposerRow({ editor, voiceControl, beforeControls, inputStatus, onSend, onPasteClick,
-  onAttachmentClick, onImages, onDictate, onHandoff, pasteFeedback, sendLabel, sendDisabled, hasContent, tags, showTags, variant = 'default' }: {
+  onAttachmentClick, onImages, onDictate, dictating = false, pasteFeedback, sendLabel, sendDisabled, hasContent, tags, showTags, variant = 'default' }: {
   tags: ReactNode; showTags: boolean; editor: ReactNode; voiceControl: ReactNode; beforeControls: ReactNode; inputStatus: ReactNode;
   onSend: () => void; onPasteClick: () => void; onAttachmentClick?: () => void;
   onImages?: (images: File[]) => void;
   onDictate?: () => void;
-  onHandoff?: () => void;
+  dictating?: boolean;
   pasteFeedback: 'idle' | 'success' | 'error'; sendLabel: string; sendDisabled: boolean; hasContent: boolean;
   variant?: 'default' | 'journal';
 }) {
@@ -40,9 +40,7 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
   const actions = [
     ...(showCamera ? [{ key: 'camera', label: '拍照', icon: Camera, run: () => camera.current?.click() }] : []),
     ...(onImages ? [{ key: 'album', label: '相册', icon: Images, run: () => album.current?.click() }] : []),
-    ...(onDictate ? [{ key: 'dictation', label: '听写', icon: AudioLines, run: onDictate }] : []),
     ...(onAttachmentClick ? [{ key: 'file', label: '附件', icon: Paperclip, run: onAttachmentClick }] : []),
-    ...(onHandoff ? [{ key: 'handoff', label: '交接', icon: Inbox, run: onHandoff }] : []),
     { key: 'paste', label: '剪贴板', icon: ClipboardPaste, run: onPasteClick },
   ];
   const pinned = actions.find(action => action.key === shortcut);
@@ -63,12 +61,18 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
     {onImages && <input type="file" ref={album} hidden aria-label="从相册选择图片" accept="image/*" multiple onChange={selectImages} />}
     <div className={journal ? 'beta-now-composer-row' : 'flex items-end gap-1 rounded-2xl border border-border-card bg-card p-2 shadow-sm focus-within:border-brand-accent'}>
       <div className={journal ? 'beta-now-input min-w-0 flex-1' : 'min-w-0 flex-1'}>{editor}</div>
-      {voiceControl}
+      {onDictate && <Button type="button" variant="ghost" size="icon"
+        aria-label={dictating ? '结束听写' : '听写'} title={dictating ? '结束听写' : '听写'} aria-pressed={dictating}
+        className={'beta-now-icon-btn' + (dictating ? ' beta-dictating' : '')}
+        onMouseDown={event => event.preventDefault()} onClick={() => { setTools(false); onDictate(); }}>
+        {dictating ? <Square aria-hidden size={17}/> : <Mic aria-hidden size={19}/>}
+      </Button>}
+      {!dictating && voiceControl}
       {pinned && <Button type="button" variant="ghost" size="icon" aria-label={'快捷打开' + pinned.label}
         title={pinned.label} onClick={pinned.run} className={journal ? 'beta-now-icon-btn' : undefined}><pinned.icon aria-hidden="true" size={18} /></Button>}
       <Button ref={toolTrigger} type="button" variant="ghost" size="icon" aria-label="更多输入工具" aria-expanded={tools} aria-controls={toolPanelId}
         onClick={() => setTools(value => !value)} className={journal ? 'beta-now-icon-btn beta-now-more' : undefined}><Plus aria-hidden="true" size={18} /></Button>
-      {expanded && <Button type="button" size="icon" title={sendLabel} aria-label={sendLabel} disabled={sendDisabled}
+      {expanded && <Button type="button" size="icon" title={sendLabel} aria-label={sendLabel} disabled={sendDisabled || dictating}
           className={journal ? 'beta-now-send' : undefined}
           onMouseDown={e => e.preventDefault()} onClick={onSend}><ArrowUp aria-hidden="true" size={18} /></Button>}
     </div>

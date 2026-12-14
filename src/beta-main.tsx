@@ -1,5 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { BetaDesktopVoice, BetaVoiceLauncher } from './beta/BetaDesktopVoice';
 import { BetaApp } from './beta/BetaApp';
 import { BetaNativeStartup } from './beta/BetaNativeStartup';
 import { BetaDisplayWarning } from './beta/BetaDisplayWarning';
@@ -51,6 +54,7 @@ function BetaEntry() {
   }
 
   return <div className="flex h-full flex-col">
+    {!mockMode && <BetaVoiceLauncher/>}
     {display.visible && <BetaDisplayWarning error={display.error} retrying={display.retrying}
       onRetry={() => { void display.retry(); }} onDismiss={display.dismiss} />}
     {!visualMode && mockMode && mockProfile && <div className="flex shrink-0 items-center gap-3 border-b border-border-page bg-page px-4 py-2 text-xs text-secondary dark:bg-page-dark" data-testid="beta-mock-profile-banner">
@@ -70,14 +74,16 @@ function BetaEntry() {
 }
 const root = ReactDOM.createRoot(document.getElementById('root')!);
 try {
+  const voiceWindow = isTauri() && getCurrentWindow().label === 'beta-voice';
   if (!mockMode) {
     initializeBetaUuid();
-    void initQuickExitShortcutRuntime({
+    if (!voiceWindow) void initQuickExitShortcutRuntime({
       exitCommand: 'beta_request_exit',
       bindingSource: 'persisted-settings',
     });
   }
-  root.render(<React.StrictMode><BetaNativeStartup bypass={mockMode}><BetaEntry /></BetaNativeStartup></React.StrictMode>);
+  root.render(<React.StrictMode>{voiceWindow ? <BetaDesktopVoice/> :
+    <BetaNativeStartup bypass={mockMode}><BetaEntry /></BetaNativeStartup>}</React.StrictMode>);
 } catch (failure) {
   root.render(<main className="flex h-full items-center justify-center bg-page p-5 dark:bg-page-dark"><p role="alert" className="text-destructive">{errorMessage(failure)}</p></main>);
 }

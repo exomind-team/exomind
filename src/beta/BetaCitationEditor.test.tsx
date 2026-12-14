@@ -38,6 +38,23 @@ function setup(initial = '', mode: 'enter-send' | 'ctrl-enter-send' = 'enter-sen
   return { ref, el, text, insert, place, key, submit, escape };
 }
 
+it('keeps dictation previews transient, replaces hypotheses and undoes the final insertion once', () => {
+  const editor = setup('前后');
+  editor.place(1);
+  act(() => editor.ref.current!.previewDictation('临时'));
+  act(() => editor.ref.current!.previewDictation('初稿'));
+  expect(editor.el.textContent).toBe('前初稿后');
+  expect(editor.text()).toBe('前后');
+  editor.key('Enter');
+  expect(editor.submit).not.toHaveBeenCalled();
+  act(() => editor.ref.current!.previewDictation(''));
+  expect(editor.el.textContent).toBe('前后');
+  act(() => { editor.ref.current!.insertAtCaret('文字'); });
+  expect(editor.text()).toBe('前文字后');
+  editor.key('z', { ctrlKey: true });
+  expect(editor.text()).toBe('前后');
+});
+
 describe('BetaCitationEditor', () => {
   it('keeps code literal and refuses a citation that would become a raw URI', () => {
     const editor = setup('`字面量`');

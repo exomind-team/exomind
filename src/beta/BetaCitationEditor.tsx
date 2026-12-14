@@ -19,6 +19,7 @@ export interface BetaCitationEditorHandle {
   setSelectionRange(start: number, end: number): void;
   insertText(text: string): boolean;
   insertAtCaret(text: string): boolean;
+  previewDictation(text: string): void;
   insertCitation(marker: string): boolean;
 }
 
@@ -50,6 +51,7 @@ function remember(stack: Edit[], entry: Edit) {
 export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(function BetaCitationEditor(props, ref) {
   const root = useRef<HTMLDivElement>(null);
   const model = useRef(props.value);
+  const preview = useRef<{ anchor: DraftSelection; node: HTMLElement } | null>(null);
   const lastSelection = useRef<DraftSelection>(caret(props.value.length));
   const history = useRef<{ undo: Edit[]; redo: Edit[] }>({ undo: [], redo: [] });
   const composition = useRef<Edit | null>(null);
@@ -59,6 +61,7 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
   latest.current = props;
 
   function selection(): DraftSelection {
+    if (preview.current) return preview.current.anchor;
     return (root.current && readDraftSelection(root.current)) ?? lastSelection.current;
   }
 
@@ -109,7 +112,7 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
 
   function replace(text: string, range = selection()) {
     const el = root.current;
-    if (!el || latest.current.disabled || composition.current) return false;
+    if (!el || latest.current.disabled || composition.current || preview.current) return false;
     const before = model.current;
     const start = Math.min(range.start, before.length);
     const end = Math.min(range.end, before.length);
@@ -168,6 +171,36 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
     setSelectionRange: (start, end) => select({ start, end }),
     insertText: replace,
     insertAtCaret: text => replace(text, caret(selection().start)),
+    previewDictation(text) {
+      const el = root.current;
+      if (!el || composition.current) return;
+      if (!text) {
+        const saved = preview.current;
+        if (!saved) return;
+        preview.current = null;
+        saved.node.remove();
+        el.contentEditable = String(!latest.current.disabled);
+        project(model.current, saved.anchor, false);
+        if (el.ownerDocument.activeElement === el) select(saved.anchor);
+        return;
+      }
+      if (!preview.current) {
+        const anchor = selection();
+        const [node, offset] = inspectEditor(el).point(anchor.start, false);
+        const range = el.ownerDocument.createRange();
+        range.setStart(node, offset);
+        range.collapse(true);
+        const partial = el.ownerDocument.createElement('span');
+        partial.className = 'text-brand-accent underline decoration-dotted';
+        partial.dataset.dictationPreview = '';
+        preview.current = { anchor, node: partial };
+        range.insertNode(partial);
+        el.contentEditable = 'false';
+        el.dataset.empty = 'false';
+      }
+      preview.current.node.textContent = text;
+      el.scrollTop = el.scrollHeight;
+    },
     insertCitation(marker) {
       const { start } = selection();
       const draft = model.current.slice(0, start) + marker + model.current.slice(start);
@@ -178,6 +211,11 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
 
   useLayoutEffect(() => {
     const external = model.current !== props.value;
+    if (preview.current && !external) return;
+    if (preview.current && external) {
+      preview.current = null;
+      if (root.current) root.current.contentEditable = String(!props.disabled);
+    }
     // Replacement by the controller (profile restore, send, pre-send restore,
     // etc.) starts a new undo lineage, so undo cannot resurrect a sent draft.
     if (external) {
@@ -194,13 +232,14 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
     const el = root.current!;
     const doc = el.ownerDocument;
     const track = () => {
+      if (preview.current) return;
       const current = readDraftSelection(el);
       if (current) lastSelection.current = current;
     };
     // React's synthetic beforeinput is keypress-based in some WebViews. Use
     // native inputType for mobile line breaks, IME and system undo/redo.
     function beforeInput(event: InputEvent) {
-      if (latest.current.disabled) { event.preventDefault(); return; }
+      if (latest.current.disabled || preview.current) { event.preventDefault(); return; }
       if (event.isComposing || composition.current) return;
       beforeInputSelection.current = selection();
       if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
@@ -227,6 +266,7 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
   }, []);
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (preview.current) { event.preventDefault(); return; }
     if (event.target !== root.current || props.disabled || isComposingKey(event.nativeEvent) || composition.current) return;
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();

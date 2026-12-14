@@ -295,9 +295,9 @@ export function BetaMessageActions({
         ) : null}
         {onAnnotate && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
           onMouseDown={event => event.preventDefault()} onClick={() => { setExpanded(false); onAnnotate(); }}><PencilLine aria-hidden="true" />批注</Button>}
-        {onHandoff && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
-          aria-label={hasHandoff ? '查看交接详情' : '交接这条记录'}
-          onClick={() => { setExpanded(false); onHandoff(); }}><Inbox aria-hidden="true"/>{hasHandoff ? '查看交接' : '交接'}</Button>}
+        {onHandoff && hasHandoff && referenceUri && <Button type="button" variant="ghost" className={MESSAGE_ACTION_BUTTON_CLASS}
+          aria-label="查看旧交接记录"
+          onClick={() => { setExpanded(false); onHandoff(); }}><Inbox aria-hidden="true"/>查看旧交接</Button>}
         {onCorrect ? (
           <Button
             type="button"

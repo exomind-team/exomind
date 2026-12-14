@@ -23,6 +23,9 @@ struct Request {
     action: String,
     language: String,
     network: bool,
+    pause_for_ms: u32,
+    minimum_ms: u32,
+    timeout_ms: u32,
 }
 
 impl Request {
@@ -36,7 +39,15 @@ impl Request {
                     8 | 13 | 18 | 23 => byte == b'-',
                     _ => byte.is_ascii_hexdigit(),
                 })
-            && matches!(self.action.as_str(), "start" | "read" | "stop" | "cancel")
+            && matches!(
+                self.action.as_str(),
+                "probe" | "start" | "read" | "stop" | "cancel"
+            )
+            && (250..=30_000).contains(&self.pause_for_ms)
+            && (250..=30_000).contains(&self.minimum_ms)
+            && (10_000..=600_000).contains(&self.timeout_ms)
+            && self.pause_for_ms <= self.timeout_ms
+            && self.minimum_ms <= self.timeout_ms
             && matches!(
                 self.language.as_str(),
                 "zh-CN" | "zh-TW" | "en-US" | "ja-JP"
@@ -51,12 +62,18 @@ async fn control<R: Runtime>(
     action: String,
     language: String,
     network: bool,
+    pause_for_ms: u32,
+    minimum_ms: u32,
+    timeout_ms: u32,
 ) -> Result<Snapshot, String> {
     let request = Request {
         request_id,
         action,
         language,
         network,
+        pause_for_ms,
+        minimum_ms,
+        timeout_ms,
     };
     if window.label() != "main" || !request.valid() {
         return Err("invalid_dictation_request".into());
@@ -99,8 +116,25 @@ mod tests {
             action: "start".into(),
             language: "zh-CN".into(),
             network: false,
+            pause_for_ms: 4_000,
+            minimum_ms: 4_000,
+            timeout_ms: 60_000,
         };
         assert!(request.valid());
+        request.action = "probe".into();
+        assert!(request.valid());
+        request.minimum_ms = 0;
+        assert!(!request.valid());
+        request.minimum_ms = 30_000;
+        request.timeout_ms = 10_000;
+        assert!(!request.valid());
+        request.timeout_ms = 600_001;
+        assert!(!request.valid());
+        request.timeout_ms = 600_000;
+        assert!(request.valid());
+        request.pause_for_ms = 30_001;
+        assert!(!request.valid());
+        request.pause_for_ms = 2_000;
         request.action = "unknown".into();
         assert!(!request.valid());
         request.action = "cancel".into();

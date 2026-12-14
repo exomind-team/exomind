@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore, type ReactElement } from 'react';
-import { LoaderCircle, Mic, Paperclip, Square, Trash2 } from 'lucide-react';
+import { AudioLines, LoaderCircle, Paperclip, Square, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter,
@@ -84,7 +84,7 @@ export function BetaAudioRecorder({ controller, profileId, profileName, profileN
               else void controller.start(profileId).catch(() => {});
             }}
           >
-            {phase === 'recording' ? <Square size={16} className="fill-current" /> : <Mic size={16} />}
+            {phase === 'recording' ? <Square size={16} className="fill-current" /> : <AudioLines size={16} />}
           </Button>
         </ActionTooltip>
       )}

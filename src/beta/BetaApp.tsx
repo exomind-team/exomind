@@ -6,7 +6,7 @@ import { PanelsTopLeft, X } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
 import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { BetaComposerRow } from './BetaComposerRow';
-import { BetaDictation } from './BetaDictation';
+import { BetaDictation, type BetaDictationHandle } from './BetaDictation';
 import { BetaHandoffPanel, type HandoffEntry } from './BetaHandoffPanel';
 import { BetaCitationEditor, type BetaCitationEditorHandle } from './BetaCitationEditor';
 import { BetaCitationAnnotation, type AnnotationTarget } from './BetaCitationAnnotation';
@@ -813,6 +813,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const draft = drafts.drafts[profileId];
   const editorRef = useRef<BetaCitationEditorHandle>(null);
   const [dictating, setDictating] = useState(false);
+  const dictationRef = useRef<BetaDictationHandle>(null);
   const [handoffEntry, setHandoffEntry] = useState<HandoffEntry | null>(null);
   useEffect(() => { if (!visible) setDictating(false); }, [visible]);
   const citationMode = useCitationMode();
@@ -1076,6 +1077,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     });
   }
   function submitAndRestoreComposerFocus(){
+    if (dictating) return;
     const blocked=clipboardFlight.current||(!draft?.text.trim()&&!draft?.files?.length)||busy||clipboardBusy||!!preparingPreSendCurrent||!!drafts.persistenceError;
     void submit();
     if(!blocked)restoreComposerFocus();
@@ -1308,14 +1310,10 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     {annotation && <BetaCitationAnnotation target={annotation} onClose={() => { setAnnotation(null);
       requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
       onInsert={(range, comment) => appendCitation(citationFromSource(annotation.source, ...range, comment))} />}
-    {handoffEntry && visible && <BetaHandoffPanel client={client} profile={profileId} profileName={profileName}
-      device={deviceId} runtime={status.runtime_id ?? ''} highwater={page?.highwater} journal={intentJournal} entry={handoffEntry}
-      onClose={() => setHandoffEntry(null)} onCommitted={() => setRevision(value => value + 1)}
-      onProfiles={() => { setHandoffEntry(null); onOpenProfileDialog(); }}
-      onPeers={() => { setHandoffEntry(null); onOpenSync(); }}
-      onSettings={() => { setHandoffEntry(null); onOpenSettings(); }}
-      onLocate={eventId => { void openMessageReference({ profileId, eventId }); }}/>}
-    {dictating && visible && <BetaDictation key={profileId} profileName={profileName}
+    {handoffEntry && visible && <BetaHandoffPanel client={client} profile={profileId} entry={handoffEntry}
+      onClose={() => setHandoffEntry(null)} onLocate={eventId => { void openMessageReference({ profileId, eventId }); }}/>}
+    {dictating && visible && <BetaDictation ref={dictationRef} key={profileId} profileName={profileName}
+      onPreview={text => editorRef.current?.previewDictation(text)}
       onClose={() => setDictating(false)} onInsert={text => {
         if (!alive.current || !editorRef.current?.insertAtCaret(text)) throw new Error('草稿暂不可编辑');
         requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({ preventScroll: true }); });
@@ -1355,7 +1353,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       hasContent={hasDraftContent || !!preparingPreSendCurrent || !!pending.length}
       tags={<BetaCaptureTagsEditor tags={draft?.tags??[]} onChange={tags=>controller.setTags(profileId,tags)}/>}
       showTags={!!draft?.tags?.length}
-      voiceControl={client.originals ? <BetaAudioRecorder controller={audioRecorder} profileId={profileId} profileName={profileName}
+      voiceControl={client.originals && !dictating ? <BetaAudioRecorder controller={audioRecorder} profileId={profileId} profileName={profileName}
         profileNameFor={profileNameFor} onAddFile={addRecordedFile} onInsertTranscript={insertComposerText}
         onReturnToProfile={onReturnToProfile}/> : false}
       sendLabel={preparingPreSendCurrent ? '预发送已排队' : clipboardBusy ? '预发送' : '发送'}
@@ -1364,8 +1362,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       onSend={submitAndRestoreComposerFocus}
       onAttachmentClick={client.originals ? () => {void chooseFiles();} : undefined}
       onImages={client.originals ? images => { void controller.addFiles(profileId, images).catch(dropError); } : undefined}
-      onHandoff={client.handoffs ? () => setHandoffEntry({}) : undefined}
+      dictating={dictating}
       onDictate={() => {
+        if (dictating) { dictationRef.current?.stop(); return; }
         const phase = audioRecorder.snapshot().phase;
         if (phase !== 'idle' && phase !== 'failed') { setError('请先处理当前原声录音，再启动听写。'); return; }
         setDictating(true);

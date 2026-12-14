@@ -13,7 +13,7 @@ const CHANGE_EVENT = 'exomind:beta:display-preference-changed';
 export type BetaTheme = 'system' | 'light' | 'dark';
 export type BetaTimerStripPosition = 'bottom' | 'top';
 export type BetaTimerStripClick = 'expand' | 'ignore';
-export type BetaComposerShortcut = 'none' | 'camera' | 'album' | 'file' | 'dictation' | 'handoff';
+export type BetaComposerShortcut = 'none' | 'camera' | 'album' | 'file';
 
 function read(key: string): string | null {
   try { return typeof window === 'undefined' ? null : localStorage.getItem(key); }
@@ -38,10 +38,10 @@ export function canRequestCameraCapture(): boolean {
 export function getBetaComposerShortcut(): BetaComposerShortcut {
   const value = read(COMPOSER_SHORTCUT_KEY);
   if (value === 'camera' && canRequestCameraCapture()) return value;
-  return value === 'album' || value === 'file' || value === 'dictation' || value === 'handoff' ? value : 'none';
+  return value === 'album' || value === 'file' ? value : 'none';
 }
 export function setBetaComposerShortcut(value: string): void {
-  if (!['none', 'album', 'file', 'dictation', 'handoff'].includes(value) && !(value === 'camera' && canRequestCameraCapture())) {
+  if (!['none', 'album', 'file'].includes(value) && !(value === 'camera' && canRequestCameraCapture())) {
     throw new Error('请选择当前设备支持的输入工具');
   }
   persist(COMPOSER_SHORTCUT_KEY, value);

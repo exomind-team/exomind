@@ -1,0 +1,35 @@
+.beta-dictation.beta-voice-bar {
+  display: flex; align-items: center; flex-wrap: wrap; flex: none;
+  width: auto; min-width: 0; margin: 4px 12px 8px; padding: 8px 12px;
+  max-height: min(42dvh, 270px); overflow: auto;
+  border: 1px solid var(--bp-strong); border-radius: 16px;
+  color: var(--bp-ink); background: var(--bp-card); gap: 6px 12px;
+  font-size: 13px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.beta-voice-bar :where(p, [role="alert"], label, .beta-voice-consent) { margin: 0; width: 100%; }
+.beta-voice-state, .beta-voice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.beta-voice-state { font-variant-numeric: tabular-nums; }
+.beta-voice-state meter { accent-color: var(--bp-accent); width: 56px; }
+.beta-voice-actions { margin-left: auto; justify-content: end; }
+.beta-voice-actions button { min-height: 36px; }
+.beta-voice-text { white-space: pre-wrap; min-width: 0; max-height: 95px; padding: 6px; overflow-y: auto; background: var(--bp-well); color: var(--bp-ink); border-radius: 8px; }
+.beta-voice-consent label { min-height: 36px; }
+.beta-now-composer .beta-now-icon-btn.beta-dictating {
+  color: hsl(var(--success-foreground)); background: hsl(var(--success));
+  box-shadow: 0 0 0 4px hsl(var(--success) / .18);
+}
+.beta-voice-settings { min-width: 0; padding: 12px 16px; }
+.beta-voice-settings :is(select, input:not([type="checkbox"])) { min-width: 0; width: 100%; padding: 8px 10px; color: inherit; background: var(--bp-card, var(--background)); border: 1px solid var(--bp-strong, currentColor); border-radius: 9px; }
+.beta-voice-settings select option { background: Canvas; color: CanvasText; }
+.beta-voice-settings fieldset { min-width: 0; margin: 12px 0; }
+.beta-voice-settings summary { cursor: pointer; }
+.beta-voice-settings small { font-size: 12px; color: var(--bp-muted, inherit); }
+.beta-voice-settings .voice-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.beta-voice-settings .voice-row > :first-child { flex: 1 1 9rem; }
+.beta-voice-settings .voice-caption { font-weight: 600; margin-bottom: 4px; }
+.beta-voice-settings .voice-field { display: grid; gap: 6px; margin: 10px 0; }
+.beta-voice-standalone .beta-voice-bar { max-height: calc(100dvh - 48px); margin: 4px; }
+@media (max-width: 405px) {
+  .beta-now-composer .beta-now-composer-row { gap: 4px; flex-wrap: wrap; }
+  .beta-now-composer .beta-now-composer-row .beta-now-input { flex-basis: 95px; }
+}

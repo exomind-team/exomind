@@ -20,6 +20,9 @@ use tokio::time::{interval, Duration, MissedTickBehavior};
 use tokio_tungstenite::{connect_async, tungstenite, MaybeTlsStream, WebSocketStream};
 use tungstenite::{http::Request as HttpRequest, Message};
 
+#[path = "beta_asr.rs"]
+pub(crate) mod beta;
+
 const VOLCANO_STREAM_EVENT_NAME: &str = "volcano-asr-stream-event";
 const VOLCANO_STREAM_CANCELLED_MESSAGE: &str = "火山流式会话已取消";
 const VOLCANO_STREAM_FINISH_TIMEOUT_SECS: u64 = 30;
@@ -211,11 +214,15 @@ fn gzip_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn gunzip_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut decoder = GzDecoder::new(bytes);
+    let decoder = GzDecoder::new(bytes);
     let mut output = Vec::new();
     decoder
+        .take(4 * 1024 * 1024 + 1)
         .read_to_end(&mut output)
         .map_err(|error| format!("gunzip 解压失败: {error}"))?;
+    if output.len() > 4 * 1024 * 1024 {
+        return Err("识别响应过大".to_string());
+    }
     Ok(output)
 }
 

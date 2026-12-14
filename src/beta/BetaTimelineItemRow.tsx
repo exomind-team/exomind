@@ -110,8 +110,8 @@ export function BetaTimelineItemRow({
   const [belowTarget, setBelowTarget] = useState<HTMLDivElement | null>(null);
   const capture = item.kind === 'capture' ? item.record : null;
   const handoff = capture && onHandoff ? parseHandoff(capture) : null;
-  const openHandoff = capture && onHandoff ? () => onHandoff(handoff
-    ? { root: handoff.root ?? capture.event_id } : { source: capture }) : undefined;
+  const openHandoff = capture && handoff && onHandoff
+    ? () => onHandoff({ root: handoff.root ?? capture.event_id }) : undefined;
   const timeblock = item.kind === 'timeblock' ? item.record : null;
   const agent = capture && capture.author_kind !== 'human' ? betaAgentIdentity(capture.author_id) : null;
   const rowStyle = agent ? ({ '--agent-hue': agent.hue } as CSSProperties) : undefined;

@@ -36,6 +36,8 @@ mod records;
 mod summary_commands;
 #[path = "beta_window_icon.rs"]
 mod window_icon;
+#[path = "beta_native_voice.rs"]
+mod voice;
 
 #[cfg(test)]
 #[path = "beta_native_original_lifecycle_tests.rs"]
@@ -1348,6 +1350,9 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
     let mut builder = tauri::Builder::default()
         .on_page_load(|window, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Some(voice) = window.try_state::<Arc<voice::VoiceState>>() {
+                    voice.document_closed(window.label());
+                }
                 if let Some(state) = window.try_state::<Arc<NativeState>>() {
                     if let Ok(mut broker) = state.overlay.lock() {
                         broker.document_started(window.label());
@@ -1376,6 +1381,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
         .manage(voice_shortcut_state)
         .manage(main_window_shortcut_state)
         .manage(quick_exit_shortcut_state)
+        .manage(Arc::new(voice::VoiceState::default()))
         .setup(move |app| {
             let port = match std::env::var("EXOMIND_BETA_PORT") {
                 Ok(value) => value
@@ -1510,6 +1516,10 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
         })
         .invoke_handler(tauri::generate_handler![
             beta_native_ready,
+            voice::beta_volcano_config,
+            voice::beta_volcano_stream,
+            voice::beta_voice_shortcut,
+            voice::beta_voice_overlay,
             original_lifecycle::beta_original_lifecycle_status,
             original_lifecycle::beta_original_lifecycle_capabilities,
             original_lifecycle::beta_apply_original_lifecycle,
@@ -1680,6 +1690,11 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
     }
     let app = builder
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(voice) = window.try_state::<Arc<voice::VoiceState>>() {
+                    voice.document_closed(window.label());
+                }
+            }
             if window.label() != "main" {
                 return;
             }

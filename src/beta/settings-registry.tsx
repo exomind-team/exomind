@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Activity, AudioLines, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, Languages, MapPin, Monitor, MousePointerClick, Paperclip, RefreshCw, Reply, Timer } from 'lucide-react';
+import { Activity, AudioLines, Bell, Command, Copy, FolderOpen, Keyboard, KeyRound, MapPin, Monitor, MousePointerClick, Paperclip, RefreshCw, Reply, Timer } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
 import type { SettingsItem } from '@/ui/app/config/settings/settings-types';
@@ -13,8 +13,7 @@ import {
 } from './preferences';
 import { getBetaInputSendMode, setBetaInputSendMode, subscribeBetaInputSendMode } from './input-preferences';
 import { getCitationMode, setCitationMode, subscribeCitationMode } from './citation-display';
-import { dictationLanguage, dictationLanguages, dictationMode, dictationModes } from './dictation';
-import { DictationHistory } from './BetaDictation';
+import { BetaDictationSettings, DictationHistory } from './BetaDictationSettings';
 import { collaborationNames } from './device-names';
 import { betaDesktopPreferences } from './desktop-preferences';
 import { BetaReminderRulesSettings } from './BetaReminderRulesSettings';
@@ -22,7 +21,7 @@ import { BetaReminderRulesSettings } from './BetaReminderRulesSettings';
 /** Stable custom slots preserve the model editor's component lifetime while
  * registry values change. They contain existing multi-field stateful editors,
  * not alternate renderers for ordinary boolean/enum/string settings. */
-export const BetaSettingsPanels = createContext<{ model: HTMLElement | null; alerts: ReactNode; location: ReactNode; diagnostics?: HTMLElement | null; onDiagnosticsMount?: (active: boolean) => void; agentGrants?: HTMLElement | null; onAgentGrantsMount?: (active: boolean) => void; reminderRules?: { profileId: string; deviceId: string } | null; reminderRulesVisible?: boolean }>({ model: null, alerts: null, location: null });
+export const BetaSettingsPanels = createContext<{ model: HTMLElement | null; alerts: ReactNode; location: ReactNode; diagnostics?: HTMLElement | null; onDiagnosticsMount?: (active: boolean) => void; agentGrants?: HTMLElement | null; onAgentGrantsMount?: (active: boolean) => void; reminderRules?: { profileId: string; deviceId: string } | null; reminderRulesVisible?: boolean; voiceVisible?: boolean }>({ model: null, alerts: null, location: null });
 function PanelMount({host,onActive}:{host:HTMLElement|null;onActive?:(active:boolean)=>void}) {
   const mount = useCallback((node: HTMLDivElement | null) => { if (node && host) node.append(host); }, [host]);
   useEffect(()=>{if(!host)return;onActive?.(true);return()=>onActive?.(false);},[host,onActive]);
@@ -161,6 +160,9 @@ function AlertsPanel() {
   </div>;
 }
 function LocationPanel() { return <div className="px-4 py-4">{useContext(BetaSettingsPanels).location}</div>; }
+function VoicePanel() {
+  return useContext(BetaSettingsPanels).voiceVisible === false ? null : <BetaDictationSettings/>;
+}
 function ReminderRulesPanel() {
   const panels = useContext(BetaSettingsPanels);
   if (panels.reminderRulesVisible === false) return <div className="p-4 text-sm text-secondary">打开设置后加载提醒规则。</div>;
@@ -260,8 +262,6 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
       dialogDescription: '选好的照片和文件会先加入草稿，点发送后才保存为记录。',
       options: [
         { value: 'none', label: '不固定' },
-        { value: 'dictation', label: '听写', description: '语音转文字，校对后加入当前草稿。' },
-        { value: 'handoff', label: '交接', description: '查看当前档案的交接、回传和验收。' },
         ...(canRequestCameraCapture() ? [{ value: 'camera', label: '拍照', description: '请系统打开相机。设备不支持时可能转到图片选择器。' }] : []),
         { value: 'album', label: '相册' }, { value: 'file', label: '附件' },
       ],
@@ -269,14 +269,8 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
       subscribe: (listener: (value: string) => void) => subscribeBetaDisplayPreference(() => listener(getBetaComposerShortcut())),
     },
     {
-      id: 'beta-dictation-mode', label: '语音转文字', category: 'voice', icon: AudioLines, type: 'enum', enumStyle: 'dialog',
-      options: dictationModes, ...dictationMode,
-      description: '在「当下」点＋选择听写。原声录音单独保存，听写不会自动发送。',
-      dialogDescription: '默认只用本机识别。系统服务可能传出音频，每次听写前需单独确认。',
-    },
-    {
-      id: 'beta-dictation-language', label: '听写语言', category: 'voice', icon: Languages, type: 'enum', enumStyle: 'dialog',
-      options: dictationLanguages, ...dictationLanguage,
+      id: 'beta-dictation-mode', label: '快捷语音输入', category: 'voice', icon: AudioLines, type: 'custom',
+      component: VoicePanel,
     },
     {
       id: 'beta-dictation-history', label: '听写授权记录', category: 'voice', type: 'custom', component: DictationHistory,

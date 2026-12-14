@@ -26,7 +26,9 @@ export function inspectEditor(root: HTMLElement) {
   function visit(node: Node) {
     const start = length;
     starts.set(node, start);
-    if (node.nodeType === Node.TEXT_NODE) {
+    if (node instanceof Element && node.hasAttribute('data-dictation-preview')) {
+      return;
+    } else if (node.nodeType === Node.TEXT_NODE) {
       append(node.textContent ?? '');
     } else if (node instanceof Element && node.hasAttribute(chipAttribute)) {
       append(node.getAttribute(chipAttribute)!);
