@@ -148,12 +148,14 @@ export function BetaDictationSettings() {
     <h3 className="voice-caption">快捷语音输入</h3>
     {current && settings ? <>
       <div className="voice-field">
-        <label>识别服务 · {explicitLabel(settings.raw.mode)}
-          <select aria-label="识别服务" value={settings.mode} onChange={event => apply('mode', event.target.value)}>
-            {dictationModes.map(({ value, label }) => <option key={value} value={value}
-              disabled={!capabilities[value]?.available}>{label}{capabilities[value]?.available ? '' : capabilities[value] ? ' · 不可用' : ' · 检查中'}</option>)}
-          </select>
-        </label>
+        <span>识别服务 · {explicitLabel(settings.raw.mode)}</span>
+        <div className="voice-row" role="listbox" aria-label="识别服务">
+          {dictationModes.map(({ value, label }) => <Button key={value} type="button" role="option"
+            variant={settings.mode === value ? 'default' : 'outline'} aria-selected={settings.mode === value}
+            onClick={() => apply('mode', value)} disabled={!capabilities[value]?.available}>
+            {label}{capabilities[value]?.available ? '' : capabilities[value] ? ' · 不可用' : ' · 检查中'}
+          </Button>)}
+        </div>
         <small>默认系统服务，沿用系统已有的语言能力。仅本机识别不会自动改用联网服务。</small>
         {dictationModes.map(({ value, label }) => capabilities[value]?.reason &&
           <small key={value}>{label} · {capabilities[value]?.reason}</small>)}
@@ -166,12 +168,14 @@ export function BetaDictationSettings() {
           {current.approved && <Button type="button" size="sm" variant="outline" onClick={() => save(revokeDictation)}>撤销授权</Button>}</div>}
       </div>
       {settings.mode === 'volcano' && isTauri() && <VolcanoSettings/>}
-      <label className="voice-field">听写语言 · {explicitLabel(settings.raw.language)}
-        <select aria-label="听写语言" value={settings.language} onChange={event => apply('language', event.target.value)}>
-          {dictationLanguages.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </select>
+      <div className="voice-field">听写语言 · {explicitLabel(settings.raw.language)}
+        <div className="voice-row" role="listbox" aria-label="听写语言">
+          {dictationLanguages.map(option => <Button key={option.value} size="sm" type="button" role="option"
+            aria-selected={settings.language === option.value} variant={settings.language === option.value ? 'default' : 'outline'}
+            onClick={() => apply('language', option.value)}>{option.label}</Button>)}
+        </div>
         <small>默认普通话。实际可用语言由服务与本机语言包决定。</small>
-      </label>
+      </div>
       <Button type="button" variant="ghost" size="sm" disabled={settings.raw.language === null}
         onClick={() => apply('language', null)}>恢复默认语言</Button>
       <TimingField settings={settings} name="pauseForMs" title="停顿多久算说完" apply={apply}

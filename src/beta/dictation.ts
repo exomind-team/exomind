@@ -169,11 +169,8 @@ export async function probeSystem(mode: DictationMode, language: string): Promis
   const Recognition = browserRecognition();
   if (!Recognition) return unavailable;
   if (network) return { available: true };
-  if (!('processLocally' in new Recognition())) return unavailable;
-  if (Recognition.available && await Recognition.available({ langs: [language], processLocally: true }) !== 'available') {
-    return { available: false, reason: dictationProblems.offline_language };
-  }
-  return { available: true };
+  if (!Recognition.prototype || !('processLocally' in Recognition.prototype)) return unavailable;
+  return { available: true, reason: '浏览器提供本机接口，实际语言支持在启动听写时确认。' };
 }
 
 export const asrProviders: AsrProvider[] = [

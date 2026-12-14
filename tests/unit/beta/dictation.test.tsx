@@ -25,6 +25,22 @@ beforeEach(() => localStorage.clear());
 afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear(); });
 
 describe('explicit dictation in the current draft', () => {
+  it('does not initialize the browser speech engine just to render settings', async () => {
+    const construct = vi.fn();
+    const available = vi.fn(async () => 'available');
+    class Engine {
+      static available = available;
+      get processLocally() { return true; }
+      constructor() { construct(); }
+    }
+    vi.stubGlobal('SpeechRecognition', Engine);
+    try {
+      render(<BetaDictationSettings/>);
+      await screen.findByRole('option', { name: /^仅在本机识别$/ });
+      expect(construct).not.toHaveBeenCalled();
+      expect(available).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
   it('keeps a disabled local option and distinguishes unset, explicit and unreadable settings', async () => {
     render(<BetaDictationSettings/>);
     const offline = await screen.findByRole('option', { name: /仅在本机识别 · 不可用/ });
