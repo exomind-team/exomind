@@ -196,6 +196,11 @@ impl NativeWorkspace {
                 if draft["revision"] != *draft_revision {
                     return Err(WorkspaceError::DraftConflict);
                 }
+                if draft["text"].as_str() != Some(text.as_str())
+                    && let Some(tags) = draft.get_mut("tags").and_then(Value::as_array_mut)
+                {
+                    tags.retain(|tag| !tag.as_str().is_some_and(|value| value.starts_with("ref1:")));
+                }
                 draft["text"] = json!(text);
                 draft["revision"] = json!(draft_revision + 1);
                 intent.value["drafts"][&key] = draft;

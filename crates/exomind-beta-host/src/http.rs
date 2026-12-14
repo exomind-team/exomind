@@ -471,6 +471,38 @@ struct QueryParameters {
     tag: Option<String>,
 }
 
+async fn members(
+    State(host): State<Arc<BetaHost>>,
+    headers: HeaderMap,
+    Path(profile): Path<ProfileId>,
+) -> Result<Json<crate::members::Directory>, HostError> {
+    let token = bearer(&headers)?;
+    work(host, move |host| host.members(&host.authenticate(&token)?, profile).map(Json)).await
+}
+
+async fn mentions(
+    State(host): State<Arc<BetaHost>>,
+    headers: HeaderMap,
+    Path(profile): Path<ProfileId>,
+    Query(query): Query<EventQuery>,
+) -> Result<Json<crate::members::MentionPage>, HostError> {
+    let token = bearer(&headers)?;
+    work(host, move |host| {
+        let page = host.mentions(&host.authenticate(&token)?, profile, &query)?;
+        Ok(Json(crate::members::MentionPage::from(page)))
+    }).await
+}
+
+async fn verified_authors(
+    State(host): State<Arc<BetaHost>>,
+    headers: HeaderMap,
+    Path(profile): Path<ProfileId>,
+    Json(ids): Json<Vec<EventId>>,
+) -> Result<Json<Vec<EventId>>, HostError> {
+    let token = bearer(&headers)?;
+    work(host, move |host| host.verified_authors(&host.authenticate(&token)?, profile, &ids).map(Json)).await
+}
+
 async fn profile_writer(
     State(host): State<Arc<BetaHost>>,
     headers: HeaderMap,
@@ -646,6 +678,9 @@ fn router(host: Arc<BetaHost>, authorities: Vec<String>, frontend_origins: Vec<S
         .route("/beta/v1/capture", post(capture))
         .route("/beta/v1/profiles/:profile/events", get(events))
         .route("/beta/v1/profiles/:profile/writer", get(profile_writer))
+        .route("/beta/v1/profiles/:profile/members", get(members))
+        .route("/beta/v1/profiles/:profile/mentions", get(mentions))
+        .route("/beta/v1/profiles/:profile/verified-authors", post(verified_authors))
         .route(
             "/beta/v1/profiles/:profile/corrections",
             get(corrections).post(correct),

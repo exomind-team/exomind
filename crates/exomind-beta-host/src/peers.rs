@@ -6,6 +6,15 @@ mod original_transfer;
 mod test_discovery;
 #[cfg(test)]
 mod federation_tests;
+
+pub(crate) fn active_member_origin(
+    auth: &rusqlite::Connection,
+    profile: exomind_core::ProfileId,
+    device: exomind_core::DeviceId,
+) -> Result<bool, crate::HostError> {
+    Ok(membership_store::member(auth, profile, device)?
+        .is_some_and(|entry| entry.record.state == PeerJoinState::Ready && !entry.record.revoked))
+}
 #[cfg(test)]
 mod heavy_sync_tests;
 pub use original_transfer::{OriginalTransferOptions, OriginalTransferResult};

@@ -1528,6 +1528,7 @@ dependencies = [
  "tokio-rustls 0.26.4",
  "uuid",
  "windows 0.61.3",
+ "zeroize",
 ]
 
 [[package]]

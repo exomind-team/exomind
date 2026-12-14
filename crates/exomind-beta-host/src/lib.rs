@@ -14,6 +14,7 @@ mod external_summaries_http;
 mod http;
 mod local_intents;
 mod local_sources;
+pub mod members;
 mod model_config;
 mod model_config_http;
 mod model_provider;
@@ -359,6 +360,7 @@ pub struct Session {
 #[derive(Debug, Clone, Serialize)]
 pub struct HostStatus {
     pub protocol: &'static str,
+    pub instance_id: Uuid,
     pub runtime_id: Uuid,
     pub device_id: DeviceId,
     pub running: bool,
@@ -393,6 +395,8 @@ struct State {
 
 pub struct BetaHost {
     runtime_id: Uuid,
+    instance_id: Uuid,
+    login_request: Mutex<Option<members::LoginRequest>>,
     device_id: DeviceId,
     accepting: AtomicBool,
     gate: Mutex<State>,
@@ -409,6 +413,7 @@ pub struct BetaHost {
 }
 
 struct ProfileAuthority {
+    human_id: Option<Uuid>,
     profile_id: ProfileId,
     kind: GrantKind,
     agent_id: Option<AgentId>,
@@ -466,7 +471,10 @@ impl BetaHost {
         // An existing key/binding is validated before any writable facade is
         // returned. Older B1 roots initialize only on explicit owner request.
         let peer_identity = peers::load_identity(&mut persistence, core.device_id(), false)?;
+        let instance_id = members::initialize(&mut persistence, core.device_id())?;
         Ok(Self {
+            instance_id,
+            login_request: Mutex::new(None),
             runtime_id: Uuid::new_v4(),
             device_id: core.device_id(),
             accepting: AtomicBool::new(true),
@@ -524,6 +532,7 @@ impl BetaHost {
         };
         Ok(HostStatus {
             protocol: PROTOCOL,
+            instance_id: self.instance_id,
             runtime_id: self.runtime_id,
             device_id: self.device_id,
             running,
@@ -618,6 +627,11 @@ impl BetaHost {
             .optional()?;
         let (stored, kind, agent) = row.ok_or(HostError::Unauthorized)?;
         let authority = ProfileAuthority {
+            human_id: if kind == "human" {
+                members::native_subject(&resources.persistence.auth, profile, id)?
+            } else {
+                None
+            },
             profile_id: stored
                 .parse()
                 .map_err(|_| HostError::CredentialsUnavailable)?,
@@ -720,7 +734,13 @@ impl BetaHost {
                 agent_id: None,
             },
         )?;
-        self.authenticate(&grant.token)
+        let session = self.authenticate(&grant.token)?;
+        let state = self.active_state()?;
+        resources(&state)?.persistence.auth.execute(
+            "INSERT INTO member_native(grant_id) VALUES(?1)",
+            [grant.grant_id.to_string()],
+        )?;
+        Ok(session)
     }
 
     pub fn capture(
@@ -737,7 +757,7 @@ impl BetaHost {
             // Tests observe final qualification without timing the gate/SQLite gap.
             let _ = admitted.send(());
         }
-        let receipt = resources.core.submit(&context, command)?;
+        let receipt = self.submit_attributed(resources, &context, command)?;
         self.peers.committed(&receipt);
         Ok(receipt)
     }
@@ -833,6 +853,10 @@ fn context(core: &Core, authority: &ProfileAuthority) -> Result<WriterContext, H
             authority
                 .agent_id
                 .ok_or(HostError::CredentialsUnavailable)?,
+        )?),
+        GrantKind::Human if authority.human_id.is_some() => Ok(core.bound_human(
+            authority.profile_id,
+            authority.human_id.ok_or(HostError::Unauthorized)?,
         )?),
         GrantKind::Human | GrantKind::Observer => Ok(core.local_human(authority.profile_id)?),
     }

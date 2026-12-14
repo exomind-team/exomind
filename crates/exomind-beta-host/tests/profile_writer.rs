@@ -42,6 +42,31 @@ async fn http_writer_exposes_only_the_authorized_public_attribution() {
             .send()
             .await
             .unwrap();
+        let endpoint = format!("http://{}/beta/v1/profiles/{profile}", server.addr());
+        let mentions = client
+            .get(format!("{endpoint}/mentions"))
+            .bearer_auth(&grant.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            mentions.status(),
+            if kind == GrantKind::Observer {
+                403
+            } else {
+                200
+            }
+        );
+        let directory = client
+            .get(format!("{endpoint}/members"))
+            .bearer_auth(&grant.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(directory.status(), 200);
+        let body: serde_json::Value = directory.json().await.unwrap();
+        assert!(body["members"].as_array().unwrap().is_empty());
+        assert_eq!(body["profile_id"], profile.to_string());
         if kind == GrantKind::Observer {
             assert_eq!(response.status(), 403);
             continue;
@@ -53,6 +78,16 @@ async fn http_writer_exposes_only_the_authorized_public_attribution() {
         assert_eq!(body, serde_json::to_value(expected).unwrap());
         assert_eq!(body.as_object().unwrap().len(), 4);
         host.revoke_grant(&owner, grant.grant_id).unwrap();
+        assert_eq!(
+            client
+                .get(format!("{endpoint}/mentions"))
+                .bearer_auth(&grant.token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
         let stale = client
             .get(&url)
             .bearer_auth(&grant.token)
@@ -105,9 +140,11 @@ fn writer_matches_persisted_attribution_and_cannot_outlive_the_grant() {
         tags: vec!["外心交接.v1".into(), "action.receive".into()],
         originals: vec![],
     };
+    assert!(matches!(host.capture(&agent, &command), Err(HostError::Forbidden)));
+    let command = CaptureCommand { tags: vec!["agent-reply".into()], ..command };
     host.capture(&agent, &command).unwrap();
     let page = host
-        .events_page_with_tag(&human, profile, &EventQuery::default(), Some("外心交接.v1"))
+        .events_page_with_tag(&human, profile, &EventQuery::default(), Some("agent-reply"))
         .unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].author_id, writer.author_id);

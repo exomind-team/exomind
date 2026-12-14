@@ -1,0 +1,314 @@
+use super::*;
+use crate::members::{Member, MemberAction, MemberResult};
+use crate::{GrantKind, GrantRequest, Session};
+use exomind_core::{AgentId, AuthorKind};
+
+fn human(replica: &Replica, profile: ProfileId) -> Session {
+    replica
+        .host
+        .native_human_session(&replica.owner, profile)
+        .unwrap()
+}
+fn manage(
+    replica: &Replica,
+    profile: ProfileId,
+    action: MemberAction,
+) -> Result<MemberResult, HostError> {
+    replica
+        .host
+        .manage_member(&replica.owner, &human(replica, profile), profile, action)
+}
+fn publish(replica: &Replica, profile: ProfileId, name: &str, grant: Option<Uuid>) -> Member {
+    let event = manage(
+        replica,
+        profile,
+        MemberAction::Publish {
+            name: name.into(),
+            alias: "".into(),
+            grant_id: grant,
+            program: false,
+        },
+    )
+    .unwrap()
+    .event_id
+    .unwrap();
+    replica
+        .host
+        .members(&human(replica, profile), profile)
+        .unwrap()
+        .members
+        .into_iter()
+        .find(|card| card.event_id == event)
+        .unwrap()
+}
+fn trust(replica: &Replica, profile: ProfileId, card: &Member) {
+    manage(
+        replica,
+        profile,
+        MemberAction::Trust {
+            event_id: card.event_id,
+            fingerprint: card.fingerprint.clone(),
+        },
+    )
+    .unwrap();
+}
+fn message(profile: ProfileId, text: &str, tags: Vec<String>) -> CaptureCommand {
+    CaptureCommand {
+        profile_id: profile,
+        command_id: CommandId::new(),
+        event_id: EventId::new(),
+        occurred_at_ms: 1_800_000_000_000,
+        text: text.into(),
+        tags,
+        originals: vec![],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnected_mentions_survive_restart_and_replay_without_agent_key_transfer() {
+    let mut pc = Replica::new("192.0.2.181:43344");
+    let pad = Replica::new("192.0.2.182:43344");
+    let profile = ProfileId::new();
+    let other = ProfileId::new();
+    pc.host
+        .provision_profile(&pc.owner, profile, "Lab")
+        .unwrap();
+    pc.host
+        .provision_profile(&pc.owner, other, "Private")
+        .unwrap();
+    join(&pad, &pc, &pc.invite(profile)).await;
+    let agent_id = AgentId::new();
+    let grant = pc
+        .host
+        .grant(
+            &pc.owner,
+            GrantRequest {
+                profile_id: profile,
+                kind: GrantKind::AgentNote,
+                agent_id: Some(agent_id),
+            },
+        )
+        .unwrap();
+    let agent = publish(&pc, profile, "小林", Some(grant.grant_id));
+    let author = publish(&pad, profile, "小林", None);
+    assert_ne!(agent.subject, author.subject);
+    let session = human(&pad, profile);
+    let command = message(
+        profile,
+        "🌱 @小林 @小林",
+        vec![
+            format!("ref1:member:{}:3:3", agent.subject),
+            format!("ref1:member:{}:7:3", agent.subject),
+        ],
+    );
+    sync(&pad, &pc, profile).await;
+    assert!(pad.host.capture(&session, &command).is_err());
+    assert!(
+        manage(
+            &pad,
+            profile,
+            MemberAction::Trust {
+                event_id: agent.event_id,
+                fingerprint: "wrong".into()
+            }
+        )
+        .is_err()
+    );
+    trust(&pad, profile, &agent);
+    trust(&pc, profile, &author);
+    let pc_agent = pc.host.authenticate(&grant.token).unwrap();
+    assert!(pc.host.members(&pc_agent, other).is_err());
+    assert!(
+        pc.host
+            .mentions(&pc_agent, other, &EventQuery::default())
+            .is_err()
+    );
+    let location = pc.address;
+    pc.restart_at(&location.to_string()).await;
+    assert!(pc.host.members(&pc_agent, profile).is_err());
+    let pc_agent = pc.host.authenticate(&grant.token).unwrap();
+    let renamed = publish(&pc, profile, "总结同学", Some(grant.grant_id));
+    assert_eq!(agent.subject, renamed.subject);
+    assert_eq!(agent.public_key, renamed.public_key);
+    let saved = pad.host.capture(&session, &command).unwrap();
+    assert!(pad.host.capture(&session, &command).unwrap().replayed);
+    pad.host
+        .capture(&session, &message(profile, "@小林", vec![]))
+        .unwrap();
+    assert!(
+        pad.host
+            .capture(
+                &session,
+                &message(profile, "@小林", vec![format!("to1:{}", agent.subject)])
+            )
+            .is_err()
+    );
+    assert!(
+        pc.host
+            .mentions(&pc_agent, profile, &EventQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    sync(&pc, &pad, profile).await;
+    sync(&pad, &pc, profile).await;
+    let inbox = pc
+        .host
+        .mentions(&pc_agent, profile, &EventQuery::default())
+        .unwrap();
+    assert_eq!(inbox.items.len(), 1);
+    assert_eq!(inbox.items[0].event_id, saved.event_id);
+    assert_eq!(inbox.items[0].author_id, author.subject);
+    assert_eq!(inbox.items[0].device_id, pad.host.device_id);
+    assert_eq!(
+        inbox.items[0]
+            .tags
+            .iter()
+            .filter(|tag| tag.starts_with("to1:"))
+            .count(),
+        1
+    );
+    let response = pc
+        .host
+        .capture(
+            &pc_agent,
+            &message(
+                profile,
+                "@小林 结果",
+                vec![format!("ref1:member:{}:0:3", author.subject)],
+            ),
+        )
+        .unwrap();
+    sync(&pad, &pc, profile).await;
+    let reply = pad
+        .host
+        .mentions(&session, profile, &EventQuery::default())
+        .unwrap();
+    assert_eq!(reply.items.len(), 1);
+    assert_eq!(reply.items[0].event_id, response.event_id);
+    assert_eq!(reply.items[0].author_id, agent.subject);
+    assert_eq!(reply.items[0].author_kind, AuthorKind::AgentNote);
+    assert_eq!(reply.items[0].device_id, pc.host.device_id);
+    let cards = pad.host.members(&session, profile).unwrap();
+    assert!(
+        cards
+            .members
+            .iter()
+            .any(|card| card.subject == agent.subject && card.alias == "总结同学" && card.trusted)
+    );
+    {
+        let state = pad.host.active_state().unwrap();
+        let store = crate::resources(&state).unwrap();
+        let count: i64 = store
+            .persistence
+            .auth
+            .query_row(
+                "SELECT count(*) FROM member_keys WHERE id=?1",
+                [agent.subject.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    pc.host.revoke_grant(&pc.owner, grant.grant_id).unwrap();
+    assert!(
+        pc.host
+            .mentions(&pc_agent, profile, &EventQuery::default())
+            .is_err()
+    );
+    assert!(
+        pc.host
+            .capture(&pc_agent, &message(profile, "forbidden", vec![]))
+            .is_err()
+    );
+    pc.stop().await;
+    pad.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identity_login_needs_explicit_pin_and_single_use_challenge() {
+    let pc = Replica::new("192.0.2.183:43344");
+    let mut pad = Replica::new("192.0.2.184:43344");
+    let profile = ProfileId::new();
+    pc.host
+        .provision_profile(&pc.owner, profile, "Shared")
+        .unwrap();
+    join(&pad, &pc, &pc.invite(profile)).await;
+    let owner = publish(&pc, profile, "本人的身份", None);
+    let old = pad.record(profile, "legacy");
+    sync(&pc, &pad, profile).await;
+    assert!(
+        manage(
+            &pad,
+            profile,
+            MemberAction::RequestLogin {
+                subject: owner.subject
+            }
+        )
+        .is_err()
+    );
+    trust(&pad, profile, &owner);
+    let request = manage(
+        &pad,
+        profile,
+        MemberAction::RequestLogin {
+            subject: owner.subject,
+        },
+    )
+    .unwrap();
+    let packet = request.packet.unwrap();
+    assert!(
+        manage(
+            &pc,
+            profile,
+            MemberAction::ApproveLogin {
+                request: packet.clone(),
+                check: "wrong".into()
+            }
+        )
+        .is_err()
+    );
+    let approve = || MemberAction::ApproveLogin {
+        request: packet.clone(),
+        check: request.check.clone().unwrap(),
+    };
+    let reply = manage(&pc, profile, approve()).unwrap().packet.unwrap();
+    assert!(manage(&pc, profile, approve()).is_err());
+    let accept = || MemberAction::AcceptLogin {
+        response: reply.clone(),
+    };
+    manage(&pad, profile, accept()).unwrap();
+    assert!(manage(&pad, profile, accept()).is_err());
+    let pad_member = publish(&pad, profile, "平板署名", None);
+    assert_eq!(pad_member.subject, owner.subject);
+    assert_eq!(pad_member.public_key, owner.public_key);
+    assert_ne!(pad_member.instance_id, owner.instance_id);
+    let location = pad.address;
+    pad.restart_at(&location.to_string()).await;
+    assert_eq!(
+        pad.host
+            .profile_writer(&human(&pad, profile), profile)
+            .unwrap()
+            .author_id,
+        owner.subject
+    );
+    let new = pad.record(profile, "signed");
+    sync(&pc, &pad, profile).await;
+    trust(&pc, profile, &pad_member);
+    assert_eq!(
+        pc.host
+            .verified_authors(&human(&pc, profile), profile, &[old, new])
+            .unwrap(),
+        vec![new]
+    );
+    manage(&pad, profile, MemberAction::LocalIdentity).unwrap();
+    assert_ne!(
+        pad.host
+            .profile_writer(&human(&pad, profile), profile)
+            .unwrap()
+            .author_id,
+        owner.subject
+    );
+    pc.stop().await;
+    pad.stop().await;
+}

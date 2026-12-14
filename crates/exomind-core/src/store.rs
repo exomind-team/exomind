@@ -206,6 +206,13 @@ impl Core {
         self.local_context(profile, self.human_author, AuthorKind::Human)
     }
 
+    pub fn bound_human(&self, profile: ProfileId, author: Uuid) -> Result<WriterContext, CoreError> {
+        if author.is_nil() {
+            return Err(CoreError::ForeignContext);
+        }
+        self.local_context(profile, author, AuthorKind::Human)
+    }
+
     pub fn local_agent(
         &self,
         profile: ProfileId,

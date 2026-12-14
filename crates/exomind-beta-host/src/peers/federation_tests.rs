@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 #[path = "handoff_tests.rs"]
 mod handoff_tests;
+#[path = "member_tests.rs"]
+mod member_tests;
 
 struct Replica {
     root: TempDir,

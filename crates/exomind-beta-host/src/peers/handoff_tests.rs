@@ -95,8 +95,13 @@ async fn handoff_round_trip_preserves_writers_across_non_overlapping_connections
             tags,
             originals: vec![],
         };
-        let receipt = source.host.capture(&session, &command).unwrap();
-        let replay = source.host.capture(&session, &command).unwrap();
+        assert!(matches!(source.host.capture(&session, &command), Err(HostError::Forbidden)));
+        let (receipt, replay) = {
+            let state = source.host.active_state().unwrap();
+            let core = &crate::resources(&state).unwrap().core;
+            let writer = core.local_human(profile).unwrap();
+            (core.submit(&writer, &command).unwrap(), core.submit(&writer, &command).unwrap())
+        };
         assert!(replay.replayed);
         assert_eq!(receipt.event_id, replay.event_id);
         ids.push(receipt.event_id);
