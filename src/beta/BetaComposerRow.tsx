@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { ArrowUp, Camera, ClipboardPaste, Images, Mic, Paperclip, Plus, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Tooltip } from '@/components/ui/tooltip';
 import { canRequestCameraCapture, useBetaComposerShortcut } from './preferences';
 
 /** The Beta-specific body editor shares the existing controller and attachment controls. */
@@ -61,12 +62,12 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
     {onImages && <input type="file" ref={album} hidden aria-label="从相册选择图片" accept="image/*" multiple onChange={selectImages} />}
     <div className={journal ? 'beta-now-composer-row' : 'flex items-end gap-1 rounded-2xl border border-border-card bg-card p-2 shadow-sm focus-within:border-brand-accent'}>
       <div className={journal ? 'beta-now-input min-w-0 flex-1' : 'min-w-0 flex-1'}>{editor}</div>
-      {onDictate && <Button type="button" variant="ghost" size="icon"
-        aria-label={dictating ? '结束听写' : '听写'} title={dictating ? '结束听写' : '听写'} aria-pressed={dictating}
+      {onDictate && <Tooltip content={dictating ? '结束听写并保留文字' : '听写到当前草稿'}><Button type="button" variant="ghost" size="icon"
+        aria-label={dictating ? '结束听写' : '听写'} aria-pressed={dictating}
         className={'beta-now-icon-btn' + (dictating ? ' beta-dictating' : '')}
         onMouseDown={event => event.preventDefault()} onClick={() => { setTools(false); onDictate(); }}>
         {dictating ? <Square aria-hidden size={17}/> : <Mic aria-hidden size={19}/>}
-      </Button>}
+      </Button></Tooltip>}
       {!dictating && voiceControl}
       {pinned && <Button type="button" variant="ghost" size="icon" aria-label={'快捷打开' + pinned.label}
         title={pinned.label} onClick={pinned.run} className={journal ? 'beta-now-icon-btn' : undefined}><pinned.icon aria-hidden="true" size={18} /></Button>}

@@ -437,8 +437,28 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
   };
 
   const originals: BetaOriginalClient = createMemoryOriginalsClient(idToFind => profiles.has(idToFind), seededOriginals);
+  const fixtureAgent = '1328e848-c894-43dc-8d57-72d9dfd7502b';
+  const mockMember = (subject: string, alias: string, kind: 'human' | 'agent_note') => ({
+    subject, alias, name: alias, kind, program: false, revision: 1, device_id: deviceId,
+    instance_id: runtimeId, event_id: subject, fingerprint: '仅为演示，无真实密钥', public_key: 'demo',
+    trusted: true, active: true,
+  });
   const client: BetaClient = {
     serviceScope: `dev-mock-profile:${runtimeId}`,
+    members: options.visual ? {
+      async directory(profile) {
+        profileFor(profile);
+        return { profile_id: profile, instance_id: runtimeId, subject: deviceId, truncated: false,
+          members: [mockMember(deviceId, '本机成员', 'human'), mockMember(fixtureAgent, '总结助手', 'agent_note')] };
+      },
+      async verified(profile, ids) {
+        const events = eventList(profile);
+        return ids.filter(id => events.some(item => item.event_id === id && item.tags.includes('id1.signature:demo')));
+      },
+      async mentions(profile, query) {
+        return clone(pageBounds(eventList(profile).filter(event => event.tags.includes('to1:' + deviceId)), query, latestSeq()));
+      },
+    } : undefined,
     handoffs: {
       async writer(requestedProfileId) {
         profileFor(requestedProfileId);
@@ -476,9 +496,11 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
       const existing = receipts.get(command.command_id);
       if (existing) return { ...existing, replayed: true };
       const eventDigest = digestHex(command);
+      const delivery = options.visual ? command.tags.flatMap(tag => tag.startsWith('ref1:member:') ? ['to1:' + tag.split(':')[2]] : []) : [];
       const record: BetaEvent = {
         event_id: command.event_id, profile_id: command.profile_id, device_id: deviceId, author_id: deviceId,
-        author_kind: 'human', occurred_at_ms: command.occurred_at_ms, text: command.text, tags: [...command.tags],
+        author_kind: 'human', occurred_at_ms: command.occurred_at_ms, text: command.text,
+        tags: options.visual ? [...new Set([...command.tags, 'id1.signature:demo', ...delivery])] : [...command.tags],
         digest: eventDigest, local_seq: nextLocalSeq++, ...(command.originals ? { originals: clone(command.originals) } : {}),
       };
       eventList(command.profile_id).push(record);

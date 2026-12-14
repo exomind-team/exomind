@@ -23,7 +23,11 @@ import type { CitationSource, CitationSelection } from './citation-selection';
 import type { CitationDisplayMode } from './citation-display';
 import type { HandoffEntry } from './BetaHandoffPanel';
 import { handoffLabels, parseHandoff } from './handoff';
+import { readReferences, reservedTag, type Member } from './members';
 interface BetaTimelineItemRowProps {
+  author?: Member;
+  authenticated?: boolean;
+  onMember?: (subject: string) => void;
   distinguishMembers?: boolean;
   onHandoff?: (entry: HandoffEntry) => void;
   onReply: (source: BetaMessageReferenceSource) => void;
@@ -96,6 +100,7 @@ export function BetaTimelineItemRow({
   recordsActive,
   deviceLabel,
   onReply, onAnnotate, onHandoff, distinguishMembers, selection, citationMode = 'inline', citationSourceLabel,
+  author, authenticated, onMember,
   onCorrect,
   onOpenReference,
   sourceLabel,
@@ -182,7 +187,7 @@ export function BetaTimelineItemRow({
       {citationMode === 'below' && <div ref={setBelowTarget} className="max-w-full empty:hidden" />}
       {handoff ? <button type="button" onClick={openHandoff} className="rounded-lg border border-border-card px-2 py-1 text-xs text-secondary">
         交接 · {handoffLabels[handoff.action]} ↗</button>
-        : <MessageTags tags={capture.tags ?? []} align={capture.author_kind === 'human' ? 'end' : 'start'} />}
+        : <MessageTags tags={(capture.tags ?? []).filter(tag => !reservedTag(tag))} align={capture.author_kind === 'human' ? 'end' : 'start'} />}
       {!journal && !!capture.originals?.length && (
         <OriginalDownloads
           client={client}
@@ -210,7 +215,8 @@ export function BetaTimelineItemRow({
         located={located}
         avatar={journal
           ? <div className={`beta-now-who ${event.author_kind === 'human' ? 'me' : ''}`} aria-hidden="true">
-            {event.author_kind === 'human' ? (member ? '人' : '我') : agent?.initial}
+            {onMember ? author?.alias.slice(0, 1) || (event.author_kind === 'human' ? '人' : 'A')
+              : event.author_kind === 'human' ? (member ? '人' : '我') : agent?.initial}
           </div>
           : <Avatar className={`${event.author_kind === 'human' ? '' : 'mt-0.5 '}h-8 w-8 shrink-0`}>
             <AvatarFallback className={event.author_kind === 'human'
@@ -220,7 +226,11 @@ export function BetaTimelineItemRow({
             </AvatarFallback>
           </Avatar>}
         metadata={journal ? <>
-          {event.author_kind === 'human'
+          {author && onMember ? <button type="button" className="beta-now-name" onClick={() => onMember(author.subject)}>
+            {author.alias} · {deviceLabel(event.device_id)}
+          </button> : onMember ? <span className="beta-now-name" aria-label={`未核验署名 · ${event.author_id}`}>
+            {event.author_kind === 'human' ? '作者未核验' : 'Agent 未核验'} · {deviceLabel(event.device_id)}
+          </span> : event.author_kind === 'human'
             ? <span className="beta-now-name">{member ? '成员' : '我'} · {deviceLabel(event.device_id)}{member ? ` · ${event.author_id.slice(0, 8)}` : ''}</span>
             : <span className="beta-now-name">{agent?.name}{distinguishMembers ? ` · ${deviceLabel(event.device_id)} · ${event.author_id.slice(0, 8)}` : ''}</span>}
           <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />
@@ -234,6 +244,12 @@ export function BetaTimelineItemRow({
         content={displayCaptureText || hasCaptureReferences || journalAttachments ? (
           <div className="min-w-0 max-w-full space-y-2">
             {displayCaptureText ? <div data-citation-source={event.event_id}><BetaCaptureMarkdown content={displayCaptureText}
+              objectReferences={event.text === displayCaptureText ? readReferences(event.text, event.tags ?? [])
+                .filter(reference => authenticated || reference.kind === 'timeblock') : []}
+              onObjectReference={ref => {
+                if (ref.kind === 'member') onMember?.(ref.target);
+                else onOpenReference?.({ profileId: event.profile_id, eventId: ref.target });
+              }}
               citationMode={citationMode} belowTarget={belowTarget} onLocateCitation={onOpenReference} citationSourceLabel={citationSourceLabel} /></div> : null}
             <BetaMessageReferenceLinks value={event.text} onOpen={onOpenReference} sourceLabel={sourceLabel} />
             {journalAttachments}

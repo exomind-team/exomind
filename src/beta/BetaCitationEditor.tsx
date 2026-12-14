@@ -26,6 +26,7 @@ export interface BetaCitationEditorHandle {
 interface Props {
   value: string;
   onChange: (text: string) => boolean | void;
+  onEditPosition?: (text: string, caret: number) => void;
   sendMode: InputSendMode;
   onSubmit: () => void;
   onEscape?: () => void;
@@ -107,6 +108,7 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
       return false;
     }
     project(text, next, forceSelection);
+    if (changed) latest.current.onEditPosition?.(text, next.start);
     return true;
   }
 
@@ -320,6 +322,7 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
       const next = selection();
       composition.current = null;
       if (apply(text, next, false) && previous.text !== text) {
+        latest.current.onEditPosition?.(text, next.start);
         remember(history.current.undo, previous); history.current.redo = [];
       }
     }}

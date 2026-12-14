@@ -51,6 +51,7 @@ on:
       - 'tests/visual/sync-product-demo.spec.ts'
       - 'tests/visual/beta-composer-media.spec.ts'
       - 'tests/visual/beta-daily-handoff.spec.ts'
+      - 'tests/visual/beta-member-references.spec.ts'
       - 'crates/exomind-android-dictation/**'
       - 'tests/visual/timer-quick-start.spec.ts'
       - 'tests/visual/playwright.sync-demo.config.ts'

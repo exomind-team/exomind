@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { parseBetaCitationBody, type BetaCitation, type BetaCitationSegment } from './citation-markers';
 import type { BetaMessageReferenceIdentity } from './message-references';
 import type { Root } from 'mdast';
+import type { ObjectReference } from './members';
 import type { Plugin } from 'unified';
 import ReactMarkdown from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
@@ -151,6 +152,8 @@ export type BetaCitationMode = 'inline' | 'below' | 'compact';
 
 interface BetaCaptureMarkdownProps {
   content: string;
+  objectReferences?: ObjectReference[];
+  onObjectReference?: (reference: ObjectReference) => void;
   citationMode?: BetaCitationMode;
   onLocateCitation?: (source: BetaMessageReferenceIdentity) => void;
   citationSourceLabel?: (source: BetaMessageReferenceIdentity) => string | undefined;
@@ -159,6 +162,7 @@ interface BetaCaptureMarkdownProps {
 
 type CitationOccurrence = Extract<BetaCitationSegment, { type: 'citation' }>;
 interface Projection {
+  targets: ObjectReference[];
   body: string;
   mode: BetaCitationMode;
   occurrences: Map<number, CitationOccurrence>;
@@ -173,6 +177,23 @@ const projectCitations: Plugin<[Projection], Root> = (projection) => (root) => {
     if (!node.children) return;
     const children: AstNode[] = [];
     for (const child of node.children) {
+      if (child.type === 'text' && child.value && child.position?.start.offset !== undefined && node.type !== 'link') {
+        const offset = child.position.start.offset;
+        const end = offset + child.value.length;
+        const hits = projection.targets.filter(ref => ref.start >= offset && ref.start + ref.length <= end);
+        if (hits.length && projection.body.slice(offset, end) === child.value) {
+          let cursor = offset;
+          for (const ref of hits) {
+            if (ref.start < cursor) continue;
+            if (cursor < ref.start) children.push({ type: 'text', value: projection.body.slice(cursor, ref.start) });
+            cursor = ref.start + ref.length;
+            children.push({ type: 'emphasis', children: [{ type: 'text', value: projection.body.slice(ref.start, cursor) }],
+              data: { hName: 'span', hProperties: { 'data-member-offset': String(ref.start) } } });
+          }
+          if (cursor < end) children.push({ type: 'text', value: projection.body.slice(cursor, end) });
+          continue;
+        }
+      }
       if (child.type === 'link' && child.url?.toLowerCase().startsWith('exomind-citation://')) {
         const start = child.position?.start.offset;
         const end = child.position?.end.offset;
@@ -267,8 +288,11 @@ function CitationCard({ citation, view }: { citation: BetaCitation; view: Citati
 }
 
 const markdownComponents = {
-  span: ({ node: _node, children, ...props }: HTMLAttributes<HTMLSpanElement> & { node?: unknown; 'data-beta-citation'?: string }) => {
+  span: ({ node: _node, children, ...props }: HTMLAttributes<HTMLSpanElement> & { node?: unknown; 'data-beta-citation'?: string; 'data-member-offset'?: string }) => {
     const view = useContext(CitationContext);
+    const target = view?.projection.targets.find(ref => ref.start === Number(props['data-member-offset']));
+    if (target && view?.onObjectReference) return <button type="button" className="font-medium text-brand-accent underline decoration-dotted underline-offset-2"
+      onClick={event => { event.stopPropagation(); view.onObjectReference?.(target); }}>{children}</button>;
     const offset = props['data-beta-citation'];
     const occurrence = offset === undefined ? undefined : view?.projection.occurrences.get(Number(offset));
     return view && occurrence
@@ -341,7 +365,8 @@ export function BetaCaptureMarkdown(props: BetaCaptureMarkdownProps) {
     }
     return lookup;
   }, [body]);
-  const projection = { body, mode: citationMode, occurrences };
+  const targets = (props.objectReferences ?? []).map(ref => ({ ...ref, start: ref.start - (content.length - body.length) }));
+  const projection = { body, mode: citationMode, occurrences, targets };
   const [originals, setOriginals] = useState<BetaCitation[]>([]);
 
   return (

@@ -6,6 +6,10 @@ import { PanelsTopLeft, X } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
 import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { BetaComposerRow } from './BetaComposerRow';
+import { BetaMembers } from './BetaMembers';
+import { BetaReferencePicker, type Trigger } from './BetaReferencePicker';
+import { useMembers } from './use-members';
+import { activeTrigger, readReferences, reservedTag, type ObjectReference } from './members';
 import { BetaDictation, type BetaDictationHandle } from './BetaDictation';
 import { BetaHandoffPanel, type HandoffEntry } from './BetaHandoffPanel';
 import { BetaCitationEditor, type BetaCitationEditorHandle } from './BetaCitationEditor';
@@ -576,6 +580,18 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const deviceAliases = useWorkspaceDeviceAliases(deviceId, status.runtime_id ?? '', profileId, recordsActive, page?.highwater);
   const deviceNames = useBetaDeviceNames(deviceId, deviceAliases);
   const distinguishMembers = useCollaborationNames(deviceId, profileId);
+  const membership = useMembers(client, profileId, page, visible);
+  const [memberPanel, setMemberPanel] = useState<string | null>(null);
+  const [trigger, setTrigger] = useState<Trigger | null>(null);
+  const inserting = useRef<ObjectReference>();
+  useEffect(() => {
+    if (!visible) { setMemberPanel(null); setTrigger(null); }
+  }, [visible]);
+  function showMember(subject = '') {
+    setTrigger(null);
+    setMemberPanel(subject);
+    membership.refresh();
+  }
   const [timelineMode, setTimelineMode] = useState<'browse' | 'select-export'>('browse');  const pageRef=useRef(page);pageRef.current=page;
   const pageOwner=useRef<BetaTimelinePageOwner>({client,profileId,query:'',tag:'',mode:'all',from_ms:null,to_ms:null});
   const tagReturnView=useRef<TagReturnView|null>(null);
@@ -846,6 +862,11 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     const item = pageRef.current?.items.find(entry => entry.record.profile_id === identity.profileId && entry.record.event_id === identity.eventId)
       ?? (messageLocation?.item?.record.event_id === identity.eventId && messageLocation.item.record.profile_id === identity.profileId ? messageLocation.item : undefined);
     if (!item) return undefined;
+    if (client.members && item.kind === 'capture') {
+      const member = membership.author(item.record);
+      const name = member?.alias ?? (item.record.author_kind === 'human' ? '作者未核验' : 'Agent 未核验');
+      return name + ' · ' + deviceNames.label(item.record.device_id) + ' · ' + new Date(item.record.occurred_at_ms).toLocaleString();
+    }
     const humanName = item.kind === 'capture' && distinguishMembers && item.record.device_id !== deviceId
       ? `成员 · ${deviceNames.label(item.record.device_id)} · ${item.record.author_id.slice(0, 8)}` : '我';
     const name = item.kind === 'capture' ? (item.record.author_kind === 'human' ? humanName : 'Agent 记录') :
@@ -1078,6 +1099,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   }
   function submitAndRestoreComposerFocus(){
     if (dictating) return;
+    setTrigger(null);
     const blocked=clipboardFlight.current||(!draft?.text.trim()&&!draft?.files?.length)||busy||clipboardBusy||!!preparingPreSendCurrent||!!drafts.persistenceError;
     void submit();
     if(!blocked)restoreComposerFocus();
@@ -1123,6 +1145,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       selection={selection} citationMode={citationMode} citationSourceLabel={citationLabel}
       onReply={source => appendCitation(replyCitation(source))} onAnnotate={requestAnnotation}
       onHandoff={client.handoffs ? setHandoffEntry : undefined}
+      author={item.kind === 'capture' ? membership.author(item.record) : undefined}
+      authenticated={membership.verified.has(item.record.event_id)}
+      onMember={client.members ? showMember : undefined}
       distinguishMembers={distinguishMembers}
       deviceLabel={deviceNames.label} onOpenReference={openMessageReference} rangeExport={rangeExportActions}
       exportMode={timelineMode === 'select-export'}
@@ -1159,6 +1184,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     }}>
     {nativeDropOver&&<div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-brand-accent bg-page/90 text-sm font-medium text-brand-accent dark:bg-page-dark/90" role="status">松开以挂载附件 · 不会自动发送</div>}
     <BetaNowHeader profileName={profileName} now={now}
+      onMembers={client.members ? () => showMember() : undefined}
       onOpenRecords={()=>openDrawer('records')} onOpenSearch={openSearch} onOpenTimer={openTimer}
       onProfile={onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}
       showDestinations={!desktopShell}/>
@@ -1310,6 +1336,12 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     {annotation && <BetaCitationAnnotation target={annotation} onClose={() => { setAnnotation(null);
       requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
       onInsert={(range, comment) => appendCitation(citationFromSource(annotation.source, ...range, comment))} />}
+    {memberPanel !== null && visible && client.members && <BetaMembers profile={profileId} profileName={profileName}
+      api={client.members} device={deviceId} directory={membership.directory} error={membership.error}
+      selected={memberPanel || undefined} deviceLabel={deviceNames.label} onClose={() => setMemberPanel(null)}
+      busyDraft={hasDraftContent || busy || !!pending.length || !!preparingPreSendCurrent || dictating || clipboardBusy}
+      onRefresh={() => { membership.refresh(); setRevision(value => value + 1); }}
+      onLocate={eventId => { setMemberPanel(null); void openMessageReference({ profileId, eventId }); }}/>}
     {handoffEntry && visible && <BetaHandoffPanel client={client} profile={profileId} entry={handoffEntry}
       onClose={() => setHandoffEntry(null)} onLocate={eventId => { void openMessageReference({ profileId, eventId }); }}/>}
     {dictating && visible && <BetaDictation ref={dictationRef} key={profileId} profileName={profileName}
@@ -1321,6 +1353,10 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     <BetaComposerRow
       variant="journal"
       editor={<BetaCitationEditor ref={editorRef} value={draft?.text ?? ''} sendMode={inputSendMode}
+        onEditPosition={(text, offset) => {
+          if (!client.members || inserting.current || dictating) return;
+          setTrigger(activeTrigger(text, offset));
+        }}
         onSubmit={submitAndRestoreComposerFocus} sourceLabel={citationLabel}
         onResumeWriting={() => {
           const history = scroll.current;
@@ -1337,7 +1373,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
           if(clipboardPreSendFlight.current?.flight===cancelledPreparingPreSend.clipboardAttempt)clipboardPreSendFlight.current=null;
           setPreparingPreSend(null);
         }
-        const cancelledPreSend = controller.setDraft(profileId, next);
+        const cancelledPreSend = controller.setDraft(profileId, next, inserting.current);
         const notice = '上一条预发送已取消；原文与附件已恢复到当前草稿，尚未提交。';
         setMessageDraftNotice(cancelledPreSend?notice:cancelledPreparingPreSend?'预发送已取消：当前输入未发送；可以继续编辑当前草稿。':'');
       } catch { setError('草稿暂存失败，输入未确认。请保留窗口并重试。'); return false; } }}
@@ -1351,8 +1387,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       }}
       />}
       hasContent={hasDraftContent || !!preparingPreSendCurrent || !!pending.length}
-      tags={<BetaCaptureTagsEditor tags={draft?.tags??[]} onChange={tags=>controller.setTags(profileId,tags)}/>}
-      showTags={!!draft?.tags?.length}
+      tags={<BetaCaptureTagsEditor tags={draft?.tags?.filter(tag => !reservedTag(tag)) ?? []} onChange={tags=>controller.setTags(profileId,tags)}/>}
+      showTags={!!draft?.tags?.some(tag => !reservedTag(tag))}
       voiceControl={client.originals && !dictating ? <BetaAudioRecorder controller={audioRecorder} profileId={profileId} profileName={profileName}
         profileNameFor={profileNameFor} onAddFile={addRecordedFile} onInsertTranscript={insertComposerText}
         onReturnToProfile={onReturnToProfile}/> : false}
@@ -1364,13 +1400,44 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       onImages={client.originals ? images => { void controller.addFiles(profileId, images).catch(dropError); } : undefined}
       dictating={dictating}
       onDictate={() => {
+        setTrigger(null);
         if (dictating) { dictationRef.current?.stop(); return; }
+        if (preparingPreSendCurrent || clipboardBusy || busy) { setError('请先处理预发送或正在导入的内容，再启动听写。'); return; }
         const phase = audioRecorder.snapshot().phase;
         if (phase !== 'idle' && phase !== 'failed') { setError('请先处理当前原声录音，再启动听写。'); return; }
         setDictating(true);
       }}
       sendDisabled={((!draft?.text.trim() && !draft?.files?.length) && !canQueueClipboardPreSend) || busy || (clipboardBusy&&!canQueueClipboardPreSend) || !!preparingPreSendCurrent || !!drafts.persistenceError}
       beforeControls={<>
+      {trigger && visible && !dictating && <BetaReferencePicker profile={profileId} device={deviceId} client={client}
+        directory={membership.directory} editor={editorRef.current?.element ?? null} error={membership.error}
+        trigger={trigger} onDismiss={() => setTrigger(null)} onManage={() => showMember()}
+        onPick={(ref, label) => {
+          const editor = editorRef.current;
+          const end = trigger.start + trigger.query.length + 1;
+          if (!editor || draft?.text.slice(trigger.start, end) !== trigger.prefix + trigger.query) {
+            setTrigger(null);
+            return;
+          }
+          inserting.current = ref;
+          try {
+            editor.focus({ preventScroll: true });
+            editor.setSelectionRange(trigger.start, end);
+            if (!editor.insertText(label + ' ')) setError('未能插入引用，请检查草稿后重试。');
+          } finally {
+            inserting.current = undefined;
+            setTrigger(null);
+          }
+        }}/>}
+      {!trigger && draft && readReferences(draft.text, draft.tags ?? []).length > 0 && <div className="flex flex-wrap items-center gap-2 pb-1 text-xs text-secondary">
+        <span>本档案内可见</span>
+        {readReferences(draft.text, draft.tags ?? []).map(ref => <span key={ref.start} className="inline-flex max-w-full items-center rounded-md bg-surface">
+          <button type="button" className="break-all px-2 py-1 text-brand-accent"
+            onClick={() => { if (ref.kind === 'member') showMember(ref.target); else void openMessageReference({ profileId, eventId: ref.target }); }}>
+            {draft.text.slice(ref.start, ref.start + ref.length)} · {ref.target.slice(0, 8)}</button>
+          <Button type="button" variant="ghost" size="icon" aria-label="保留文字，取消引用" onClick={() => controller.detachReference(profileId, ref)}><X size={14}/></Button>
+        </span>)}
+      </div>}
        {shareHandoffs&&(shareQueue.handoffs.length>0||shareQueue.loading||shareQueue.error)&&<BetaShareHandoffInbox
          client={shareHandoffs} queue={{...shareQueue,refresh:refreshShareHandoffs}} controller={controller} profileId={profileId} profileName={profileName} profileNameFor={profileNameFor} onSwitchProfile={onReturnToProfile}/>
        }

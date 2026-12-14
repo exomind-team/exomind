@@ -24,6 +24,7 @@ export { BetaApiError } from './api-error';
 
 export interface BetaStatus {
   protocol: string;
+  instance_id?: string;
   device_id: string;
   runtime_id?: string;
   running: boolean;
@@ -57,6 +58,7 @@ export interface BetaEvent {
 export interface BetaQuery { before?: number; through?: number; limit?: number; search?: string }
 export interface BetaPage { items: BetaEvent[]; next_before: number | null; highwater: number }
 export interface BetaClient {
+  members?: import('./members').MemberClient;
   /** Stable, non-secret service identity used to scope local command recovery. */
   serviceScope?: string;
   summaryModel?:SummaryModelConfigurationService;
@@ -187,6 +189,12 @@ export function nativeBetaClient(call: NativeInvoke = invoke): BetaClient {
   const recordOrganization = nativeRecordOrganizationClient(checked);
   return {
     serviceScope: 'tauri-native-beta-v1',
+    members: {
+      directory: profileId => checked('beta_members', { profileId }),
+      mentions: (profileId, query) => checked('beta_mentions', { profileId, query }),
+      verified: (profileId, ids) => checked('beta_verified_authors', { profileId, ids }),
+      manage: (profileId, action) => checked('beta_member_action', { profileId, action }),
+    },
     handoffs: {
       writer: async profileId => humanWriter(await checked('beta_profile_writer', { profileId }), profileId),
       receivers: (profileId, eventId) => checked('beta_event_receivers', { profileId, eventId }),
@@ -291,6 +299,19 @@ export function webBetaClient(endpoint: string, ownerToken: string, fetcher: typ
   });
   return {
     serviceScope: base,
+    members: {
+      async directory(profileId) {
+        return await request(`/profiles/${encodeURIComponent(profileId)}/members`, await humanToken(profileId)) as import('./members').MemberDirectory;
+      },
+      async mentions(profileId, query) {
+        const params = new URLSearchParams();
+        for (const [name, value] of Object.entries(query)) if (value !== undefined) params.set(name, String(value));
+        return await request(`/profiles/${encodeURIComponent(profileId)}/mentions?${params}`, await humanToken(profileId)) as BetaPage;
+      },
+      async verified(profileId, ids) {
+        return await request(`/profiles/${encodeURIComponent(profileId)}/verified-authors`, await humanToken(profileId), 'POST', ids) as string[];
+      },
+    },
     handoffs: {
       async writer(profileId) {
         const response = await request(`/profiles/${encodeURIComponent(profileId)}/writer`, await humanToken(profileId));

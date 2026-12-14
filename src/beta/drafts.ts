@@ -8,6 +8,7 @@ import { productionIntentStorage } from './native-intent-journal';
 import type { AttachmentProgress, FileSourceWork } from './attachment-progress';
 import { hasNativeAttachmentSources, isNativeAttachment, isSharedHandoffAttachment, type AttachmentSelection } from './native-attachment-types';
 import { MAX_BETA_EVENT_TAG_BYTES, MAX_BETA_EVENT_TAGS } from './record-organization-client';
+import { readReferences, rebaseReferences, referenceTag, reservedTag, type ObjectReference } from './members';
 
 export interface DraftFile {
   id: string; stage_id: string; source_key: string;
@@ -307,7 +308,7 @@ export class BetaDraftController {
     this.listeners.forEach(listener => listener());
   }
 
-  setDraft(profileId: string, text: string): boolean {
+  setDraft(profileId: string, text: string, picked?: ObjectReference): boolean {
     const previous = this.state.drafts[profileId] ?? { text: '', revision: 0, tags: [] };
     const cancelledBeforeCapture = this.state.pending.filter(entry =>
       entry.command.profile_id === profileId
@@ -329,8 +330,8 @@ export class BetaDraftController {
         filesById.set(file.id, { ...file, ...(file.original ? { original: { ...file.original } } : {}) });
       }
       const tags = Array.from(new Set([
-        ...cancelledBeforeCapture.flatMap(entry => entry.command.tags),
-        ...(previous.tags ?? []),
+        ...cancelledBeforeCapture.flatMap(entry => entry.command.tags.filter(tag => !reservedTag(tag))),
+        ...(previous.tags ?? []).filter(tag => !reservedTag(tag)),
       ]));
       const files = Array.from(filesById.values());
       this.publish({
@@ -347,8 +348,10 @@ export class BetaDraftController {
       }, true);
       return true;
     }
+    const tags = rebaseReferences(previous.text, text, previous.tags ?? [], picked);
+    if (!validTags(tags)) throw new BetaApiError('invalid_tags', '引用和标签数量已达上限');
     this.publish({ ...this.state, drafts: { ...this.state.drafts, [profileId]: {
-      ...previous, text, revision: previous.revision + 1, restored_command_id: undefined,
+      ...previous, text, tags, revision: previous.revision + 1, restored_command_id: undefined,
     } } });
     return false;
   }
@@ -388,12 +391,23 @@ export class BetaDraftController {
 
   setTags(profileId: string, tags: readonly string[]): void {
     const normalized = Array.from(new Set(tags.map(tag => tag.trim()).filter(Boolean)));
+    if (normalized.some(reservedTag)) throw new BetaApiError('invalid_tags', '请用 @ 或 # 选择引用，不能手填系统标签');
+    normalized.push(...(this.state.drafts[profileId]?.tags ?? []).filter(tag => tag.startsWith('ref1:')));
     if (!validTags(normalized)) throw new BetaApiError('invalid_tags', '最多可添加 64 个标签，每个标签最多 128 字节');
     const previous = this.state.drafts[profileId] ?? { text: '', revision: 0, tags: [] };
     if (JSON.stringify(previous.tags ?? []) === JSON.stringify(normalized)) return;
     this.publish({ ...this.state, drafts: { ...this.state.drafts, [profileId]: {
       ...previous, tags: normalized, revision: previous.revision + 1, restored_command_id: undefined,
     } } });
+  }
+
+  detachReference(profileId: string, ref: ObjectReference): void {
+    const draft = this.state.drafts[profileId];
+    const tag = referenceTag(ref);
+    if (!draft?.tags?.includes(tag)) return;
+    this.publish({ ...this.state, drafts: { ...this.state.drafts, [profileId]: {
+      ...draft, tags: draft.tags.filter(value => value !== tag), revision: draft.revision + 1, restored_command_id: undefined,
+    } } }, true);
   }
 
   private needed(profileId: string, id: string): boolean {
@@ -794,10 +808,17 @@ export class BetaDraftController {
     if (previous) return this.retry(previous.command.command_id);
     const files = draft.files?.map(file => ({ ...file, original: { ...file.original! } })) ?? [];
     const commandText = draft.text.trim();
+    const trimStart = draft.text.length - draft.text.trimStart().length;
+    const tags = (draft.tags ?? []).filter(tag => !reservedTag(tag));
+    const references = readReferences(draft.text, draft.tags ?? []);
+    tags.push(...references.map(ref => referenceTag({ ...ref, start: ref.start - trimStart })));
+    if (this.client.members && tags.length + 4 + new Set(references.filter(ref => ref.kind === 'member').map(ref => ref.target)).size > MAX_BETA_EVENT_TAGS) {
+      throw new BetaApiError('invalid_tags', '签名与提及需要额外空间，请减少标签或分条发送');
+    }
     const preserveEditableText = draft.text !== commandText
       && new TextEncoder().encode(draft.text).byteLength <= MAX_CAPTURE_TEXT_BYTES;
     const command = freezeCommand({ command_id: this.uuid(), event_id: this.uuid(), profile_id: profileId,
-      occurred_at_ms: this.clock(), text: commandText, tags: [...(draft.tags ?? [])], ...(files.length ? { originals: files.map(file => ({ ...file.original! })) } : {}) });
+      occurred_at_ms: this.clock(), text: commandText, tags, ...(files.length ? { originals: files.map(file => ({ ...file.original! })) } : {}) });
     const pending: PendingCapture = {
       command, draft_revision: draft.revision, state: 'pending',
       ...(preserveEditableText ? { editable_text: draft.text } : {}),
@@ -874,7 +895,7 @@ export class BetaDraftController {
         [profileId]: {
           text: pending.editable_text ?? pending.command.text,
           revision: current.revision + 1,
-          tags: [...pending.command.tags],
+          tags: rebaseReferences(pending.command.text, pending.editable_text ?? pending.command.text, pending.command.tags),
           files,
           restored_command_id: pending.command.command_id,
         },

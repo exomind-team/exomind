@@ -24,7 +24,8 @@ function dateSubtitle(nowMs: number): string {
 
 /** Icon-led journal header. High-frequency destinations (sync, settings) stay
  * directly visible; only low-frequency entries live behind the more menu. */
-export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, onOpenTimer, onProfile, onSync, onSettings, showDestinations = true }: {
+export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, onOpenTimer, onProfile, onSync, onSettings, onMembers, showDestinations = true }: {
+  onMembers?: () => void;
   profileName: string;
   now: number;
   onOpenRecords: () => void;
@@ -79,6 +80,7 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
           <Ellipsis size={17} aria-hidden="true" />
         </summary>
         <div className="beta-now-menu-body">
+          {onMembers && <button type="button" className="beta-now-ghost" onClick={onMembers}>身份与提及</button>}
           <button type="button" className="beta-now-ghost" onClick={onOpenRecords}>记录选项</button>
           <button type="button" className="beta-now-ghost" onClick={onOpenTimer}>时间块</button>
           {onProfile && <button type="button" className="beta-now-ghost" aria-label={`打开档案：${profileName || '未打开档案'}`} onClick={onProfile}>打开档案：{profileName || '未打开档案'}</button>}
