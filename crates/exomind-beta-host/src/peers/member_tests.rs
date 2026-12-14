@@ -189,6 +189,83 @@ async fn disconnected_mentions_survive_restart_and_replay_without_agent_key_tran
     assert_eq!(reply.items[0].author_id, agent.subject);
     assert_eq!(reply.items[0].author_kind, AuthorKind::AgentNote);
     assert_eq!(reply.items[0].device_id, pc.host.device_id);
+    let shadow = pad
+        .host
+        .grant(
+            &pad.owner,
+            GrantRequest {
+                profile_id: profile,
+                kind: GrantKind::AgentNote,
+                agent_id: Some(agent_id),
+            },
+        )
+        .unwrap();
+    let duplicate = pad.host.authenticate(&shadow.token).unwrap();
+    assert!(
+        manage(
+            &pad,
+            profile,
+            MemberAction::Publish {
+                grant_id: Some(shadow.grant_id),
+                program: false,
+                name: "冒名".into(),
+                alias: "".into(),
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        pad.host
+            .mentions(&duplicate, profile, &EventQuery::default())
+            .map_or(true, |page| page.items.is_empty()),
+        "a matching UUID on a non-holder must not inherit the inbox"
+    );
+    let third = Replica::new("192.0.2.185:43344");
+    join(&third, &pad, &pad.invite(profile)).await;
+    let other_key = third
+        .host
+        .grant(
+            &third.owner,
+            GrantRequest {
+                profile_id: profile,
+                kind: GrantKind::AgentNote,
+                agent_id: Some(agent_id),
+            },
+        )
+        .unwrap();
+    let other_card = publish(&third, profile, "同名同号", Some(other_key.grant_id));
+    assert_eq!(other_card.subject, agent.subject);
+    assert_ne!(other_card.public_key, agent.public_key);
+    sync(&pad, &third, profile).await;
+    trust(&third, profile, &author);
+    let witness = third.host.authenticate(&other_key.token).unwrap();
+    assert_eq!(
+        third
+            .host
+            .verified_authors(&witness, profile, &[saved.event_id])
+            .unwrap(),
+        vec![saved.event_id]
+    );
+    assert!(
+        third
+            .host
+            .mentions(&witness, profile, &EventQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(
+        manage(
+            &pad,
+            profile,
+            MemberAction::Trust {
+                event_id: other_card.event_id,
+                fingerprint: other_card.fingerprint
+            }
+        )
+        .is_err()
+    );
+    third.stop().await;
     let cards = pad.host.members(&session, profile).unwrap();
     assert!(
         cards
@@ -235,7 +312,19 @@ async fn identity_login_needs_explicit_pin_and_single_use_challenge() {
         .unwrap();
     join(&pad, &pc, &pc.invite(profile)).await;
     let owner = publish(&pc, profile, "本人的身份", None);
-    let old = pad.record(profile, "legacy");
+    let original = message(profile, "before enrollment", vec![]);
+    pad.host.capture(&human(&pad, profile), &original).unwrap();
+    let old = original.event_id;
+    publish(&pad, profile, "local first", None);
+    assert!(
+        pad.host
+            .capture(&human(&pad, profile), &original)
+            .unwrap()
+            .replayed
+    );
+    let mut different = original.clone();
+    different.text.push('!');
+    assert!(pad.host.capture(&human(&pad, profile), &different).is_err());
     sync(&pc, &pad, profile).await;
     assert!(
         manage(

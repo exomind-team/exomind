@@ -183,7 +183,12 @@ pub(super) fn check_references(
                 if !super::can_address(store, command.profile_id, target)? {
                     return Err(HostError::Forbidden);
                 }
-                targets.insert(target);
+                let public: String = store.persistence.auth.query_row(
+                    "SELECT public FROM member_seats WHERE profile=?1 AND subject=?2",
+                    params![command.profile_id.to_string(), target.to_string()],
+                    |row| row.get(0),
+                )?;
+                targets.insert(super::delivery_tag(target, &public));
             }
             "timeblock" if fragment.starts_with('#') => {
                 let id = target
@@ -202,8 +207,6 @@ pub(super) fn check_references(
             _ => return Err(HostError::InvalidRequest),
         }
     }
-    command
-        .tags
-        .extend(targets.iter().map(|id| format!("to1:{id}")));
+    command.tags.extend(targets);
     Ok(())
 }

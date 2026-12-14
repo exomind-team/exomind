@@ -262,6 +262,27 @@ fn can_address(store: &Resources, profile: ProfileId, subject: Uuid) -> Result<b
     Ok(false)
 }
 
+fn delivery_tag(subject: Uuid, public: &str) -> String {
+    format!("to1:{subject}:{}", crate::storage::token_hash(public))
+}
+
+fn recipient_index(
+    store: &Resources,
+    profile: ProfileId,
+    writer: &WriterContext,
+    instance: Uuid,
+) -> Result<Option<String>, HostError> {
+    let (device, subject, kind) = writer.attribution();
+    let Some(private) = vault::load(&store.persistence, subject, kind)? else {
+        return Ok(None);
+    };
+    let public = key_text(&private.pair()?);
+    Ok(
+        trusted(store, profile, subject, kind, device, instance, &public)?
+            .then(|| delivery_tag(subject, &public)),
+    )
+}
+
 fn directory(
     store: &Resources,
     writer: &WriterContext,
@@ -398,12 +419,18 @@ impl BetaHost {
         }
         let writer = context(&store.core, &auth)?;
         let subject = writer.attribution().1;
+        let index = recipient_index(store, profile, &writer, self.instance_id)?;
         let mut page = store.core.events_page_with_tag(
             &writer,
             profile,
             query,
-            Some(&format!("to1:{subject}")),
+            Some(index.as_deref().unwrap_or("to1:unregistered")),
         )?;
+        if index.is_none() {
+            page.items.clear();
+            page.next_before = None;
+            return Ok(page);
+        }
         let mut records = Vec::new();
         for record in page.items {
             if verified(store, &record)?
@@ -600,6 +627,26 @@ impl BetaHost {
         command: &CaptureCommand,
     ) -> Result<Receipt, HostError> {
         let mut prepared = command.clone();
+        if let Some(receipt) = store.core.receipt(writer, command.command_id)? {
+            if receipt.event_id != command.event_id {
+                return Err(exomind_core::CoreError::CommandConflict.into());
+            }
+            let prior = capture_at(store, writer, command.profile_id, receipt.event_id)?;
+            if command
+                .tags
+                .iter()
+                .any(|tag| tag.starts_with("id1.") || tag.starts_with("to1:"))
+            {
+                return Err(HostError::Forbidden);
+            }
+            prepared.tags.extend(
+                prior
+                    .tags
+                    .into_iter()
+                    .filter(|tag| tag.starts_with("id1.") || tag.starts_with("to1:")),
+            );
+            return Ok(store.core.submit(writer, &prepared)?);
+        }
         proof::check_references(store, writer, &mut prepared)?;
         let (device, subject, kind) = writer.attribution();
         let key: Option<String> = store
