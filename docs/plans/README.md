@@ -6,6 +6,7 @@
 
 | 用途 | 阅读材料 |
 |---|---|
+| β45 后同步 P0 | [三端实测、当下回执与后台策略](2026-12-15-beta-sync-field-review.md) |
 | β45 语音与成员提及 | [候选范围和验收](2026-12-15-beta45-candidate.md) · [身份裁定](2026-12-15-beta-identity-access.md) · [语音定稿](2026-12-14-beta45-voice-input.md) |
 | β44 当下与设置 | [日用与协作修订路线图](2026-12-14-beta44-daily-collaboration.md) · [首包的拍照、相册、回复、设置定位和离线交接](2026-12-13-beta44-capture.md) |
 | β43 空闲工作与真实重档案 | [三端联调和调度边界](2026-12-13-beta43-idle.md) · [可复跑的压力和功耗验收](../development/beta-heavy-profile-performance.md) |
