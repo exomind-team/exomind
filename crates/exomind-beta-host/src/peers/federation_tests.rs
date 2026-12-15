@@ -1322,9 +1322,10 @@ async fn interrupted_replacement_is_distinct_from_initial_pending_and_keeps_othe
     sync(&phone, &desktop, profile).await;
     assert!(phone.facts(profile).contains(&first));
     let invite = phone.invite(profile);
+    let replacement_id = Uuid::new_v4();
     phone.host.approve_peer_invitation_replacement(&phone.owner, &ApprovePeerInvitationReplacement {
         invitation_id: invite.offer.invitation_id,
-        claim_id: Uuid::new_v4(),
+        claim_id: replacement_id,
         device_id: tablet.host.device_id,
         previous_claim_id: previous,
         expected_generation: 1,
@@ -1369,6 +1370,38 @@ async fn interrupted_replacement_is_distinct_from_initial_pending_and_keeps_othe
     let pending = inspect(&phone, &tablet);
     assert_eq!(pending.member_state, "pending");
     assert_eq!(pending.join_evidence, Some("restricted_pending"));
+    let revision = pending.pending_revision.unwrap();
+    let link = test_transport::DialTable::install(&phone.host, phone.address);
+    link.reserve_manual_dials();
+    link.serve(tablet.address, &tablet.host, &tablet.owner);
+    let network = PeerNetwork::new(phone.host.clone(), phone.owner.clone()).unwrap();
+    let inbox = PeerNetwork::new(tablet.host.clone(), tablet.owner.clone()).unwrap();
+    let recipient = tablet.host.device_id;
+    network.set_enabled(false).await.unwrap();
+    assert!(matches!(network.request_confirmation(&invite, recipient, &revision, tablet.address).await,
+        Err(HostError::PeerNetworkDisabled)));
+    network.set_enabled(true).await.unwrap();
+    assert!(network.request_confirmation(&invite, recipient, "stale", tablet.address).await.is_err());
+    assert!(network.request_confirmation(&invite, desktop.host.device_id, &revision, tablet.address).await.is_err());
+    assert!(inbox.received_invitations().is_empty());
+    for _ in 0..2 {
+        network.request_confirmation(&invite, recipient, &revision, tablet.address).await.unwrap();
+    }
+    assert_eq!(inbox.received_invitations().len(), 1);
+    assert_eq!(inspect(&phone, &tablet).member_state, "pending");
+    let text = inbox.take_received_invitation(invite.offer.invitation_id).unwrap();
+    let received: PeerInvitation = serde_json::from_str(&text).unwrap();
+    let plan = tablet.host.preview_peer_join(&tablet.owner, &received, replacement_id).unwrap();
+    assert_eq!(plan.action, PeerJoinAction::Replace);
+    tablet.host.prepare_peer_rejoin(&tablet.owner, &received, replacement_id, &plan.replacement.unwrap()).unwrap();
+    join_with_claim(&tablet, &phone, &received, replacement_id).await;
+    assert!(network.request_confirmation(&invite, recipient, &revision, tablet.address).await.is_err());
+    network.stop().await.unwrap();
+    link.drain().await;
+    drop((network, inbox));
+    sync(&desktop, &phone, profile).await;
+    assert!(phone.facts(profile).contains(&blocked));
+    assert_eq!(desktop.host.event_receivers(&desktop.owner, profile, blocked).unwrap(), [phone.host.device_id]);
     for device in [&desktop, &phone, &tablet] {
         device.stop().await;
     }

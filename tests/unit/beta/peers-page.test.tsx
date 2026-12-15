@@ -588,9 +588,59 @@ describe('Recovery for an already paired device', () => {
     fireEvent.click(screen.getByRole('button', { name: '重新授权此设备' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent(/立即暂停.*直连/);
+    expect(dialog).toHaveTextContent(/暂停接收.*转交/);
     expect(client.createInvitation).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: '确认重新授权' }));
     await waitFor(() => expect(client.createInvitation).toHaveBeenCalledWith(Q, B));
+  });
+
+  it('requests confirmation with the current replacement once, reports delivery separately, and never issues a second grant', async () => {
+    const client = peers();
+    const waiting = { ...connected, member_state: 'pending' as const, member_generation: 2,
+      join_evidence: 'restricted_pending' as const, pending_revision: 'e'.repeat(64) };
+    const snapshot = { ...status(Q), network_enabled: true, peers: [connected] };
+    client.status.mockResolvedValue(snapshot);
+    client.createInvitation.mockImplementation(async () => {
+      client.status.mockResolvedValue({ ...snapshot, peers: [waiting] });
+      return { invitation_id: B, invitation_text: 'test-invitation', expires_at_ms: Date.now() + 60000, local_addresses: [] };
+    });
+    const send = deferred<void>();
+    const requestConfirmation = vi.fn(() => send.promise);
+    render(<BetaPeersPage {...props} peers={{ ...client, requestConfirmation }} copyText={vi.fn()} onJoined={vi.fn()}/>);
+    fireEvent.click(await screen.findByText('连接详情'));
+    fireEvent.click(screen.getByRole('button', { name: '重新授权此设备' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认重新授权' }));
+    const confirm = await screen.findByRole('button', { name: '请求对方确认' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(requestConfirmation).toHaveBeenCalledOnce());
+    expect(requestConfirmation).toHaveBeenCalledWith(Q, B, 'e'.repeat(64), 'test-invitation', connected.endpoints[0]);
+    await act(async () => send.resolve());
+    expect(await screen.findByText(/请求已送达，仍需对方核对并确认/)).toBeVisible();
+    expect(client.createInvitation).toHaveBeenCalledOnce();
+    expect(client.joinInvitation).not.toHaveBeenCalled();
+  });
+
+  it('offers a matching known invitation in place without consuming it on later or opening an unrelated profile', async () => {
+    const client = peers();
+    client.status.mockResolvedValue({ ...status(Q), network_enabled: true, peers: [connected] });
+    const invite = { invitation_id: P, profile_id: Q, profile_name: '原档案Q', sender_device_id: B,
+      sender_fingerprint_sha256: connected.fingerprint_sha256, sender_alias: '临时名',
+      expires_at_unix_ms: Date.now() + 60000, received_at_ms: Date.now() };
+    const receivedInvitations = vi.fn(async () => [{ ...invite, invitation_id: R, profile_id: P }, invite]);
+    const declineReceivedInvitation = vi.fn(async () => {});
+    const acceptReceivedInvitation = vi.fn();
+    render(<BetaPeersPage {...props} peers={{ ...client, receivedInvitations, declineReceivedInvitation, acceptReceivedInvitation }}
+      onJoined={vi.fn()}/>);
+    const prompt = await screen.findByRole('dialog', { name: '已配对设备发来邀请' });
+    expect(prompt).toHaveTextContent('原档案Q');
+    expect(prompt).toHaveTextContent(connected.fingerprint_sha256);
+    fireEvent.click(within(prompt).getByRole('button', { name: '稍后处理' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(declineReceivedInvitation).not.toHaveBeenCalled();
+    expect(acceptReceivedInvitation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /收到 2 份邀请/ }));
+    expect(screen.getByTestId('beta-received-' + P)).toBeVisible();
   });
 
   it('cancels only the displayed pending claim and keeps a concurrent Ready membership intact', async () => {

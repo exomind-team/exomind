@@ -1582,6 +1582,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             peer_commands::beta_peer_repair_pairing,
             peer_commands::beta_peer_greet_address,
             peer_commands::beta_peer_send_invitation,
+            peer_commands::beta_peer_request_confirmation,
             peer_commands::beta_peer_received_invitations,
             peer_commands::beta_peer_accept_received_invitation,
             peer_commands::beta_peer_decline_received_invitation,

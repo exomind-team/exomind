@@ -198,6 +198,26 @@ pub(super) fn beta_peer_activity(
 }
 
 #[tauri::command]
+pub(super) async fn beta_peer_request_confirmation(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    peer_device_id: DeviceId,
+    pending_revision: String,
+    invitation_text: String,
+    address: String,
+) -> Result<(), Failure> {
+    trusted_window(&window, state.inner())?;
+    let invite = invitation(&invitation_text)?;
+    if invite.offer.profile_id != profile_id || state.closing.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(HostError::PeerMembershipConflict.into());
+    }
+    let address = address.trim().parse().map_err(|_| Failure::from(HostError::InvalidRequest))?;
+    state.peers.request_confirmation(&invite, peer_device_id, &pending_revision, address)
+        .await.map_err(Failure::from)
+}
+
+#[tauri::command]
 pub(super) async fn beta_peer_status(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,

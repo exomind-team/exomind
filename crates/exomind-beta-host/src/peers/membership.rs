@@ -852,6 +852,41 @@ impl BetaHost {
         tx.commit().map_err(store::unavailable)?;
         Ok(result)
     }
+    pub(super) fn replacement_destination(
+        &self,
+        owner: &Session,
+        invitation: &PeerInvitation,
+        device: DeviceId,
+        revision: &str,
+    ) -> Result<PeerPin, HostError> {
+        let mut state = self.active_state()?;
+        self.owner(owner)?;
+        let resources = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        let tx = store::transaction(&mut resources.persistence.auth)?;
+        let id = invitation.offer.invitation_id;
+        let stored = store::invitation(&tx, id)?.ok_or(HostError::NotFound)?;
+        validate_invitation(&stored, id)?;
+        let replacement = stored.replacement.as_ref().ok_or(HostError::PeerMembershipConflict)?;
+        let member = &replacement.reserved;
+        if member.record.device_id != device
+            || stored.signed.offer != invitation.offer
+            || stored.signed.signature != invitation.signature
+            || stored.secret_hash != hash_secret(&invitation.secret)?
+            || self.pending_revision(member)?.as_deref() != Some(revision)
+        {
+            return Err(HostError::PeerMemberGenerationStale);
+        }
+        let now = store::now(&tx, self.clock.sample()?.wall_ms)?;
+        let status = live_invitation_status(&tx, &stored, now)?;
+        tx.commit().map_err(store::unavailable)?;
+        match status.state {
+            PeerInvitationState::Open => PeerPin::from_sha256(&member.record.pin),
+            PeerInvitationState::Expired => Err(HostError::PeerInvitationExpired),
+            PeerInvitationState::Revoked => Err(HostError::PeerInvitationRevoked),
+            _ => Err(HostError::PeerInvitationConsumed),
+        }
+    }
+
     pub fn preview_peer_join(
         &self,
         owner: &Session,

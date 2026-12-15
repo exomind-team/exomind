@@ -2330,6 +2330,36 @@ impl PeerNetwork {
     ) -> Result<(), HostError> {
         let pin = super::PeerPin::from_sha256(recipient_fingerprint_sha256)?;
         self.set_enabled(true).await?;
+        self.deliver_pinned(invitation, recipient, pin, address, None).await
+    }
+
+    pub async fn request_confirmation(
+        self: &Arc<Self>,
+        invitation: &PeerInvitation,
+        recipient: DeviceId,
+        revision: &str,
+        address: SocketAddr,
+    ) -> Result<(), HostError> {
+        if !self.network_enabled()? {
+            return Err(HostError::PeerNetworkDisabled);
+        }
+        if !is_shareable_endpoint(address) {
+            return Err(HostError::InvalidRequest);
+        }
+        let pin = self.host.replacement_destination(&self.owner, invitation, recipient, revision)?;
+        tokio::time::timeout(Duration::from_secs(12),
+            self.deliver_pinned(invitation, recipient, pin, address, Some(revision))
+        ).await.map_err(|_| HostError::PeerTimeout)?
+    }
+
+    async fn deliver_pinned(
+        self: &Arc<Self>,
+        invitation: &PeerInvitation,
+        recipient: DeviceId,
+        pin: PeerPin,
+        address: SocketAddr,
+        revision: Option<&str>,
+    ) -> Result<(), HostError> {
         let (cancel, generation) = {
             let running = self.lifecycle.lock().await;
             let cancel = running
@@ -2378,6 +2408,12 @@ impl PeerNetwork {
                 0,
             )
             .await?;
+        if let Some(revision) = revision
+            && self.host.replacement_destination(&self.owner, invitation, recipient, revision)?
+                != channel.binding_pin(&self.host)?
+        {
+            return Err(HostError::PeerPinMismatch);
+        }
         // The delivery body follows the service header on the same frame
         // stream; both halves stay bounded by the channel's own deadline.
         self.host

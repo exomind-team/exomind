@@ -197,6 +197,7 @@ export interface BetaPeersClient {
   status(profileId: string): Promise<BetaPeerStatus>;
   setEnabled(enabled: boolean): Promise<void>;
   createInvitation(profileId: string, peerDeviceId?: string): Promise<BetaInvitation>;
+  requestConfirmation?(profileId: string, peerDeviceId: string, pendingRevision: string, invitationText: string, address: string): Promise<void>;
   /** Hand one signed invitation straight to a discovered device.
    * The user's click is the send authorization; the recipient still decides.
    * Optional: older hosts only support the copy-paste path. */
@@ -660,6 +661,10 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     async createInvitation(profileId, peerDeviceId) {
       const raw = object(await call('beta_peer_create_invitation', { profileId, ...(peerDeviceId ? { peerDeviceId } : {}) }), ['invitation_text','invitation_id','expires_at_ms','local_addresses']);
       return { invitation_text:text(raw.invitation_text,32768),invitation_id:uuid(raw.invitation_id),expires_at_ms:integer(raw.expires_at_ms),local_addresses:strings(raw.local_addresses) };
+    },
+    async requestConfirmation(profileId, peerDeviceId, pendingRevision, invitationText, address) {
+      await call('beta_peer_request_confirmation', { profileId: uuid(profileId), peerDeviceId: uuid(peerDeviceId),
+        pendingRevision: hash(pendingRevision), invitationText: text(invitationText, 16384), address: endpointAddress(address) });
     },
     async sendInvitation(profileId, peerDeviceId, fingerprintSha256, address) {
       if (!profileId || !peerDeviceId) return invalid();

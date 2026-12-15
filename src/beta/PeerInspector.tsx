@@ -151,7 +151,7 @@ function MemberControls({ peer, label, controller, onReplace, issuing, active }:
         <DialogHeader>
           <DialogTitle>{replacing ? '重新授权这台设备？' : removing ? '删除这台设备的配对记录？' : '撤销此设备授权？'}</DialogTitle>
           <DialogDescription>{replacing
-            ? '生成新邀请会立即暂停这台设备的直连。对方确认新邀请后才能恢复。其他设备的配对和已有记录保留。仅更换地址时可以取消并使用其他地址同步。'
+            ? '生成新邀请会立即暂停这台设备的直连，本机也会暂停接收其他设备转交的该来源记录。对方确认新邀请后才能恢复。其他设备的配对和已有记录保留。仅更换地址时可以取消并使用其他地址同步。'
             : removing
             ? '这会移除本机保存的成员记录，之后可以重新配对。已保存的历史记录保留。对方设备仍可能保留旧记录，需要在对方也删除或重新配对。'
             : '停止此设备后续的读取、追加和补齐。已经保存到其他设备的副本不会被远程抹除。'}</DialogDescription>

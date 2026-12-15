@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRightLeft, ChevronDown, Grid2X2, Inbox, Laptop, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PageShell } from '@/ui/app/components/PageShell';
 import { BetaEnvironmentAliasSetting } from './BetaEnvironmentAliasSetting';
 import { readBetaMessageClipboard, writeBetaMessageClipboard } from './beta-message-clipboard';
@@ -76,6 +77,16 @@ function PeerDashboard({ controller, label, localLabel, active, onPair, onReplac
   const inspector = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const now = useBetaNow(active && observing);
+  const [later, setLater] = useState<ReadonlySet<string>>(new Set());
+  const request = active && observing && !historical && !issuing && status?.network_enabled
+    ? received.find(item => item.profile_id === controller.profileId && !later.has(item.invitation_id)
+        && item.expires_at_unix_ms > now && status.peers.some(peer =>
+          peer.device_id === item.sender_device_id && peer.fingerprint_sha256 === item.sender_fingerprint_sha256
+          && peer.member_state === 'ready' && !peer.member_issue))
+    : undefined;
+  function deferRequest() {
+    if (request) setLater(previous => new Set([...previous, request.invitation_id].slice(-32)));
+  }
   const members = status?.peers ?? [];
   const chosen = members.find(peer => selectionKey(peer) === selectedKey);
   const selected = chosen ?? members[0];
@@ -103,6 +114,23 @@ function PeerDashboard({ controller, label, localLabel, active, onPair, onReplac
   }, [chosen, selectedKey]);
 
   return <div hidden={!active} className="peer-dashboard" data-inspecting={open} data-empty={!members.length}>
+    {request && <Dialog open onOpenChange={value => { if (!value) deferRequest(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>已配对设备发来邀请</DialogTitle>
+          <DialogDescription>「{controller.profileName}」收到新的邀请。请先核对来源，检查邀请不会替换当前授权。</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-1 break-all text-sm">
+          <p>设备 {request.sender_alias || request.sender_device_id}</p>
+          <p>指纹 {request.sender_fingerprint_sha256}</p>
+          <p>有效至 {new Date(request.expires_at_unix_ms).toLocaleString()}</p>
+        </div>
+        <div className="peer-actions">
+          <Button variant="outline" onClick={deferRequest}>稍后处理</Button>
+          <Button onClick={() => { deferRequest(); onPair('inbox'); }}>前往核对或忽略</Button>
+        </div>
+      </DialogContent>
+    </Dialog>}
     <div className="peer-overview" tabIndex={0} aria-label="设备关系总览">
       {(received.length > 0 || receivedError) && <Button variant="ghost" className="peer-attention" onClick={() => onPair('inbox')}>
         <Inbox/>{receivedError ? '邀请暂未更新，查看详情' : `收到 ${received.length} 份邀请，前往核对`}

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Copy, Info, Link2, MailOpen, Send, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { Input } from '@/components/ui/input';
 import { Tooltip } from '@/components/ui/tooltip';
 import { useBetaNow } from './date-clock';
 import { useBetaDeviceNames } from './device-names';
@@ -24,6 +25,7 @@ const PAIRING_ACTIVITY: Record<PairingProgress['stage'], string> = {
 export function usePeerOutbox(controller: PeerController) {
   const { peers, profileId, lifecycle, isCurrent, copyText } = controller;
   const [created, setCreated] = useState<BetaInvitation | null>(null);
+  const [replacement, setReplacement] = useState<string>();
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState<'send' | 'create' | 'copy' | null>(null);
@@ -32,6 +34,7 @@ export function usePeerOutbox(controller: PeerController) {
   function clear() {
     revision.current++;
     setCreated(null);
+    setReplacement(undefined);
     setBusy(null);
     setDirect(false);
     setNotice('');
@@ -62,6 +65,8 @@ export function usePeerOutbox(controller: PeerController) {
           ? await peers.createInvitation(profileId, request.replace) : await peers.createInvitation(profileId);
       }
       if (!current() || !invitation) return;
+      if (request.kind !== 'copy') setReplacement(request.kind === 'create' ? request.replace : undefined);
+      if (request.kind === 'create' && request.replace) void controller.refreshStatus();
       setCreated(invitation);
       try {
         await copyText(invitation.invitation_text);
@@ -75,7 +80,50 @@ export function usePeerOutbox(controller: PeerController) {
       if (current()) setBusy(null);
     }
   }
-  return { created, notice, error, busy, direct, issue, clear };
+  return { created, notice, error, busy, direct, issue, clear, replacement };
+}
+
+function ConfirmationRequest({ controller, invitation, recipient, now }: {
+  controller: PeerController; invitation: BetaInvitation; recipient: string; now: number;
+}) {
+  const peer = controller.status?.peers.find(item => item.device_id === recipient);
+  const [address, setAddress] = useState(peer?.endpoints[0] ?? '');
+  const [started, setStarted] = useState<number>();
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const busy = useRef(false);
+  const request = controller.peers.requestConfirmation;
+  const revision = peer?.pending_revision;
+  if (!request || !peer || peer.member_state !== 'pending' || !revision) return null;
+  const expired = now >= invitation.expires_at_ms;
+  async function send() {
+    if (busy.current || !request || !revision || Date.now() >= invitation.expires_at_ms) return;
+    busy.current = true;
+    setStarted(Date.now());
+    setError('');
+    setNotice('');
+    try {
+      await request(controller.profileId, recipient, revision, invitation.invitation_text, address.trim());
+      setNotice('请求已送达，仍需对方核对并确认。请在对方的设备同步页查看收到的邀请。');
+    } catch {
+      setError('未确认送达。请检查对方是否在前台、地址是否可达和申请是否有效。可重试同一份邀请。');
+    } finally {
+      busy.current = false;
+      setStarted(undefined);
+    }
+  }
+  return <div className="peer-group">
+    <label className="peer-form-label">向 {peer.effective_alias} 发送本次替换邀请
+      <Input aria-label="请求确认的设备地址" value={address} placeholder="IP:端口" maxLength={128}
+        disabled={!!started} onChange={event => { setAddress(event.target.value); setNotice(''); setError(''); }}/>
+    </label>
+    <Button type="button" size="sm" disabled={!!started || !address.trim() || expired || controller.historical
+        || !controller.status?.network_enabled} onClick={() => void send()}>请求对方确认</Button>
+    {expired ? <p role="status">这份邀请已过期，请核对当前配对后再操作。</p>
+      : started ? <p role="status">正在核验对方并发送邀请 · <PeerElapsed startedAt={started}/></p>
+      : notice && <p role="status">{notice}</p>}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+  </div>;
 }
 
 export type PairingSection = 'inbox' | 'discovery' | 'outbox' | 'recovery';
@@ -446,6 +494,8 @@ export function PeerPairingWorkspace(props: WorkspaceProps) {
         {!outbox.direct && outbox.notice && <p role="status">{outbox.notice}</p>}
         {!outbox.direct && outbox.error && <p role="alert" className="text-destructive">{outbox.error}</p>}
         {outbox.created && <>
+          {outbox.replacement && <ConfirmationRequest key={outbox.created.invitation_id} controller={controller}
+            invitation={outbox.created} recipient={outbox.replacement} now={now}/>}
           <Textarea aria-label="完整邀请" readOnly value={outbox.created.invitation_text} onFocus={event => event.currentTarget.select()} className="min-h-20 text-xs"/>
           <div className="peer-actions">
             <span>有效期至 {new Date(outbox.created.expires_at_ms).toLocaleString()}</span>
