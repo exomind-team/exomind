@@ -184,6 +184,7 @@ export interface BetaSettingsBindings {
   fullscreen: { get: () => boolean; set: (enabled: boolean) => Promise<boolean> };
   refreshDesktop: () => Promise<void>;
   onManageProfile?: () => void;
+  onManageIdentity?: () => void;
   onDisconnect?: () => void;
 }
 const subscribeTheme = (listener: (value: string) => void) => subscribeBetaDisplayPreference(() => listener(getBetaTheme()));
@@ -332,6 +333,10 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
       onAction: bindings.refreshDesktop,
     });
   }
+  if (bindings.onManageIdentity) items.push({
+    id: 'beta-manage-identity', label: '身份与提及', category: 'data', type: 'action', icon: KeyRound,
+    description: '管理身份、成员、署名、登录、实例和设备同步', onAction: bindings.onManageIdentity,
+  });
   if (bindings.android) items.push({ id: 'beta-deadline-alert-settings', label: '安卓系统提醒', category: 'timer', type: 'custom', component: AlertsPanel });
   items.push({ id: 'beta-reminder-rules', label: '提醒规则', description: '时间块到点、提前、延后与每日空闲提醒；支持列表、时间轴、按事件分组与固定时钟试跑', category: 'timer', icon: Bell, type: 'custom', component: ReminderRulesPanel });
   items.push({ id: 'beta-summary-model-settings', label: '回顾模型', category: 'ai', type: 'custom', component: ModelPanel }, {

@@ -1,6 +1,32 @@
 import { expect, test } from '@playwright/test';
 
 for (const width of [360, 1100]) {
+  test(`management and keyboard focus keep the same draft at ${width}`, async ({ browser }, testInfo) => {
+    const page = await browser.newPage({ viewport: { width, height: 780 }, hasTouch: width === 360 });
+    try {
+      await page.goto('/beta.html?mock=1&visual=1');
+      const editor = page.getByRole('textbox', { name: '记录当下' });
+      await expect(editor).toBeVisible();
+      await page.keyboard.press('Enter');
+      await expect(editor).toBeFocused();
+      await page.keyboard.insertText('日用草稿');
+      const entry = page.getByRole('button', { name: '打开身份管理' });
+      if (width === 360) await entry.tap();
+      else await entry.click();
+      const management = page.getByRole('region', { name: '当前身份与档案' });
+      await expect(management).toContainText('本机成员');
+      await expect(management.getByRole('button', { name: '跨端登录' })).toHaveCount(0);
+      await management.getByText('当前接入', { exact: false }).first().click();
+      await expect(management.getByText('持久实例')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath('management.png') });
+      await management.getByRole('button', { name: '成员与来源' }).click();
+      await expect(page.getByRole('dialog')).toContainText('总结助手');
+      await page.keyboard.press('Escape');
+      await expect(editor).toHaveText('日用草稿');
+    } finally { await page.close(); }
+  });
+
   test(`member completion, keyboard selection and scoped inbox at ${width}`, async ({ browser }, testInfo) => {
     const page = await browser.newPage({ viewport: { width, height: 780 }, hasTouch: width === 360 });
     try {

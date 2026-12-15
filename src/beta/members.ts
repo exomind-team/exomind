@@ -91,6 +91,29 @@ export function activeTrigger(text: string, offset: number) {
   return { prefix: match[1], query: match[2], start: offset - match[2].length - 1 };
 }
 
+export function groupMembers(members: Member[]) {
+  const groups = new Map<string, Member[]>();
+  const credentials = new Map<string, Set<string>>();
+  for (const card of members) {
+    const key = JSON.stringify([card.subject, card.kind, card.public_key]);
+    const cards = groups.get(key) ?? [];
+    cards.push(card);
+    groups.set(key, cards);
+    const keys = credentials.get(card.subject) ?? new Set<string>();
+    keys.add(key);
+    credentials.set(card.subject, keys);
+  }
+  return [...groups].map(([key, cards]) => ({
+    key, cards, representative: cards.find(card => card.trusted && card.active) ?? cards.find(card => card.trusted) ?? cards[0],
+    conflict: (credentials.get(cards[0].subject)?.size ?? 0) > 1,
+  }));
+}
+
+export function ownCard(directory: MemberDirectory | undefined, device: string) {
+  const cards = directory?.members.filter(card => card.subject === directory.subject && card.kind === 'human' && card.trusted);
+  return cards?.find(card => card.device_id === device) ?? cards?.find(card => card.active) ?? cards?.[0];
+}
+
 export function memberChoices(members: Member[]) {
   const actors = new Map<string, Member>();
   for (const card of members) {

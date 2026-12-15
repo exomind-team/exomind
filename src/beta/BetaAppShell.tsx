@@ -1,14 +1,14 @@
 import { Tooltip } from '@/components/ui/tooltip';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Settings, Target, Waypoints } from 'lucide-react';
+import { Settings, Target, UsersRound, Waypoints } from 'lucide-react';
 import { AlphaDesktopShellView, AlphaDesktopSidebarView, AlphaMobileShellView } from '@/ui/app/components/AlphaAppShellView';
 import { useIsDesktop } from '@/ui/app/hooks/useIsDesktop';
 import { observeBetaCompactEditing } from './compact-editing';
 import { useBetaDesktopAdaptiveEnabled } from './preferences';
 import { betaBrandLabel } from './app-identity';
 
-export type BetaSection = 'now' | 'sync' | 'settings';
+export type BetaSection = 'now' | 'sync' | 'manage' | 'settings';
 
 // The journal needs to know whether the shell already supplies navigation.
 // It must not independently subscribe to the breakpoint or layout preference.
@@ -19,6 +19,7 @@ export function useDesktopNavigation() {
 const NAVIGATION = [
   { key: 'now' as const, title: '当下', icon: Target },
   { key: 'sync' as const, title: '同步', icon: Waypoints },
+  { key: 'manage' as const, title: '管理', icon: UsersRound },
   { key: 'settings' as const, title: '设置', icon: Settings },
 ];
 const SIDEBAR_KEY = 'exomind:beta:sidebar-collapsed';
@@ -42,7 +43,7 @@ function workspaceFocus(host: HTMLElement) {
     }
   };
 }
-export function BetaAppShell({ section, onSectionChange, profileName, onProfileClick, now, sync, settings }: {
+export function BetaAppShell({ section, onSectionChange, profileName, onProfileClick, now, sync, settings, management }: {
   section: BetaSection;
   onSectionChange: (section: BetaSection) => void;
   profileName: string;
@@ -50,6 +51,7 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
   now: ReactNode;
   sync: ReactNode;
   settings: ReactNode;
+  management?: ReactNode;
 }) {
   const wide = useIsDesktop(1024);
   const desktop = useBetaDesktopAdaptiveEnabled() && wide;
@@ -78,7 +80,7 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
     if (desktop) { setCompactEditing(false); return; }
     return observeBetaCompactEditing(workspaceHost, setCompactEditing);
   }, [desktop, workspaceHost]);
-  const items = NAVIGATION.map(item => ({ ...item, active: section === item.key }));
+  const items = NAVIGATION.filter(item => item.key !== 'manage' || management).map(item => ({ ...item, active: section === item.key }));
   const select = (next: BetaSection) => {
     if (next === section) return;
     const active = document.activeElement;
@@ -90,6 +92,7 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
     {/* Navigation changes visibility, not the sole draft writer's lifecycle. */}
     <section data-beta-view="now" hidden={section !== 'now'} className={section === 'now' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}>{now}</section>
     <section data-beta-view="sync" hidden={section !== 'sync'} className={section === 'sync' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}>{sync}</section>
+    {section === 'manage' && <section data-beta-view="manage" className="h-full min-h-0 overflow-hidden">{management}</section>}
     <section data-beta-view="settings" hidden={section !== 'settings'} className={section === 'settings' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}>{settings}</section>
   </>;
   const renderNavigationItem = (item: typeof items[number], view: { className: string; children: ReactNode; testId?: string }) =>

@@ -50,6 +50,7 @@ import { BetaSettingsPage } from './BetaSettingsPage';
 import { BetaPeersPage } from './BetaPeersPage';
 import { useSyncActivity } from './use-sync-activity';
 import { DeliveryDetails, useEventDelivery } from './EventDelivery';
+import { BetaManagement, ManagementNavigation, useManagementNavigation, type MemberTab } from './BetaManagement';
 import { nativeBetaPeersClient, type BetaPeersClient } from './peers-client';
 import { openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation, useBetaTimerStripClick, useBetaTimerStripPosition } from './preferences';
 import { mergeTimelineItems, refreshTimelineWindow } from './timeline-refresh';
@@ -191,6 +192,10 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   const [persistenceBusy,setPersistenceBusy]=useState(false);
   const [switching,setSwitching]=useState(false);
   const [section,setSection]=useState<BetaSection>('now');
+  const [launch, setLaunch] = useState<{ profile: string; tab: MemberTab }>();
+  const management = useMemo(() => client.members ? {
+    open: () => setSection('manage'), launch, consume: () => setLaunch(undefined),
+  } : null, [client.members, launch]);
   const activityFailed = useSyncActivity(peers);
   const [inputFocusRequest, setInputFocusRequest] = useState(0);
   const workspace = useBetaWorkspacePresentation();
@@ -358,7 +363,11 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     {isTauri()&&!/Android|iPhone|iPad/i.test(navigator.userAgent)&&<Tooltip content="在浮窗打开当前档案"><Button size="icon" variant="ghost" aria-label="专注浮窗"  onClick={()=>{void openBetaOverlayForProfile(profileId).catch(failure=>setError(errorMessage(failure)));}}><PanelsTopLeft size={16}/></Button></Tooltip>}
     {onDisconnect&&<Button variant="ghost" size="sm" disabled={persistenceBusy} onClick={onDisconnect}>断开</Button>}</>;
   return <>{activityFailed && <p role="alert">本机未确认同步调度偏好，请回到前台或重新调整后台低功耗。</p>}
+  <ManagementNavigation.Provider value={management}>
   <BetaAppShell section={section} onSectionChange={setSection} profileName={profileName} onProfileClick={()=>setProfileDialog(true)}
+    management={management && status && <BetaManagement key={profileId} client={client} status={status} profile={profileId}
+      name={profileName} openMembers={tab => { setLaunch({ profile: profileId, tab }); setSection('now'); }}
+      openSync={() => setSection('sync')} openProfiles={() => setProfileDialog(true)}/>}
     sync={<BetaPeersPage peers={peers} visible={section==='sync'} profileId={profileId} profileName={profileName} runtimeId={status?.runtime_id??''} deviceId={status?.device_id??''} onJoined={joined} onEventsChanged={changed=>{if(changed===profileId)setEventRevision(value=>value+1);}}/>}
     settings={<BetaSettingsPage profileName={profileName} profileId={profileId} deviceId={status?.device_id??''} endpoint={endpoint} onManageProfile={()=>setProfileDialog(true)} summaryModel={client.summaryModel} onDisconnect={persistenceBusy?undefined:onDisconnect} visible={section==='settings'}/>}
     now={<DeviceNameSource.Provider value={peers}><PageShell title="当下" hideHeader={!!status&&!!profileId} className="min-h-0 overflow-hidden" headerClassName="shrink-0" contentClassName="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -388,7 +397,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     {error && <div role="alert" className="flex items-center gap-2 px-5 py-3 text-sm text-destructive">{error}
       {!status && <Button variant="outline" onClick={() => setReload(value => value + 1)}>重新连接</Button>}</div>}
      {status && <DeviceWorkspace key={`${status.device_id}`} workspace={workspace} tools={workspaceTools} profileControl={profileControl} active={section==='now'} eventRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue.state} refreshShareHandoffs={shareQueue.refresh} deviceId={status.device_id} profileId={profileId} profiles={profiles} status={status} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor} onPersistenceBusy={setPersistenceBusy} prepareSwitch={prepareSwitch} deadlineLocation={deadlineLocation} onDeadlineLocated={(id,hint,attempt)=>{const waiter=locationWaiter.current;if(waiter?.id===id&&waiter.attempt===attempt)waiter.finish(undefined,hint);}} onConfigureSummary={()=>setSection('settings')} onOpenSettings={()=>setSection('settings')} onOpenProfileDialog={()=>setProfileDialog(true)} onOpenSync={()=>setSection('sync')} onReturnToProfile={target=>{void changeProfile(target);}} />}
-  </PageShell></DeviceNameSource.Provider>}/><BetaProfileDialog open={profileDialog} onOpenChange={setProfileDialog} profiles={profiles} profileId={profileId} loading={loading} disabled={persistenceBusy||switching||!switchGuardReady} creating={creating} name={name} onNameChange={setName} onCreate={create} onSelect={changeProfile} error={error} archiveActions={<BetaProfileArchiveEntry client={client.profileArchives} profileId={profileId} profileName={profileName} onProfilesChanged={refreshArchiveProfiles} />}/></>;
+  </PageShell></DeviceNameSource.Provider>}/></ManagementNavigation.Provider><BetaProfileDialog open={profileDialog} onOpenChange={setProfileDialog} profiles={profiles} profileId={profileId} loading={loading} disabled={persistenceBusy||switching||!switchGuardReady} creating={creating} name={name} onNameChange={setName} onCreate={create} onSelect={changeProfile} error={error} archiveActions={<BetaProfileArchiveEntry client={client.profileArchives} profileId={profileId} profileName={profileName} onProfilesChanged={refreshArchiveProfiles} />}/></>;
 }
 
 function DeviceWorkspace({ workspace, tools, profileControl, client, deviceId, profileId, profiles, status, sourceStore, intentJournal, intentPredecessor, onPersistenceBusy, prepareSwitch, active, eventRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onOpenSettings,onOpenProfileDialog,onReturnToProfile,shareHandoffs,shareQueue,refreshShareHandoffs }: { workspace: BetaWorkspacePresentation; tools?: ReactNode; profileControl?: ReactNode; client: BetaClient; deviceId: string; profileId: string; profiles:BetaProfile[]; status:BetaStatus; sourceStore?: FileSourceStore; intentJournal?:LocalIntentJournal; intentPredecessor?:IntentPredecessor; onPersistenceBusy:(busy:boolean)=>void; prepareSwitch:ProfileSwitchGuardGate; active:boolean;eventRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync:()=>void;onOpenSettings:()=>void;onOpenProfileDialog:()=>void;onReturnToProfile:(profileId:string)=>void;shareHandoffs:BetaShareHandoffsClient|null;shareQueue:BetaShareHandoffQueueSnapshot;refreshShareHandoffs:()=>Promise<void> }) {
@@ -586,6 +595,16 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const distinguishMembers = useCollaborationNames(deviceId, profileId);
   const membership = useMembers(client, profileId, page, visible);
   const [memberPanel, setMemberPanel] = useState<string | null>(null);
+  const navigation = useManagementNavigation();
+  const [entryTab, setEntryTab] = useState<MemberTab>('成员');
+  useEffect(() => {
+    if (!navigation?.launch) return;
+    if (visible && navigation.launch.profile === profileId) {
+      setEntryTab(navigation.launch.tab);
+      setMemberPanel('');
+    }
+    navigation.consume();
+  }, [navigation, visible, profileId]);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const inserting = useRef<ObjectReference>();
   useEffect(() => {
@@ -593,6 +612,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   }, [visible]);
   function showMember(subject = '') {
     setTrigger(null);
+    setEntryTab('成员');
     setMemberPanel(subject);
     membership.refresh();
   }
@@ -1375,7 +1395,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
       onInsert={(range, comment) => appendCitation(citationFromSource(annotation.source, ...range, comment))} />}
     {delivery.selected && recordsActive && <DeliveryDetails {...delivery} record={delivery.selected} deviceLabel={deviceNames.label} openSync={onOpenSync}/>}
-    {memberPanel !== null && visible && client.members && <BetaMembers profile={profileId} profileName={profileName}
+    {memberPanel !== null && visible && client.members && <BetaMembers profile={profileId} profileName={profileName} initialTab={entryTab}
       api={client.members} device={deviceId} directory={membership.directory} error={membership.error}
       selected={memberPanel || undefined} deviceLabel={deviceNames.label} onClose={() => setMemberPanel(null)}
       busyDraft={hasDraftContent || busy || !!pending.length || !!preparingPreSendCurrent || dictating || clipboardBusy}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Ellipsis, Moon, Search, Settings, Sun, Waypoints } from 'lucide-react';
 import { setBetaTheme, useBetaTheme, type BetaTheme } from './preferences';
+import { useManagementNavigation } from './BetaManagement';
 
 function useResolvedDark(theme: BetaTheme): boolean {
   const [systemDark, setSystemDark] = useState(() => typeof window !== 'undefined'
@@ -39,6 +40,7 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
 }) {
   const theme = useBetaTheme();
   const dark = useResolvedDark(theme);
+  const management = useManagementNavigation();
   const [themeError, setThemeError] = useState(false);
   const toggleTheme = () => {
     try { setBetaTheme(dark ? 'light' : 'dark'); setThemeError(false); }
@@ -46,7 +48,8 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
   };
   return <><header className="beta-now-top" data-testid="beta-now-header">
     <div className="beta-now-brand">
-      <div className="beta-now-mark" aria-hidden="true">外</div>
+      {management ? <button type="button" className="beta-now-mark" aria-label="打开身份管理" title="管理身份与档案" onClick={management.open}>我</button>
+        : <div className="beta-now-mark" aria-hidden="true">外</div>}
       <div className="beta-now-brand-copy"><b>外心 · 记录</b><small>{profileName || '未打开档案'} · {dateSubtitle(now)}</small></div>
     </div>
     <div className="beta-now-top-actions">

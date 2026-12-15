@@ -5,10 +5,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { createAgentGrantsClient, type AgentGrantMetadata } from './agent-grants-client';
+import { groupMembers, ownCard } from './members';
+import type { MemberTab } from './BetaManagement';
 import type { BetaEvent, BetaPage } from './client';
 import type { Member, MemberAction, MemberClient, MemberDirectory, MemberResult } from './members';
 
 interface Props {
+  initialTab?: MemberTab;
   api: MemberClient;
   profile: string;
   profileName: string;
@@ -145,7 +148,7 @@ function Publish({ profile, busy, run, current }: { profile: string; busy: boole
 
 export function BetaMembers(props: Props) {
   const { directory, selected, device, profile, profileName, api, onRefresh } = props;
-  const [tab, setTab] = useState('成员');
+  const [tab, setTab] = useState<string>(props.initialTab ?? '成员');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [result, setResult] = useState<MemberResult>();
@@ -153,7 +156,7 @@ export function BetaMembers(props: Props) {
   const mounted = useRef(true);
   const flight = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const own = directory?.members.find(card => card.subject === directory.subject && card.device_id === device && card.trusted);
+  const own = ownCard(directory, device);
   const visible = directory?.members.filter(card => !selected || card.subject === selected) ?? [];
   async function run(action: MemberAction) {
     if (!api.manage || flight.current) return;
@@ -167,7 +170,12 @@ export function BetaMembers(props: Props) {
       setResult(output);
       setConfirm(undefined);
       setTab(output.packet || action.action === 'cancel_login' ? '登录' : '成员');
-      setNotice(output.packet ? '请在可信渠道完成两端核对。' : action.action === 'accept_login' ? '已登录，可在署名页发布本机名片。' : '本机已处理，其他端会在同步后看到公开变更。');
+      setNotice(output.packet ? '请在可信渠道完成两端核对。'
+        : action.action === 'accept_login' ? '已登录。请在署名页确认本机名片，原设备仍需核验这个新来源。'
+        : action.action === 'trust' ? '本机已信任这个来源。当前登录身份没有改变，其他设备须分别核对。'
+        : action.action === 'forget' ? '本机已停止信任这个来源。其他来源和已分发的密钥不受影响。'
+        : action.action === 'publish' ? '名片已发布，其他设备同步后仍需核验来源。'
+        : action.action === 'local_identity' ? '已切回本机原身份。' : '登录请求已取消。');
       onRefresh();
     } catch {
       if (mounted.current) setNotice('未确认变更。请核对本机授权、指纹、一次性请求有效期和当前配对，再刷新查证。');
@@ -193,10 +201,16 @@ export function BetaMembers(props: Props) {
         <Button variant="outline" size="sm" onClick={onRefresh}>刷新成员</Button>
         {directory?.truncated && <p role="alert">名片超过本次读取范围，名单可能不完整。</p>}
         {!visible.length && directory && <p className="text-sm">{selected ? '本地还没有这位成员的名片。' : '还没有成员名片。请先在「署名」确认自己的名字。'}</p>}
-        {visible.map(card => <section key={card.event_id} className="space-y-2 rounded-xl border border-border-card p-3">
+        {groupMembers(visible).map(({ key, representative, cards, conflict }) => <section key={key} className="space-y-2 rounded-xl border border-border-card p-3">
           <h3 className="flex items-center gap-2 break-all font-medium">
-            {card.kind === 'human' ? <UserRound size={16}/> : <Bot size={16}/>}{card.alias} · {props.deviceLabel(card.device_id)}
+            {representative.kind === 'human' ? <UserRound size={16}/> : <Bot size={16}/>}{representative.name}
+            {representative.subject === directory?.subject && representative.trusted && <span>我</span>}
           </h3>
+          {conflict && <p role="alert">同一编号出现不同公钥，请分别核对来源。未确认的名片不会继承信任。</p>}
+          <details open={cards.length === 1 || cards.some(source => !source.trusted)}>
+          <summary className="cursor-pointer text-sm">{cards.length} 个来源 · {cards.filter(source => source.trusted).length} 个已核验</summary>
+          {cards.map(card => <div key={card.event_id} className="mt-2 space-y-2 border-t border-border-page pt-2">
+          <p className="break-all text-sm font-medium">{card.alias} · {props.deviceLabel(card.device_id)}</p>
           <p className="text-xs text-secondary break-all">{card.program ? '程序' : card.kind === 'human' ? '人' : 'Agent'} · {card.name} · {card.subject}<br/>
             {card.active ? '已确认 · 在线状态另查同步' : card.trusted ? '已知 · 当前资格待核对' : '待核对指纹，暂不能提及'}</p>
           <details open={confirm === card.event_id}><summary className="cursor-pointer text-sm">核对公钥指纹与来源</summary>
@@ -212,13 +226,17 @@ export function BetaMembers(props: Props) {
             {card.active && card.kind === 'human' && card.subject !== directory?.subject &&
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run({ action: 'request_login', subject: card.subject })}>这是我，申请登录</Button>}
           </div>}
+          </div>)}
+          </details>
         </section>)}
         {api.manage && directory?.members.some(card => card.subject === directory.subject && card.device_id !== device && card.trusted) &&
           <Button variant="outline" disabled={busy || props.busyDraft} onClick={() => void run({ action: 'local_identity' })}>切回本机原身份</Button>}
       </div>}
       {tab === '提到我' && <Inbox {...props}/>}
-      {tab === '署名' && <Publish profile={profile} busy={busy} run={run} current={own}/>}
-      {tab === '登录' && <Login result={result} busy={busy} run={run} busyDraft={props.busyDraft}/>}
+      {api.manage && tab === '署名' && (directory
+        ? <Publish key={directory.subject ?? profile} profile={profile} busy={busy} run={run} current={own}/>
+        : <p role="status">请先核对本档案名片。</p>)}
+      {api.manage && tab === '登录' && <Login result={result} busy={busy} run={run} busyDraft={props.busyDraft}/>}
     </DialogContent>
   </Dialog>;
 }

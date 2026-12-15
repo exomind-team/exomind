@@ -440,7 +440,7 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
   const fixtureAgent = '1328e848-c894-43dc-8d57-72d9dfd7502b';
   const mockMember = (subject: string, alias: string, kind: 'human' | 'agent_note') => ({
     subject, alias, name: alias, kind, program: false, revision: 1, device_id: deviceId,
-    instance_id: runtimeId, event_id: subject, fingerprint: '仅为演示，无真实密钥', public_key: 'demo',
+    instance_id: instanceId, event_id: subject, fingerprint: '仅为演示，无真实密钥', public_key: 'demo',
     trusted: true, active: true,
   });
   const client: BetaClient = {
@@ -448,7 +448,7 @@ export function createBetaMockProfile(options: BetaMockProfileOptions = {}): Bet
     members: options.visual ? {
       async directory(profile) {
         profileFor(profile);
-        return { profile_id: profile, instance_id: runtimeId, subject: deviceId, truncated: false,
+        return { profile_id: profile, instance_id: instanceId, subject: deviceId, truncated: false,
           members: [mockMember(deviceId, '本机成员', 'human'), mockMember(fixtureAgent, '总结助手', 'agent_note')] };
       },
       async verified(profile, ids) {
