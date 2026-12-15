@@ -19,7 +19,7 @@ const required: Array<keyof BetaPeersClient> = [
 ];
 
 const invitationDelivery: Array<keyof BetaPeersClient> = [
-  'sendInvitation', 'receivedInvitations', 'acceptReceivedInvitation', 'declineReceivedInvitation',
+  'sendInvitation', 'requestConfirmation', 'receivedInvitations', 'acceptReceivedInvitation', 'declineReceivedInvitation',
 ];
 
 function methods(client: BetaPeersClient): string[] {
@@ -121,6 +121,36 @@ describe('mock implements the shipping BetaPeersClient contract', () => {
     // Delivery is not membership: neither side has a member row yet.
     expect((await sender.status('p')).peers).toHaveLength(0);
     expect((await recipient.status('p')).peers).toHaveLength(0);
+  });
+
+  it('keeps replacement pending until the peer checks it and does not unpause for activity', async () => {
+    const pair = mock();
+    pair.a.seedMember('ready');
+    pair.b.seedMember('ready');
+    const sender = pair.clientA();
+    const receiver = pair.clientB();
+    const profile = (await sender.status('p')).profile_id;
+    const recipient = pair.b.self.id;
+    const invite = await sender.createInvitation(profile, recipient);
+    const pending = (await sender.status(profile)).peers[0];
+    const send = () => sender.requestConfirmation!(profile, recipient, pending.pending_revision!,
+      invite.invitation_text, pair.b.self.addresses[0]);
+    await sender.setEnabled(false);
+    await sender.activity!(true, true);
+    await sender.activity!(false, true);
+    await expect(send()).rejects.toThrow();
+    expect(await sender.networkEnabled()).toBe(false);
+    await sender.setEnabled(true);
+    await send();
+    await send();
+    expect(await receiver.receivedInvitations!()).toHaveLength(1);
+    expect(pair.a.memberState()).toBe('pending');
+    const preview = await receiver.inspectInvitation(invite.invitation_text);
+    expect(preview.pairing_action).toBe('replace');
+    await expect(receiver.joinInvitation(invite.invitation_text, undefined, 'stale')).rejects.toThrow();
+    await receiver.joinInvitation(invite.invitation_text, undefined, preview.preview_revision);
+    expect(pair.a.memberState()).toBe('ready');
+    await expect(send()).rejects.toThrow();
   });
 
   it('ties the offer, signed preview and repeated join results to the issuing profile', async () => {

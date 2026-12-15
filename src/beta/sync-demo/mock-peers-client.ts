@@ -47,6 +47,7 @@ interface MockMember {
   events: number;
   lastError: string | null;
   attempt?: BetaPeer['last_outbound_attempt'];
+  replacement?: { invitation: BetaInvitation; revision: string };
 }
 
 export interface MockFederationOptions {
@@ -80,6 +81,8 @@ export class MockPeerDevice {
   private readonly now: () => number;
   private member: MockMember | null = null;
   private enabled = true;
+  private background = false;
+  private lowPower = false;
   private alias: BetaEnvironmentAlias;
   private injection: { target: InjectionTarget; kind: InjectionKind } | null = null;
   /** Delivered invitations waiting for a decision, exactly like the Host's
@@ -201,6 +204,23 @@ export class MockPeerDevice {
     };
   }
 
+  private deliver(invitation: BetaInvitation) {
+    if (!this.mirror) throw new BetaApiError('unreachable', '对方未上线');
+    this.mirror.receiveDelivery({
+      view: {
+        invitation_id: invitation.invitation_id,
+        profile_id: this.view().profile_id,
+        profile_name: '演示档案',
+        sender_device_id: this.self.id,
+        sender_fingerprint_sha256: FP(this.self.id),
+        sender_alias: this.alias.effective_alias,
+        expires_at_unix_ms: invitation.expires_at_ms,
+        received_at_ms: this.now(),
+      },
+      text: invitation.invitation_text,
+    });
+  }
+
   client(): BetaPeersClient {
     return {
       supportsPairingProgress: false,
@@ -210,6 +230,11 @@ export class MockPeerDevice {
         return [toNearby(this.peerDevice)];
       },
       networkEnabled: async () => this.enabled,
+      activity: async (background, lowPower) => {
+        if (this.background === background && this.lowPower === lowPower) return;
+        this.background = background;
+        this.lowPower = lowPower;
+      },
       environmentAlias: async () => this.alias,
       setEnvironmentAlias: async alias => {
         this.alias = { ...this.alias, effective_alias: alias ?? this.self.alias, source: alias ? 'custom' : 'stable_id', custom_alias: alias };
@@ -221,7 +246,25 @@ export class MockPeerDevice {
       cancelScan: async (scanId: string) => ({ ...scanResult(null, this.peerDevice, scanId), stage: 'cancelled', cancelled: true }),
       status: async () => this.view(),
       setEnabled: async (enabled: boolean) => { this.enabled = enabled; },
-      createInvitation: async (): Promise<BetaInvitation> => this.issueInvitation(),
+      createInvitation: async (profile, recipient): Promise<BetaInvitation> => {
+        if (!recipient) return this.issueInvitation();
+        if (!this.member || this.member.peer !== recipient || profile !== this.view().profile_id) {
+          throw new BetaApiError('membership_conflict', '当前配对已变化');
+        }
+        const invitation = this.issueInvitation();
+        this.member = { ...this.member, state: 'pending', generation: this.member.generation + 1,
+          replacement: { invitation, revision: FP(invitation.invitation_id) }, lastSyncAt: null, lastError: null, attempt: null };
+        return invitation;
+      },
+      requestConfirmation: async (profile, recipient, revision, text, address) => {
+        const replacement = this.member?.replacement;
+        if (!this.enabled || !replacement || this.member?.state !== 'pending' || profile !== this.view().profile_id
+            || this.member.peer !== recipient || replacement.revision !== revision || replacement.invitation.invitation_text !== text
+            || this.now() >= replacement.invitation.expires_at_ms || !this.peerDevice.addresses.includes(address)) {
+          throw new BetaApiError('membership_conflict', '无法确认这份邀请');
+        }
+        this.deliver(replacement.invitation);
+      },
       sendInvitation: async (_profileId, peerDeviceId, fingerprintSha256) => {
         const failure = this.consume('join');
         if (failure) {
@@ -239,19 +282,7 @@ export class MockPeerDevice {
           throw Object.assign(new Error('身份指纹不匹配，地址可能指向了别的设备'), { code: 'identity_mismatch' });
         }
         const invitation = this.issueInvitation();
-        this.mirror.receiveDelivery({
-          view: {
-            invitation_id: invitation.invitation_id,
-            profile_id: this.view().profile_id,
-            profile_name: '演示档案',
-            sender_device_id: this.self.id,
-            sender_fingerprint_sha256: FP(this.self.id),
-            sender_alias: this.alias.effective_alias,
-            expires_at_unix_ms: invitation.expires_at_ms,
-            received_at_ms: this.now(),
-          },
-          text: invitation.invitation_text,
-        });
+        this.deliver(invitation);
         return invitation;
       },
       receivedInvitations: async () => [...this.inbox.values()].map(entry => entry.view),
@@ -272,7 +303,7 @@ export class MockPeerDevice {
         }
       },
       inspectInvitation: async text => this.readOffer(text),
-      joinInvitation: async (invitationText: string): Promise<BetaJoinResult> => {
+      joinInvitation: async (invitationText, _address, revision): Promise<BetaJoinResult> => {
         const failure = this.consume('join');
         if (failure) {
           const code = failure === 'identity_mismatch' ? 'identity_mismatch'
@@ -283,6 +314,16 @@ export class MockPeerDevice {
           });
         }
         const offer = this.readOffer(invitationText);
+        if (offer.pairing_action === 'replace') {
+          if (!this.mirror || !this.member || !revision || revision !== offer.preview_revision
+              || offer.expires_at_ms <= this.now() || this.view().profile_id !== offer.profile_id) {
+            throw new BetaApiError('membership_conflict', '请重新核对当前配对');
+          }
+          this.member = { ...this.member, state: 'ready', generation: this.member.generation + 1,
+            lastSyncAt: null, lastError: null, replacement: undefined, attempt: null };
+          this.mirror.accept();
+          return { profile_id: offer.profile_id, peer_device_id: offer.issuer_device_id, state: 'ready' };
+        }
         // Real protocol: a repeated join for the same pending invitation is a
         // continuation, not a new request. Only a different pairing is blocked.
         if (this.member?.state === 'pending') {
@@ -378,6 +419,11 @@ export class MockPeerDevice {
   private readOffer(text: string): BetaInvitationPreview {
     const invitation = text.trim();
     const offer = this.mirror?.offers.get(invitation);
+    if (offer && this.mirror?.member?.state === 'pending'
+        && this.mirror.member.replacement?.invitation.invitation_text === invitation) {
+      return { ...offer, requires_replacement: true, pairing_action: 'replace', profile_exists: true,
+        preview_revision: FP(invitation + '/' + this.member?.generation) };
+    }
     if (offer) return { ...offer, endpoints: offer.endpoints.map(report => ({ ...report })) };
     const named = /^exomind-mock:\/\/([0-9a-f-]{36})(\/.*)?$/.exec(invitation);
     if (named && (named[1] !== this.peerDevice.id || named[2])) {
@@ -425,10 +471,13 @@ function toPeer(member: MockMember, enabled: boolean, endpoints: string[]): Beta
     alias_confirmed_at_ms: null,
     member_generation: member.generation,
     member_state: member.state,
+    ...(member.state === 'pending' && member.replacement ? {
+      pending_revision: member.replacement.revision, join_evidence: 'restricted_pending' as const,
+    } : {}),
     // Membership alone has no exchange receipt or in-flight transport.
     connection_state: !enabled || member.state === 'revoked' ? 'idle'
       : member.lastError ? 'error' : member.lastSyncAt !== null ? 'idle' : 'waiting',
-    endpoints: member.state === 'ready' ? [...endpoints] : [],
+    endpoints: member.state === 'ready' || member.replacement && member.state === 'pending' ? [...endpoints] : [],
     last_outbound_attempt: member.attempt ?? null,
     last_manual_attempt: member.attempt ?? null,
     last_sync_at_ms: member.lastSyncAt,

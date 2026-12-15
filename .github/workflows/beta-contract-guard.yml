@@ -11,6 +11,7 @@ on:
       - 'knowledge/**'
       - 'specs/**'
       - 'scripts/dev/beta-contract-*.ts'
+      - 'scripts/dev/beta-automation/**'
       - 'scripts/dev/beta-peer-design*'
       - 'tests/unit/scripts/beta-peer-design.test.mjs'
       - 'scripts/dev/beta-android-idle.mjs'
@@ -90,7 +91,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p exomind-beta-host --lib peers::federation_tests:: -- --test-threads=1 | tee peer-recovery.log
-          grep -Eq '^test result: ok\. 19 passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Eq '^test result: ok\. 21 passed; 0 failed; 0 ignored;' peer-recovery.log
+          grep -Fq 'interrupted_replacement_is_distinct_from_initial_pending_and_keeps_other_sources_moving ... ok' peer-recovery.log
+          grep -Fq 'foreground_rechecks_a_sleeping_peer_without_manual_sync_or_reenabling_pause ... ok' peer-recovery.log
+          cargo test --locked -p exomind-beta-host --lib peers::network::tests::interrupted_pinned_manual_route_is_retried_without_persisting_or_reusing_after_repair -- --exact | tee peer-temporary-route.log
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' peer-temporary-route.log
           grep -Fq 'disconnected_mentions_survive_restart_and_replay_without_agent_key_transfer ... ok' peer-recovery.log
           grep -Fq 'identity_login_needs_explicit_pin_and_single_use_challenge ... ok' peer-recovery.log
           cargo test --locked -p exomind-beta-host --test member_identity -- --test-threads=1 | tee member-identity.log
