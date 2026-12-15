@@ -48,6 +48,8 @@ import { BetaAppShell, useDesktopNavigation, type BetaSection } from './BetaAppS
 import { useBetaHomeMode, type BetaHomeMode } from './home-view';
 import { BetaSettingsPage } from './BetaSettingsPage';
 import { BetaPeersPage } from './BetaPeersPage';
+import { useSyncActivity } from './use-sync-activity';
+import { DeliveryDetails, useEventDelivery } from './EventDelivery';
 import { nativeBetaPeersClient, type BetaPeersClient } from './peers-client';
 import { openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation, useBetaTimerStripClick, useBetaTimerStripPosition } from './preferences';
 import { mergeTimelineItems, refreshTimelineWindow } from './timeline-refresh';
@@ -189,6 +191,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   const [persistenceBusy,setPersistenceBusy]=useState(false);
   const [switching,setSwitching]=useState(false);
   const [section,setSection]=useState<BetaSection>('now');
+  const activityFailed = useSyncActivity(peers);
   const [inputFocusRequest, setInputFocusRequest] = useState(0);
   const workspace = useBetaWorkspacePresentation();
   const openIncomingShare=useCallback(()=>setSection('now'),[]);
@@ -354,7 +357,8 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   const workspaceTools = <>{client.originalExports&&<BetaOriginalExportCenter client={client} profileId={profileId} visible={section==='now'}/>}<BetaRuntimeLocation endpoint={endpoint} compact/>
     {isTauri()&&!/Android|iPhone|iPad/i.test(navigator.userAgent)&&<Tooltip content="在浮窗打开当前档案"><Button size="icon" variant="ghost" aria-label="专注浮窗"  onClick={()=>{void openBetaOverlayForProfile(profileId).catch(failure=>setError(errorMessage(failure)));}}><PanelsTopLeft size={16}/></Button></Tooltip>}
     {onDisconnect&&<Button variant="ghost" size="sm" disabled={persistenceBusy} onClick={onDisconnect}>断开</Button>}</>;
-  return <><BetaAppShell section={section} onSectionChange={setSection} profileName={profileName} onProfileClick={()=>setProfileDialog(true)}
+  return <>{activityFailed && <p role="alert">本机未确认同步调度偏好，请回到前台或重新调整后台低功耗。</p>}
+  <BetaAppShell section={section} onSectionChange={setSection} profileName={profileName} onProfileClick={()=>setProfileDialog(true)}
     sync={<BetaPeersPage peers={peers} visible={section==='sync'} profileId={profileId} profileName={profileName} runtimeId={status?.runtime_id??''} deviceId={status?.device_id??''} onJoined={joined} onEventsChanged={changed=>{if(changed===profileId)setEventRevision(value=>value+1);}}/>}
     settings={<BetaSettingsPage profileName={profileName} profileId={profileId} deviceId={status?.device_id??''} endpoint={endpoint} onManageProfile={()=>setProfileDialog(true)} summaryModel={client.summaryModel} onDisconnect={persistenceBusy?undefined:onDisconnect} visible={section==='settings'}/>}
     now={<DeviceNameSource.Provider value={peers}><PageShell title="当下" hideHeader={!!status&&!!profileId} className="min-h-0 overflow-hidden" headerClassName="shrink-0" contentClassName="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -829,6 +833,38 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const draft = drafts.drafts[profileId];
   const editorRef = useRef<BetaCitationEditorHandle>(null);
   const [dictating, setDictating] = useState(false);
+  useEffect(() => {
+    if (!visible || !workspaceActive || nowDrawer || memberPanel !== null || dictating || timelineMode !== 'browse') return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat || isComposingKey(event) || document.hidden
+          || Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]'))
+            .some(panel => !panel.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]'))) return;
+      const editor = editorRef.current;
+      if (!editor || editor.element?.getAttribute('aria-disabled') === 'true') return;
+      if (event.key === 'Escape' && quickStart && event.target instanceof Element
+          && event.target.closest('[aria-label="快速启动时间块"]')) {
+        event.preventDefault();
+        setQuickStart(false);
+        editor.focus({ preventScroll: true });
+        return;
+      }
+      const idle = (event.target === document || event.target === document.body || event.target === window)
+        && (!document.activeElement || document.activeElement === document.body);
+      if (quickStart || event.altKey || event.metaKey) return;
+      if (idle && event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        editor.focus({ preventScroll: true });
+      } else if ((idle || event.target === editor.element) && event.ctrlKey && event.shiftKey
+          && event.key.toLowerCase() === 't' && focus) {
+        event.preventDefault();
+        const snapshot = focus.snapshot();
+        if (snapshot.error || !snapshot.remote || snapshot.remote.active) openTimer();
+        else setQuickStart(true);
+      }
+    }
+    document.addEventListener('keydown', shortcut);
+    return () => document.removeEventListener('keydown', shortcut);
+  }, [visible, workspaceActive, nowDrawer, memberPanel, dictating, timelineMode, quickStart, focus, profileId]);
   const dictationRef = useRef<BetaDictationHandle>(null);
   const [handoffEntry, setHandoffEntry] = useState<HandoffEntry | null>(null);
   useEffect(() => { if (!visible) setDictating(false); }, [visible]);
@@ -1146,6 +1182,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       onReply={source => appendCitation(replyCitation(source))} onAnnotate={requestAnnotation}
       onHandoff={client.handoffs ? setHandoffEntry : undefined}
       author={item.kind === 'capture' ? membership.author(item.record) : undefined}
+      delivery={item.kind === 'capture' ? delivery.button(item.record) : undefined}
       authenticated={membership.verified.has(item.record.event_id)}
       onMember={client.members ? showMember : undefined}
       distinguishMembers={distinguishMembers}
@@ -1163,6 +1200,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     timelineItems.push(locatedTimelineItem);
   }
   timelineItems.sort((left,right)=>right.record.local_seq-left.record.local_seq);
+  const delivery = useEventDelivery(client, profileId, deviceId, status.runtime_id ?? '', timelineItems, recordsActive);
   const timelineRevision=page?.highwater??(messageLocation?.state.kind==='found'?messageLocation.state.highwater??0:0);
   const messageLocationBoundary=messageLocation?<BetaMessageLocationBoundary
     state={messageLocation.state}
@@ -1336,6 +1374,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     {annotation && <BetaCitationAnnotation target={annotation} onClose={() => { setAnnotation(null);
       requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
       onInsert={(range, comment) => appendCitation(citationFromSource(annotation.source, ...range, comment))} />}
+    {delivery.selected && recordsActive && <DeliveryDetails {...delivery} record={delivery.selected} deviceLabel={deviceNames.label} openSync={onOpenSync}/>}
     {memberPanel !== null && visible && client.members && <BetaMembers profile={profileId} profileName={profileName}
       api={client.members} device={deviceId} directory={membership.directory} error={membership.error}
       selected={memberPanel || undefined} deviceLabel={deviceNames.label} onClose={() => setMemberPanel(null)}

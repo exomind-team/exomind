@@ -51,6 +51,7 @@ mod peers;
 mod record_organization;
 pub use record_organization::ProfileWriter;
 pub use peers::{
+    EventDelivery,
     ApprovePeerInvitationReplacement, CreatePeerInvitation, DEFAULT_ORIGINAL_AUTO_BYTES,
     DeviceIdentityInfo, EnvironmentAliasSource, EnvironmentAliasView, IssuedPeerInvitation,
     MAX_ENVIRONMENT_ALIAS_CHARS, MAX_ORIGINAL_AUTO_BYTES, MIN_ORIGINAL_AUTO_BYTES,

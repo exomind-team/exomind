@@ -51,6 +51,7 @@ export interface BetaPeerExchange {
   peer_missing_originals: boolean;
 }
 export interface BetaPeer {
+  temporary_endpoint?: string | null;
   source_confirmations?: Array<{origin_device_id:string; held_seq:number; confirmed_seq:number|null}>;
   retry_after_ms?: number | null;
   failure_count?: number;
@@ -186,6 +187,7 @@ export interface BetaPeerGreeting {
 export interface BetaPeersClient {
   nearbyCandidates(): Promise<BetaNearbyCandidate[]>;
   networkEnabled(): Promise<boolean>;
+  activity?(background: boolean, lowPower: boolean): Promise<void>;
   environmentAlias(): Promise<BetaEnvironmentAlias>;
   setEnvironmentAlias(alias: string | null): Promise<BetaEnvironmentAlias>;
   scanScopes(): Promise<BetaScanScope[]>;
@@ -557,7 +559,7 @@ function sourceConfirmations(value: unknown) {
 function peer(value: unknown): BetaPeer {
   const extra=!!value&&typeof value==='object'&&'history_gaps'in value;
   const hasIssue=!!value&&typeof value==='object'&&'member_issue'in value;
-  const item = object(value, ['device_id','fingerprint_sha256','effective_alias','alias_source','alias_verification','alias_confirmed_at_ms','member_generation','member_state','connection_state','endpoints','last_sync_at_ms','last_error_code','event_sync','originals_sync',...(extra?['history_gaps']:[]),...(hasIssue?['member_issue']:[])], ['join_evidence', 'last_outbound_attempt', 'last_manual_attempt', 'last_exchange', 'retry_after_ms', 'failure_count', 'route_revision', 'pending_revision', 'source_confirmations']);
+  const item = object(value, ['device_id','fingerprint_sha256','effective_alias','alias_source','alias_verification','alias_confirmed_at_ms','member_generation','member_state','connection_state','endpoints','last_sync_at_ms','last_error_code','event_sync','originals_sync',...(extra?['history_gaps']:[]),...(hasIssue?['member_issue']:[])], ['join_evidence', 'last_outbound_attempt', 'last_manual_attempt', 'last_exchange', 'retry_after_ms', 'failure_count', 'route_revision', 'pending_revision', 'source_confirmations', 'temporary_endpoint']);
   const gaps=item.history_gaps;if(gaps!==undefined&&(!Array.isArray(gaps)||gaps.length>256))return invalid();
   const alias_source=choice(item.alias_source,ALIAS_SOURCES);
   const aliasState=aliasVerificationState(item);
@@ -572,6 +574,7 @@ function peer(value: unknown): BetaPeer {
     ...('route_revision' in item ? {route_revision:item.route_revision === null ? null : hash(item.route_revision)} : {}),
     ...('pending_revision' in item ? {pending_revision:item.pending_revision === null ? null : hash(item.pending_revision)} : {}),
     ...('source_confirmations' in item ? {source_confirmations:sourceConfirmations(item.source_confirmations)} : {}),
+    ...('temporary_endpoint' in item ? { temporary_endpoint: item.temporary_endpoint === null ? null : endpointAddress(item.temporary_endpoint) } : {}),
     member_state:choice(item.member_state,['pending','ready','revoked']),connection_state:choice(item.connection_state,['idle','connecting','syncing','waiting','error']),
     endpoints:strings(item.endpoints),last_sync_at_ms:item.last_sync_at_ms===null?null:integer(item.last_sync_at_ms),last_error_code:item.last_error_code===null?null:text(item.last_error_code,128),
     event_sync:choice(item.event_sync,['pending','complete']),originals_sync:choice(item.originals_sync,['unknown','pending','complete']),
@@ -608,6 +611,9 @@ export function nativeBetaPeersClient(call: Call = (command, args) => invoke(com
     },
     async networkEnabled() {
       return boolean(await call('beta_peer_network_enabled'));
+    },
+    async activity(background, lowPower) {
+      await call('beta_peer_activity', { background, lowPower });
     },
     async environmentAlias() {
       return environmentAliasView(await call('beta_peer_get_environment_alias'));

@@ -118,7 +118,7 @@ describe('Paired sync evidence', () => {
     const endpoint = { address: '192.0.2.2:43344', stage: 'sync', authenticated: true, outcome: 'failed', elapsed_ms: 820, error_code: 'connection_lost' };
     const attempt = { started_at_ms: 10, finished_at_ms: 830, manual: true, outcome: 'failed', error_code: 'connection_lost', current_address: null, current_stage: null, endpoints: [endpoint] };
     const exchange = { observed_at_ms: 900, sent_facts: 0, received_facts: 1, events_complete: true, local_projection_complete: true, peer_projection_complete: null, local_missing_originals: false, peer_missing_originals: true };
-    const row = { ...peer(), join_evidence: 'ready_receipt', last_manual_attempt: attempt, last_outbound_attempt: null, last_exchange: exchange };
+    const row = { ...peer(), join_evidence: 'ready_receipt', temporary_endpoint: '192.0.2.31:43363', last_manual_attempt: attempt, last_outbound_attempt: null, last_exchange: exchange };
     const view = { ...status(), supports_address_sync: true, peers: [row] };
     let reply: unknown = view;
     const call = vi.fn(async () => reply);

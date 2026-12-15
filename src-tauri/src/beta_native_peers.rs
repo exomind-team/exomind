@@ -186,6 +186,18 @@ fn dial_address_rejection(address: std::net::SocketAddr) -> Option<JoinCommandFa
 }
 
 #[tauri::command]
+pub(super) fn beta_peer_activity(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    background: bool,
+    low_power: bool,
+) -> Result<(), Failure> {
+    trusted_window(&window, state.inner())?;
+    state.peers.set_activity(background, low_power);
+    Ok(())
+}
+
+#[tauri::command]
 pub(super) async fn beta_peer_status(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,

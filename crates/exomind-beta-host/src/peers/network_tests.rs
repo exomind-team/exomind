@@ -1833,6 +1833,60 @@ async fn pair_hosts(a: &Arc<BetaHost>, oa: &Session, b: &Arc<BetaHost>, ob: &Ses
     p
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_pinned_manual_route_is_retried_without_persisting_or_reusing_after_repair() {
+    let (_local_root, local, owner) = host();
+    let (_remote_root, remote, partner) = host();
+    let profile = pair_hosts(&local, &owner, &remote, &partner).await;
+    let network = PeerNetwork::new(local.clone(), owner.clone()).unwrap();
+    let worker = network.worker();
+    let key = (profile, remote.device_id);
+    let (_, pairing) = worker.sync_members(key).unwrap();
+    let address = "192.0.2.15:43363".parse().unwrap();
+    let finish = |stage, authenticated, error| {
+        let id = Uuid::new_v4();
+        let mut attempt = PeerSyncAttempt::new(id, true, 1);
+        attempt.endpoints.push(SyncEndpointAttempt {
+            address, stage, authenticated, elapsed_ms: 9,
+            outcome: SyncOutcome::Failed, error_code: Some(error_code(&error)),
+        });
+        network.shared.lock().unwrap().progress.insert(key, Progress {
+            pairing: Some(pairing), busy_id: Some(id), busy: true,
+            last_outbound_attempt: Some(attempt), ..Progress::default()
+        });
+        worker.publish(key, 0, pairing, Some(id), &Err(error));
+    };
+    finish(SyncStage::Tls, false, HostError::PeerTimeout);
+    assert!(worker.routes().unwrap().is_empty());
+    finish(SyncStage::Sync, true, HostError::PeerMembershipDenied);
+    assert!(worker.routes().unwrap().is_empty());
+    finish(SyncStage::Sync, true, HostError::PeerConnectionLost);
+    assert!(local.peer_routes(&owner).unwrap().is_empty());
+    assert!(worker.routes().unwrap().iter().any(|route| route.endpoints.contains(&address)));
+    assert!(network.status(profile).unwrap().peers[0].temporary_endpoint.is_none());
+    let regular = "192.0.2.15:43344".parse().unwrap();
+    let outside = "192.0.2.25:43344".parse().unwrap();
+    assert_eq!(worker.prioritize_known_endpoints(vec![regular, outside], 2).unwrap(),
+        (vec![address, regular, outside], 2));
+    assert_eq!(worker.prioritize_known_endpoints(vec![outside], 0).unwrap(), (vec![outside], 0));
+    assert_eq!(worker.prioritize_known_endpoints(vec![address], 0).unwrap(), (vec![address], 0));
+    network.shared.lock().unwrap().progress.get_mut(&key).unwrap().retry_hint = Some((address, Instant::now()));
+    assert!(worker.routes().unwrap().is_empty());
+    finish(SyncStage::Sync, true, HostError::PeerTimeout);
+    assert!(!worker.routes().unwrap().is_empty());
+    for (host, session, other) in [(&local, &owner, &remote), (&remote, &partner, &local)] {
+        let member = host.peer_members(session, profile).unwrap().into_iter()
+            .find(|member| member.device_id == other.device_id).unwrap();
+        host.remove_peer_member(session, profile, other.device_id, member.generation).unwrap();
+    }
+    pair_into_profile(&local, &owner, &remote, &partner, profile).await;
+    assert_eq!(worker.sync_members(key).unwrap().1.remote_generation, pairing.remote_generation);
+    assert!(worker.routes().unwrap().is_empty());
+    drop((worker, network));
+    stopped(local).await;
+    stopped(remote).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn authenticated_route_precedes_unverified_discovery_candidate() {
     let (_ra, a, oa) = host();
     let (_rb, b, ob) = host();

@@ -8,6 +8,17 @@ use super::{
 };
 use crate::{BetaHost, HostError};
 use exomind_core::{DEFAULT_ORIGIN_PAGE_BYTES, OriginCursor, OriginIdentity, OriginPageQuery};
+use std::collections::{HashMap, HashSet};
+
+#[derive(serde::Serialize)]
+pub struct EventDelivery {
+    pub runtime_id: uuid::Uuid,
+    pub device_id: exomind_core::DeviceId,
+    pub profile_id: exomind_core::ProfileId,
+    pub targets: Vec<exomind_core::DeviceId>,
+    pub pending: Vec<exomind_core::DeviceId>,
+    pub confirmed: HashMap<exomind_core::EventId, Vec<exomind_core::DeviceId>>,
+}
 
 impl BetaHost {
     pub fn event_receivers(
@@ -16,36 +27,67 @@ impl BetaHost {
         profile: exomind_core::ProfileId,
         event: exomind_core::EventId,
     ) -> Result<Vec<exomind_core::DeviceId>, HostError> {
+        self.event_delivery(owner, profile, &[event])?
+            .confirmed.remove(&event).ok_or(HostError::NotFound)
+    }
+
+    pub fn event_delivery(
+        &self,
+        owner: &crate::Session,
+        profile: exomind_core::ProfileId,
+        events: &[exomind_core::EventId],
+    ) -> Result<EventDelivery, HostError> {
         let state = self.active_state()?;
         self.owner(owner)?;
+        if events.is_empty() || events.len() > 100 {
+            return Err(HostError::InvalidRequest);
+        }
         let resources = crate::resources(&state)?;
         let core = &resources.core;
         let reader = core.local_human(profile)?;
-        let (origin, position) = core
-            .event_origin_position(&reader, profile, event)?
-            .ok_or(HostError::NotFound)?;
         let auth = &resources.persistence.auth;
         super::membership_store::validate(auth)?;
         let confirmations = sync_store::profile_confirmations(auth, profile)?;
-        let mut confirmed = Vec::new();
+        let mut targets = Vec::new();
+        let mut pending = Vec::new();
         for stored in super::membership_store::profile_members(auth, profile)? {
             let member = stored.record;
-            if member.revoked
-                || member.state != super::PeerJoinState::Ready
-                || member.device_id == self.device_id
-                || member.device_id == origin.device_id
-            {
+            if member.revoked || member.device_id == self.device_id {
                 continue;
             }
-            let key = (member.device_id, origin.device_id, origin.restoration_epoch);
-            if let Some(cursor) = confirmations.get(&key)
-                && cursor.seq >= position
-            {
-                core.verify_origin_checkpoint(&reader, &origin, cursor)?;
-                confirmed.push(member.device_id);
+            if member.state == super::PeerJoinState::Ready {
+                targets.push(member.device_id);
+            } else {
+                pending.push(member.device_id);
             }
         }
-        Ok(confirmed)
+        let mut verified = HashSet::new();
+        let mut confirmed = HashMap::new();
+        for &event in events {
+            let Some((origin, position)) = core.event_origin_position(&reader, profile, event)? else {
+                continue;
+            };
+            let mut receivers = Vec::new();
+            for &target in &targets {
+                if target == origin.device_id {
+                    continue;
+                }
+                let key = (target, origin.device_id, origin.restoration_epoch);
+                if let Some(cursor) = confirmations.get(&key)
+                    && cursor.seq >= position
+                {
+                    if verified.insert(key) {
+                        core.verify_origin_checkpoint(&reader, &origin, cursor)?;
+                    }
+                    receivers.push(target);
+                }
+            }
+            confirmed.insert(event, receivers);
+        }
+        Ok(EventDelivery {
+            runtime_id: self.runtime_id, device_id: self.device_id, profile_id: profile,
+            targets, pending, confirmed,
+        })
     }
 
     pub(super) fn peer_ack_baseline(

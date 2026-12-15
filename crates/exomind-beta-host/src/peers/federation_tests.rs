@@ -602,6 +602,42 @@ async fn wait_for_replication(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn foreground_rechecks_a_sleeping_peer_without_manual_sync_or_reenabling_pause() {
+    let desktop = Replica::new("192.0.2.31:43363");
+    let tablet = Replica::new("192.0.2.32:43344");
+    let profile = ProfileId::new();
+    desktop.host.provision_profile(&desktop.owner, profile, "Resume").unwrap();
+    join(&tablet, &desktop, &desktop.invite(profile)).await;
+    let link = test_transport::DialTable::install(&tablet.host, tablet.address);
+    let network = PeerNetwork::new(tablet.host.clone(), tablet.owner.clone()).unwrap();
+    network.set_activity(true, true);
+    network.set_enabled(true).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while network.status(profile).unwrap().peers[0].failure_count == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }).await.expect("background dial failed before making the path available");
+    let record = desktop.record(profile, "Offline arrival");
+    link.serve(desktop.address, &desktop.host, &desktop.owner);
+    assert!(!tablet.facts(profile).contains(&record));
+    network.resume_activity();
+    network.set_activity(false, true);
+    tokio::time::timeout(std::time::Duration::from_secs(12),
+        wait_for_replication(&desktop, &tablet, profile, HashSet::from([record]))
+    ).await.expect("resume must not wait for the next low power tick");
+    assert!(network.status(profile).unwrap().peers[0].last_manual_attempt.is_none());
+    network.set_enabled(false).await.unwrap();
+    network.set_activity(true, true);
+    network.resume_activity();
+    assert!(!network.network_enabled().unwrap());
+    assert!(network.local_addresses().unwrap().is_empty());
+    network.stop().await.unwrap();
+    link.drain().await;
+    desktop.stop().await;
+    tablet.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_pairing_syncs_without_discovery_or_a_manual_request() {
     let desktop = Replica::new("192.0.2.71:43344");
     let phone = Replica::new("192.0.2.72:43344");
@@ -1321,6 +1357,14 @@ async fn interrupted_replacement_is_distinct_from_initial_pending_and_keeps_othe
     let source = desktop_view.source_confirmations.iter()
         .find(|position| position.origin_device_id == tablet.host.device_id).unwrap();
     assert_eq!((source.held_seq, source.confirmed_seq), (2, Some(1)));
+    let missing = EventId::new();
+    let report = desktop.host.event_delivery(&desktop.owner, profile, &[first, blocked, later, missing]).unwrap();
+    assert_eq!(report.confirmed[&first], [phone.host.device_id]);
+    assert!(report.confirmed[&blocked].is_empty());
+    assert_eq!(report.confirmed[&later], [phone.host.device_id]);
+    assert!(!report.confirmed.contains_key(&missing));
+    assert!(matches!(desktop.host.event_delivery(&desktop.owner, profile, &[first; 101]), Err(HostError::InvalidRequest)));
+    assert!(matches!(desktop.host.event_delivery(&desktop.owner, profile, &[]), Err(HostError::InvalidRequest)));
     assert_eq!(inspect(&tablet, &phone).join_evidence, Some("ready_receipt"));
     let pending = inspect(&phone, &tablet);
     assert_eq!(pending.member_state, "pending");

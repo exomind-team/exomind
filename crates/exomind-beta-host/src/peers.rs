@@ -54,6 +54,7 @@ pub use synchronization::{PeerSnapshot, PeerSyncOptions, PeerSyncResult};
 mod membership;
 pub(crate) mod membership_store;
 mod sync_ack;
+pub use sync_ack::EventDelivery;
 pub use membership::*;
 mod pairing;
 mod transport;

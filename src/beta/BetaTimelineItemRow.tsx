@@ -25,6 +25,7 @@ import type { HandoffEntry } from './BetaHandoffPanel';
 import { handoffLabels, parseHandoff } from './handoff';
 import { readReferences, reservedTag, type Member } from './members';
 interface BetaTimelineItemRowProps {
+  delivery?: React.ReactNode;
   author?: Member;
   authenticated?: boolean;
   onMember?: (subject: string) => void;
@@ -100,7 +101,7 @@ export function BetaTimelineItemRow({
   recordsActive,
   deviceLabel,
   onReply, onAnnotate, onHandoff, distinguishMembers, selection, citationMode = 'inline', citationSourceLabel,
-  author, authenticated, onMember,
+  author, authenticated, onMember, delivery,
   onCorrect,
   onOpenReference,
   sourceLabel,
@@ -234,6 +235,7 @@ export function BetaTimelineItemRow({
             ? <span className="beta-now-name">{member ? '成员' : '我'} · {deviceLabel(event.device_id)}{member ? ` · ${event.author_id.slice(0, 8)}` : ''}</span>
             : <span className="beta-now-name">{agent?.name}{distinguishMembers ? ` · ${deviceLabel(event.device_id)} · ${event.author_id.slice(0, 8)}` : ''}</span>}
           <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />
+          {delivery}
         </> : <>
           <span className="text-muted">{deviceLabel(event.device_id)}</span>
           <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />

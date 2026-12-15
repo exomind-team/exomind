@@ -224,6 +224,9 @@ export function PeerInspector(props: InspectorProps) {
           {active && !paused && !historical && peer.retry_after_ms != null && controller.statusReadAt != null &&
             <> · <PeerRetry observedAt={controller.statusReadAt} delay={peer.retry_after_ms}/>，也可立即同步。</>}
         </p>}
+        {peer.temporary_endpoint && !paused && !historical && <p role="status" className="break-all">
+          临时重试 · {peer.temporary_endpoint} · 身份已核验，交换中断。最多保留 5 分钟，交换成功后再保存。
+        </p>}
         {control && <p role={control.failed ? 'alert' : 'status'} className={control.failed ? 'text-destructive' : undefined}>{control.message}</p>}
         {manual?.outcome && <p role="status">上次手动请求 · {renderTime(manual.startedAt)} · {manual.elapsedMs} ms · <span>{manual.error ?? '请求已返回'}</span></p>}
         <BetaDiagnosticCopy label="同步" copyText={copyText} snapshot={() => controller.syncDiagnostic(peer)}/>

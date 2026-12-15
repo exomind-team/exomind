@@ -30,6 +30,8 @@ use uuid::Uuid;
 pub(super) mod channel_alias;
 #[path = "sync_control.rs"]
 mod sync_control;
+#[path = "network_recovery.rs"]
+mod recovery;
 pub use sync_control::PeerRouteAction;
 #[path = "original_network.rs"]
 mod original_network;
@@ -64,6 +66,7 @@ pub struct PeerSourceConfirmation {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PeerConnectionView {
+    pub temporary_endpoint: Option<String>,
     pub source_confirmations: Vec<PeerSourceConfirmation>,
     pub route_revision: Option<String>,
     pub pending_revision: Option<String>,
@@ -231,6 +234,7 @@ pub struct NearbyPeerCandidate {
 }
 #[derive(Clone, Default)]
 struct Progress {
+    retry_hint: Option<(SocketAddr, Instant)>,
     busy: bool,
     history_pending: bool,
     connection: &'static str,
@@ -408,6 +412,7 @@ impl Running {
     }
 }
 pub struct PeerNetwork {
+    activity: tokio::sync::watch::Sender<recovery::Activity>,
     host: Arc<BetaHost>,
     owner: Session,
     lifecycle: tokio::sync::Mutex<Option<Running>>,
@@ -440,6 +445,7 @@ impl Drop for PeerNetwork {
 }
 #[derive(Clone)]
 struct Worker {
+    activity: tokio::sync::watch::Sender<recovery::Activity>,
     host: Arc<BetaHost>,
     owner: Session,
     shared: Arc<Mutex<Shared>>,
@@ -526,7 +532,7 @@ const MAX_CANDIDATE_DEVICES: usize = 64;
 const MAX_DEVICE_CANDIDATES: usize = 4;
 
 // Bounded, user-triggered nearby scanning. Passive discovery stays cheap and
-// automatic; only an explicit user scan is allowed to issue TCP 43344 probes.
+// automatic; only an explicit user scan is allowed to probe the selected scopes.
 const MAX_SCAN_INTERFACES: usize = 8;
 const MAX_SCAN_HOSTS: usize = 1024;
 const MAX_SCAN_IN_FLIGHT: usize = 32;
@@ -1094,9 +1100,7 @@ async fn tcp_probe_open(
 
 /// One finite peer-transport probe pass. It never writes routes, memberships,
 /// grants or facts; non-peer open ports remain unverified candidates.
-/// Passive UDP announcements and known endpoints remain the responsibility of
-/// the already-running discovery worker (`Worker::run`); this pass opens no
-/// additional UDP socket, so it cannot race the listener's discovery lease.
+/// This pass opens no additional UDP socket.
 fn scan_targets(
     service_port: u16,
     scopes: &[ScanRequest],
@@ -1685,6 +1689,7 @@ impl PeerNetwork {
     pub fn new(host: Arc<BetaHost>, owner: Session) -> Result<Arc<Self>, HostError> {
         host.qualify_transport(&owner)?;
         Ok(Arc::new(Self {
+            activity: tokio::sync::watch::channel(recovery::Activity::default()).0,
             host,
             owner,
             lifecycle: tokio::sync::Mutex::new(None),
@@ -1724,6 +1729,7 @@ impl PeerNetwork {
     }
     fn worker(&self) -> Worker {
         Worker {
+            activity: self.activity.clone(),
             host: self.host.clone(),
             owner: self.owner.clone(),
             shared: self.shared.clone(),
@@ -1971,6 +1977,11 @@ impl PeerNetwork {
                 .map(|(version, route)| sync_control::revision(self.host.runtime_id, version, route))
                 .transpose()?;
             peers.push(PeerConnectionView {
+                temporary_endpoint: progress.and_then(|progress| progress.retry_hint)
+                    .filter(|(address, expires)| settings.enabled && *expires > at
+                        && !state.addresses.contains(address)
+                        && !route.is_some_and(|route| route.endpoints.contains(address)))
+                    .map(|(address, _)| address.to_string()),
                 pending_revision: self.host.pending_revision(stored)?,
                 source_confirmations: inventory.iter()
                     .filter(|snapshot| snapshot.origin.device_id != member.device_id && snapshot.head.seq > 0)
@@ -2210,7 +2221,8 @@ impl PeerNetwork {
         }
         let discovered = discover_scan_scopes();
         let requests = build_scan_requests(scope_ids, manual_cidrs, &discovered)?;
-        let (targets, skipped) = scan_targets(SCAN_SERVICE_PORT, &requests, &local_scan_self_ips());
+        let (regular, skipped) = scan_targets(SCAN_SERVICE_PORT, &requests, &local_scan_self_ips());
+        let (targets, skipped) = self.worker().prioritize_known_endpoints(regular, skipped)?;
         self.launch_scan(&requests, targets, skipped)
     }
 
@@ -2986,6 +2998,7 @@ impl Worker {
 
     fn route_snapshot(&self) -> Result<RouteSnapshot, HostError> {
         let saved = self.host.peer_routes(&self.owner)?;
+        let hints = self.retry_hints()?;
         let ready = self
             .memberships()?
             .into_iter()
@@ -3022,6 +3035,11 @@ impl Worker {
             // so a full route cache cannot strand a peer after it moves.
             let mut endpoints = Vec::with_capacity(MAX_ROUTE_ENDPOINTS);
             endpoints.extend(saved_endpoints.next());
+            if let Some(address) = hints.get(&key)
+                && !state.addresses.contains(address) && !endpoints.contains(address)
+            {
+                endpoints.push(*address);
+            }
             if let Some(values) = state.candidates.get(&route.device) {
                 for candidate in values
                     .iter()
@@ -3055,14 +3073,15 @@ impl Worker {
                 continue;
             }
             missing.push(key);
-            let Some(values) = state.candidates.get(&member.device_id) else {
-                continue;
-            };
-            let mut endpoints = values
-                .iter()
+            let mut endpoints = state.candidates.get(&member.device_id)
+                .into_iter().flatten()
                 .filter(|candidate| candidate.pin == member.pin)
                 .map(|candidate| candidate.endpoint)
                 .collect::<Vec<_>>();
+            if let Some(address) = hints.get(&key) {
+                endpoints.retain(|other| other != address);
+                endpoints.insert(0, *address);
+            }
             endpoints.retain(|address| !state.addresses.contains(address));
             endpoints.truncate(MAX_ROUTE_ENDPOINTS);
             if !endpoints.is_empty() {
@@ -3373,6 +3392,7 @@ impl Worker {
                 p.busy = false;
                 p.busy_id = None;
                 p.attempt_cancel = None;
+                p.observe_route_result(result);
                 if let Some(evidence) = p.last_outbound_attempt.as_mut() {
                     let (outcome, code) = match result {
                         Ok(Some(value)) if value.events_complete => (SyncOutcome::Confirmed, None),
@@ -3891,7 +3911,9 @@ impl Worker {
         generation: u64,
         incoming: Arc<super::original_transfer::TransferCompletion>,
     ) {
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        let mut activity = self.activity.subscribe();
+        let mut mode = *activity.borrow_and_update();
+        let mut interval = tokio::time::interval(mode.period());
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         #[cfg(test)]
         let udp = self
@@ -3920,6 +3942,19 @@ impl Worker {
             tokio::select! {
                 _=cancel.cancelled()=>break,
                 _=self.host.peers.cancel.cancelled()=>break,
+                changed = activity.changed() => {
+                    if changed.is_err() { break; }
+                    let next = *activity.borrow_and_update();
+                    let resume = mode.resume != next.resume;
+                    mode = next;
+                    if resume {
+                        self.prepare_foreground(generation);
+                        next_recovery = Instant::now();
+                    }
+                    let delay = if resume { Duration::ZERO } else { mode.period() };
+                    interval = tokio::time::interval_at(tokio::time::Instant::now() + delay, mode.period());
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                },
                 batch = changes.next(), if jobs.len() < 2 => {
                     let Some(batch) = batch else { break };
                     #[cfg(test)]

@@ -135,6 +135,8 @@
   font-size: 11px; line-height: 1.4; color: var(--bp-muted);
 }
 .beta-now-msg.user .beta-now-meta { justify-content: flex-end; }
+.beta-event-delivery { color: var(--bp-ink-2); border-bottom: 1px dotted currentColor; min-height: 24px; }
+.beta-event-delivery:hover, .beta-event-delivery:focus-visible { color: var(--bp-accent); }
 .beta-now-name { color: hsl(var(--agent-hue) 45% 38%); font-weight: 600; }
 .dark .beta-now-name { color: hsl(var(--agent-hue) 60% 76%); }
 .beta-now-msg .beta-now-name { min-width: 0; overflow-wrap: anywhere; }

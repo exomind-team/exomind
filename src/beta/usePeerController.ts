@@ -348,6 +348,7 @@ export function usePeerController(context: PeerContext) {
       membership: peer.member_state, member_issue: diagnosticErrorCode(peer.member_issue),
       phase: peer.connection_state, last_error_code: diagnosticErrorCode(peer.last_error_code),
       saved_address_count: peer.endpoints.length,
+      temporary_retry: !!peer.temporary_endpoint,
       records: peer.event_sync, originals: peer.originals_sync, history_gap_count: peer.history_gaps?.length ?? null,
       ...sourceDiagnostics(peer, deviceId, status?.peers ?? []),
       last_confirmed_at_ms: peer.last_sync_at_ms,

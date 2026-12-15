@@ -7,6 +7,7 @@ import { DATE_DISPLAY_SETTING_OPTIONS, INPUT_SEND_SETTING_OPTIONS, PORTABLE_SETT
 import { QuickExitShortcutSetting } from '@/ui/app/components/settings/quick-exit-shortcut-setting';
 import {
   canRequestCameraCapture, getBetaComposerShortcut, getBetaDateDisplayMode, getBetaDesktopAdaptiveEnabled,
+  getBetaLowPower, setBetaLowPower,
   getBetaOverlayEnabled, getBetaTheme, getBetaTimerStripClick, getBetaTimerStripPosition,
   setBetaComposerShortcut, setBetaDateDisplayMode, setBetaDesktopAdaptiveEnabled, setBetaOverlayEnabled,
   setBetaTheme, setBetaTimerStripClick, setBetaTimerStripPosition, subscribeBetaDisplayPreference,
@@ -335,6 +336,12 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
   items.push({ id: 'beta-reminder-rules', label: '提醒规则', description: '时间块到点、提前、延后与每日空闲提醒；支持列表、时间轴、按事件分组与固定时钟试跑', category: 'timer', icon: Bell, type: 'custom', component: ReminderRulesPanel });
   items.push({ id: 'beta-summary-model-settings', label: '回顾模型', category: 'ai', type: 'custom', component: ModelPanel }, {
     id: 'beta-runtime-location', label: '当前运行位置', category: 'connection', icon: MapPin, type: 'custom', component: LocationPanel,
+  }, {
+    id: 'beta-background-low-power', label: '后台低功耗', category: 'connection', icon: Activity, type: 'boolean',
+    description: '减少后台空闲检查与失败重试，回到前台自动核对。系统冻结时同步可能延迟。',
+    visible: () => bindings.nativeDesktop || bindings.android,
+    get: getBetaLowPower, set: setBetaLowPower,
+    subscribe: listener => subscribeBetaDisplayPreference(() => listener(getBetaLowPower())),
   }, {
     id: 'beta-current-profile', label: bindings.onManageProfile ? '管理档案' : '当前档案', description: bindings.profileName || '尚未选择档案',
     category: 'data', type: 'action', icon: FolderOpen, hideChevron: !bindings.onManageProfile,

@@ -797,6 +797,19 @@ async fn beta_provision_profile(
 }
 
 #[tauri::command]
+async fn beta_event_delivery(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    profile_id: ProfileId,
+    event_ids: Vec<exomind_core::EventId>,
+) -> Result<exomind_beta_host::EventDelivery, Failure> {
+    trusted_window(&window, state.inner())?;
+    work(state.inner(), move |state| {
+        state.host.event_delivery(&state.owner, profile_id, &event_ids)
+    }).await
+}
+
+#[tauri::command]
 async fn beta_event_receivers(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
@@ -1544,6 +1557,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             user_export::command::beta_cancel_user_range_export,
             user_export::command::beta_user_range_export_status,
             peer_commands::beta_peer_status,
+            peer_commands::beta_peer_activity,
             peer_commands::beta_peer_nearby_candidates,
             peer_commands::beta_peer_network_enabled,
             peer_commands::beta_peer_get_environment_alias,
@@ -1633,6 +1647,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             records::beta_mentions,
             records::beta_verified_authors,
             beta_event_receivers,
+            beta_event_delivery,
             beta_events_page,
             records::beta_events_page_with_tag,
             records::beta_record_correction,
@@ -1721,6 +1736,9 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
         .expect("failed to build isolated Beta application");
     app.run(|app, event| match event {
         tauri::RunEvent::Resumed => {
+            if let Some(state) = app.try_state::<Arc<NativeState>>() {
+                state.peers.resume_activity();
+            }
             if let Some(store) = app.try_state::<share_handoff::Store>() {
                 match store.announce_pending(app) {
                     Ok(()) => {}

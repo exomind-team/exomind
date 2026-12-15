@@ -106,6 +106,7 @@ impl PeerNetwork {
         tx.commit().map_err(|_| HostError::PeerSyncUnavailable)?;
         if let Some(progress) = shared.progress.get_mut(&key) {
             progress.retry = None;
+            progress.retry_hint = None;
         }
         Ok(())
     }

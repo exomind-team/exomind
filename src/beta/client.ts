@@ -57,7 +57,16 @@ export interface BetaEvent {
 }
 export interface BetaQuery { before?: number; through?: number; limit?: number; search?: string }
 export interface BetaPage { items: BetaEvent[]; next_before: number | null; highwater: number }
+export interface BetaDelivery {
+  profile_id: string;
+  device_id: string;
+  runtime_id: string;
+  targets: string[];
+  pending: string[];
+  confirmed: Record<string, string[]>;
+}
 export interface BetaClient {
+  delivery?(profileId: string, eventIds: string[]): Promise<BetaDelivery>;
   members?: import('./members').MemberClient;
   /** Stable, non-secret service identity used to scope local command recovery. */
   serviceScope?: string;
@@ -189,6 +198,7 @@ export function nativeBetaClient(call: NativeInvoke = invoke): BetaClient {
   const recordOrganization = nativeRecordOrganizationClient(checked);
   return {
     serviceScope: 'tauri-native-beta-v1',
+    delivery: (profileId, eventIds) => checked('beta_event_delivery', { profileId, eventIds }),
     members: {
       directory: profileId => checked('beta_members', { profileId }),
       mentions: (profileId, query) => checked('beta_mentions', { profileId, query }),

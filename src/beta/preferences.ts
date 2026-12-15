@@ -5,6 +5,7 @@ import type { EventDateDisplayMode } from '@/lib/eventlog/format-event-timestamp
 const DATE_KEY = 'exomind:beta:date-display';
 const THEME_KEY = 'exomind:beta:theme';
 const ADAPTIVE_KEY = 'exomind:beta:desktop-adaptive';
+const LOW_POWER_KEY = 'exomind:beta:background-low-power';
 const OVERLAY_KEY = 'exomind:beta:overlay-enabled';
 const TIMER_POSITION_KEY = 'exomind:beta:timer-strip-position';
 const TIMER_CLICK_KEY = 'exomind:beta:timer-strip-click';
@@ -28,6 +29,8 @@ export function getBetaTheme(): BetaTheme {
   return value === 'light' || value === 'dark' ? value : 'system';
 }
 export function getBetaDesktopAdaptiveEnabled(): boolean { return read(ADAPTIVE_KEY) !== 'false'; }
+export function getBetaLowPower(): boolean { return read(LOW_POWER_KEY) === 'true'; }
+export function setBetaLowPower(value: boolean): void { persist(LOW_POWER_KEY, String(value)); }
 export function getBetaOverlayEnabled(): boolean { return read(OVERLAY_KEY) === 'true'; }
 export function getBetaTimerStripPosition(): BetaTimerStripPosition { return read(TIMER_POSITION_KEY) === 'top' ? 'top' : 'bottom'; }
 export function getBetaTimerStripClick(): BetaTimerStripClick { return read(TIMER_CLICK_KEY) === 'ignore' ? 'ignore' : 'expand'; }
@@ -162,7 +165,7 @@ export async function openBetaOverlayForProfile(profileId: string): Promise<void
 }
 function subscribe(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY, COMPOSER_SHORTCUT_KEY].includes(event.key)) listener(); };
+  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, LOW_POWER_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY, COMPOSER_SHORTCUT_KEY].includes(event.key)) listener(); };
   window.addEventListener(CHANGE_EVENT, listener);
   window.addEventListener('storage', storage);
   return () => { window.removeEventListener(CHANGE_EVENT, listener); window.removeEventListener('storage', storage); };
