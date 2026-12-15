@@ -127,6 +127,10 @@ describe('Paired sync evidence', () => {
     const partial = { ...exchange, events_complete: false, declined_incoming: [I], declined_outgoing: [] };
     reply = { ...view, peers: [{ ...row, last_exchange: partial }] };
     expect((await client.status(P)).peers[0].last_exchange).toEqual(partial);
+    for (const evidence of ['initial_pending', 'restricted_pending']) {
+      reply = { ...view, peers: [{ ...row, member_state: 'pending', join_evidence: evidence }] };
+      expect((await client.status(P)).peers[0].join_evidence).toBe(evidence);
+    }
     const tls = { ...endpoint, stage: 'tls', authenticated: false, error_code: 'peer_timeout' };
     const timedOut = { ...attempt, error_code: 'peer_timeout', endpoints: [tls] };
     reply = { ...view, peers: [{ ...row, last_manual_attempt: timedOut }] };

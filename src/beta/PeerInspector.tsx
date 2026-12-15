@@ -7,7 +7,7 @@ import { BetaDeviceName } from './BetaDeviceName';
 import { BetaDiagnosticCopy } from './BetaDiagnosticCopy';
 import { errorMessage } from './drafts';
 import { describePeer } from './peer-observation';
-import { sourceConfirmations } from './peer-confirmations';
+import { pendingHistory, sourceConfirmations } from './peer-confirmations';
 import { PeerAddressList } from './PeerAddressList';
 import { PeerStageTimeline } from './PeerStageTimeline';
 import { PeerElapsed, PeerRetry, PeerSyncAddressInput, PeerSyncDetails } from './PeerSyncDetails';
@@ -205,7 +205,7 @@ export function PeerInspector(props: InspectorProps) {
       <div className="peer-operation">
         <strong>{model.detail}</strong>
         {model.failure && <p role="status" className="text-destructive">{model.failure}</p>}
-        {peer.member_state === 'pending' && <p>请在对方设备上确认。要结束申请，可在连接详情中取消配对。</p>}
+        {peer.member_state === 'pending' && <p>{pendingHistory(peer)} 请在对方设备上确认。要结束申请，可在连接详情中取消配对。</p>}
         {peer.member_state === 'ready' && peer.member_issue && <p>展开连接阶段查看成员差异和恢复方法。</p>}
         {blocked && <p>{paused ? '开启本页顶部的「设备同步」后可以重试。' : blocked === '同步请求处理中' ? '手动请求等待服务回执' : blocked}</p>}
         {attempt && <div className="peer-evidence">

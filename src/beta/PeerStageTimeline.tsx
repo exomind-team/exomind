@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { BetaPeer } from './peers-client';
-import { sourceConfirmations } from './peer-confirmations';
+import { pendingHistory, sourceConfirmations } from './peer-confirmations';
 
 /** The stages a peer connection actually passes through. The shipping page
  * used to collapse all of this into one `connection_state` word, so a user
@@ -198,7 +198,7 @@ export function peerStages(peer: BetaPeer, { historical = false, canUseAddress =
         ? { id: 'membership', status: 'failed', detail: '已撤销：同步停止，记录仍在', next: '要重新配对，先删除这条记录，再用对方的邀请加入。', at: null }
         : ready
           ? { id: 'membership', status: 'ok', detail: receipt, at: null }
-          : { id: 'membership', status: 'running', detail: '等待对方接受', next: '在对方设备上确认这次配对；一直没确认可以取消后重发。', at: null };
+          : { id: 'membership', status: 'running', detail: pendingHistory(peer), next: '请在对方设备上核对当前申请，确认档案、来源与替换范围后再继续。', at: null };
   const route: StageRow = routeFailure
     ? { id: 'route', status: 'failed', detail: failure?.stage === 'save_route' ? '本次地址未能保存' : '本次没有可尝试的地址',
       next: historical ? undefined : failure?.stage === 'save_route'

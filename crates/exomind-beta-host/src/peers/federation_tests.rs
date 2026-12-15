@@ -1222,6 +1222,11 @@ async fn pending_direct_link_keeps_verified_history_moving_in_both_dial_directio
     let human = tablet.host.native_human_session(&tablet.owner, profile).unwrap();
     assert_eq!(tablet.host.timeblock_snapshot(&human, profile).unwrap().active.unwrap().block_id, block_id);
     assert_eq!(tablet.host.peer_join_status(&tablet.owner, claim.claim_id).unwrap().state, PeerJoinState::Claimed);
+    let receiving = PeerNetwork::new(tablet.host.clone(), tablet.owner.clone()).unwrap();
+    let view = receiving.status(profile).unwrap();
+    let pending = view.peers.iter().find(|peer| peer.device_id == phone.host.device_id).unwrap();
+    assert_eq!(pending.join_evidence, Some("initial_pending"));
+    drop(receiving);
     tablet.host.revoke_peer_invitation(&tablet.owner, invitation.offer.invitation_id).unwrap();
     let (client, server, link) = desktop.dial(tablet.address, &tablet, Some(tablet.pin())).await.unwrap();
     let sending = desktop.host.peer_profile_scope(&client, profile, tablet.host.device_id).unwrap();
@@ -1262,6 +1267,66 @@ async fn pending_direct_link_keeps_verified_history_moving_in_both_dial_directio
     sync(&desktop, &tablet, profile).await;
     for replica in [&desktop, &phone, &tablet] {
         replica.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_replacement_is_distinct_from_initial_pending_and_keeps_other_sources_moving() {
+    let desktop = Replica::new("192.0.2.10:43344");
+    let mut phone = Replica::new("192.0.2.11:43363");
+    let tablet = Replica::new("192.0.2.12:43344");
+    let profile = ProfileId::new();
+    desktop.host.provision_profile(&desktop.owner, profile, "Shared").unwrap();
+    join(&phone, &desktop, &desktop.invite(profile)).await;
+    join(&tablet, &desktop, &desktop.invite(profile)).await;
+    let previous = Uuid::new_v4();
+    join_with_claim(&tablet, &phone, &phone.invite(profile), previous).await;
+    let first = tablet.record(profile, "Previously received through desktop");
+    sync(&tablet, &desktop, profile).await;
+    sync(&phone, &desktop, profile).await;
+    assert!(phone.facts(profile).contains(&first));
+    let invite = phone.invite(profile);
+    phone.host.approve_peer_invitation_replacement(&phone.owner, &ApprovePeerInvitationReplacement {
+        invitation_id: invite.offer.invitation_id,
+        claim_id: Uuid::new_v4(),
+        device_id: tablet.host.device_id,
+        previous_claim_id: previous,
+        expected_generation: 1,
+    }).unwrap();
+    phone.restart_at("192.0.2.11:43363").await;
+    let blocked = tablet.record(profile, "Not authorized by the replacement");
+    sync(&tablet, &desktop, profile).await;
+    let later = desktop.record(profile, "Allowed after the tablet record");
+    let phone_fact = phone.record(profile, "Still reaches the desktop");
+    for (caller, receiver) in [(&desktop, &phone), (&phone, &desktop)] {
+        let (outcome, remote) = exchange_at(caller, receiver, profile, receiver.address).await;
+        assert!(!outcome.events_complete && !remote.events_complete);
+        let (sender, recipient) = if caller.host.device_id == desktop.host.device_id {
+            (outcome, remote)
+        } else {
+            (remote, outcome)
+        };
+        assert_eq!(recipient.declined_incoming, [tablet.host.device_id]);
+        assert_eq!(sender.declined_outgoing, [tablet.host.device_id]);
+        assert!(desktop.facts(profile).contains(&phone_fact));
+        assert_eq!(phone.facts(profile), HashSet::from([first, later, phone_fact]));
+        assert!(!phone.facts(profile).contains(&blocked));
+    }
+    let inspect = |replica: &Replica, other: &Replica| {
+        PeerNetwork::new(replica.host.clone(), replica.owner.clone()).unwrap()
+            .status(profile).unwrap().peers.into_iter()
+            .find(|peer| peer.device_id == other.host.device_id).unwrap()
+    };
+    let desktop_view = inspect(&desktop, &phone);
+    let source = desktop_view.source_confirmations.iter()
+        .find(|position| position.origin_device_id == tablet.host.device_id).unwrap();
+    assert_eq!((source.held_seq, source.confirmed_seq), (2, Some(1)));
+    assert_eq!(inspect(&tablet, &phone).join_evidence, Some("ready_receipt"));
+    let pending = inspect(&phone, &tablet);
+    assert_eq!(pending.member_state, "pending");
+    assert_eq!(pending.join_evidence, Some("restricted_pending"));
+    for device in [&desktop, &phone, &tablet] {
+        device.stop().await;
     }
 }
 

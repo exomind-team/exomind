@@ -1593,15 +1593,27 @@ impl BetaHost {
         owner: &Session,
         member: &StoredMember,
     ) -> Result<Option<&'static str>, HostError> {
-        let Some(id) = member.claim_id else {
-            return Ok(None);
-        };
-        if member.record.revoked || member.record.state != PeerJoinState::Ready {
+        if member.record.revoked {
             return Ok(None);
         }
         let state = self.active_state()?;
         self.owner(owner)?;
         let db = &crate::resources(&state)?.persistence.auth;
+        if member.record.state == PeerJoinState::Pending {
+            let eligible = member.record.capabilities.append_facts
+                && initial_link_pending(db, self.device_id, member)?;
+            return Ok(Some(if eligible {
+                "initial_pending"
+            } else {
+                "restricted_pending"
+            }));
+        }
+        let Some(id) = member.claim_id else {
+            return Ok(None);
+        };
+        if member.record.state != PeerJoinState::Ready {
+            return Ok(None);
+        }
         if let Some(claim) = store::claim(db, id)? {
             let evidence = &claim.receipt.evidence;
             if claim.ready.is_some()

@@ -443,6 +443,35 @@ describe('Recovery for an already paired device', () => {
     expect(diagnostic).not.toContain(source);
   });
 
+  it('correlates a declined tablet source with its own pending evidence without exporting identifiers', async () => {
+    const client = peers();
+    const copyText = vi.fn(async (_text: string) => {});
+    const source = { ...connected, device_id: P, effective_alias: '私人平板', member_state: 'pending' as const,
+      member_issue: 'member_not_ready' as const, join_evidence: 'restricted_pending' as const, member_generation: 3 };
+    client.status.mockResolvedValue({ ...status(Q), network_enabled: true, peers: [{
+      ...connected, source_confirmations: [
+        { origin_device_id: D, held_seq: 10, confirmed_seq: 10 },
+        { origin_device_id: P, held_seq: 5, confirmed_seq: 2 },
+      ], last_exchange: { observed_at_ms: 900, sent_facts: 1, received_facts: 0, events_complete: false,
+        declined_incoming: [], declined_outgoing: [P], local_projection_complete: true,
+        peer_projection_complete: true, local_missing_originals: false, peer_missing_originals: false },
+    }, source] });
+    render(<BetaPeersPage {...props} peers={client} copyText={copyText} onJoined={vi.fn()}/>);
+    fireEvent.click(await screen.findByRole('button', { name: '查看 远端设备 的同步与恢复操作' }));
+    const inspector = screen.getByRole('region', { name: '远端设备 的同步与恢复操作' });
+    fireEvent.click(within(inspector).getByRole('button', { name: '复制同步诊断' }));
+    await waitFor(() => expect(copyText).toHaveBeenCalledOnce());
+    const raw = copyText.mock.calls[0][0];
+    const report = JSON.parse(raw);
+    expect(report.source_confirmations[0].source).toBe('local');
+    expect(report.source_confirmations[1]).toMatchObject({ source: 'source-1', held_seq: 5, confirmed_seq: 2,
+      membership: 'pending', member_generation: 3, join_evidence: 'restricted_pending' });
+    expect(report.last_exchange.declined_outgoing).toEqual(['source-1']);
+    for (const secret of [D, P, B, Q, R, '私人平板', '192.0.2.30']) expect(raw).not.toContain(secret);
+    fireEvent.click(screen.getByRole('button', { name: '查看 私人平板 的同步与恢复操作' }));
+    expect(screen.getByRole('region', { name: '私人平板 的同步与恢复操作' })).toHaveTextContent('本机暂不接收其他设备转交的此来源记录');
+  });
+
   it('reports pending target confirmations independently of a zero history gap and a zero-count exchange', async () => {
     const client = peers();
     const source = '66666666-6666-4666-8666-666666666666';

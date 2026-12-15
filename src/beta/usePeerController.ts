@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { resolveBuildHash } from '@/config/version-build-info';
 import { betaAppVersion } from './app-identity';
 import { errorMessage } from './drafts';
-import { diagnosticErrorCode, redactedExchange, redactedSyncAttempt } from './peer-diagnostics';
+import { diagnosticErrorCode, sourceDiagnostics, redactedSyncAttempt } from './peer-diagnostics';
 import { BetaPeerJoinError } from './peers-client';
 import type { BetaNearbyCandidate, BetaPairingRepair, BetaPeer, BetaPeersClient, BetaPeerStatus, BetaReceivedInvitation } from './peers-client';
 
@@ -341,7 +341,7 @@ export function usePeerController(context: PeerContext) {
     const request = syncRequestFor(peer);
     const build = resolveBuildHash(import.meta.env.VITE_BUILD_HASH);
     return JSON.stringify({
-      version: 2,
+      version: 3,
       exporter: { app_version: betaAppVersion, build: build === 'dev' ? null : build },
       observed_at_ms: statusReadAt, status_stale: historical,
       network_enabled: status?.network_enabled ?? null,
@@ -349,9 +349,8 @@ export function usePeerController(context: PeerContext) {
       phase: peer.connection_state, last_error_code: diagnosticErrorCode(peer.last_error_code),
       saved_address_count: peer.endpoints.length,
       records: peer.event_sync, originals: peer.originals_sync, history_gap_count: peer.history_gaps?.length ?? null,
-      source_confirmations: peer.source_confirmations?.map(({ held_seq, confirmed_seq }) => ({ held_seq, confirmed_seq })) ?? null,
+      ...sourceDiagnostics(peer, deviceId, status?.peers ?? []),
       last_confirmed_at_ms: peer.last_sync_at_ms,
-      last_exchange: redactedExchange(peer.last_exchange),
       join_evidence: peer.join_evidence ?? null,
       last_outbound_attempt: redactedSyncAttempt(peer.last_outbound_attempt),
       last_manual_attempt: redactedSyncAttempt(peer.last_manual_attempt),

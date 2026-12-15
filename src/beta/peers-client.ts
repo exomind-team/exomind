@@ -75,7 +75,7 @@ export interface BetaPeer {
   event_sync: 'pending' | 'complete';
   originals_sync: 'unknown' | 'pending' | 'complete';
   history_gaps?:Array<{direction:'from_peer'|'to_peer';origin_device_id:string;materialized_seq:number;available_seq:number|null}>;
-  join_evidence?: 'awaiting_finished' | 'finished' | 'ready_receipt' | null;
+  join_evidence?: 'awaiting_finished' | 'finished' | 'ready_receipt' | 'initial_pending' | 'restricted_pending' | null;
   last_outbound_attempt?: BetaSyncAttempt | null;
   last_manual_attempt?: BetaSyncAttempt | null;
   last_exchange?: BetaPeerExchange | null;
@@ -575,7 +575,7 @@ function peer(value: unknown): BetaPeer {
     member_state:choice(item.member_state,['pending','ready','revoked']),connection_state:choice(item.connection_state,['idle','connecting','syncing','waiting','error']),
     endpoints:strings(item.endpoints),last_sync_at_ms:item.last_sync_at_ms===null?null:integer(item.last_sync_at_ms),last_error_code:item.last_error_code===null?null:text(item.last_error_code,128),
     event_sync:choice(item.event_sync,['pending','complete']),originals_sync:choice(item.originals_sync,['unknown','pending','complete']),
-    ...('join_evidence' in item ? { join_evidence: item.join_evidence === null ? null : choice(item.join_evidence, ['ready_receipt', 'awaiting_finished', 'finished'] as const) } : {}),
+    ...('join_evidence' in item ? { join_evidence: item.join_evidence === null ? null : choice(item.join_evidence, ['ready_receipt', 'awaiting_finished', 'finished', 'initial_pending', 'restricted_pending'] as const) } : {}),
     ...('last_outbound_attempt' in item ? { last_outbound_attempt: syncAttempt(item.last_outbound_attempt) } : {}),
     ...('last_manual_attempt' in item ? { last_manual_attempt: syncAttempt(item.last_manual_attempt, true) } : {}),
     ...('last_exchange' in item ? { last_exchange: peerExchange(item.last_exchange) } : {}),

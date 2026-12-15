@@ -1,4 +1,4 @@
-import type { BetaPeerExchange, BetaSyncAttempt } from './peers-client';
+import type { BetaPeer, BetaPeerExchange, BetaSyncAttempt } from './peers-client';
 
 // Wire-compatible future codes can be shown locally, but a code-shaped string
 // from an exception is not by itself safe to export.
@@ -35,12 +35,39 @@ export function redactedSyncAttempt(attempt: BetaSyncAttempt | null | undefined)
   };
 }
 
-export function redactedExchange(exchange: BetaPeerExchange | null | undefined) {
+export function sourceDiagnostics(peer: BetaPeer, local: string, members: BetaPeer[]) {
+  const labels = new Map<string, string>();
+  function label(device: string) {
+    if (device === local) return 'local';
+    if (device === peer.device_id) return 'peer';
+    const existing = labels.get(device);
+    if (existing) return existing;
+    const next = `source-${labels.size + 1}`;
+    labels.set(device, next);
+    return next;
+  }
+  const known = new Map(members.map(member => [member.device_id, member]));
+  return {
+    member_generation: peer.member_generation,
+    source_confirmations: peer.source_confirmations?.map(({ origin_device_id, held_seq, confirmed_seq }) => {
+      const member = known.get(origin_device_id);
+      return { source: label(origin_device_id), held_seq, confirmed_seq, membership: member?.member_state ?? null,
+        member_generation: member?.member_generation ?? null, join_evidence: member?.join_evidence ?? null };
+    }) ?? null,
+    history_gaps: peer.history_gaps?.map(({ origin_device_id, direction, materialized_seq, available_seq }) =>
+      ({ source: label(origin_device_id), direction, materialized_seq, available_seq })) ?? null,
+    last_exchange: redactedExchange(peer.last_exchange, label),
+  };
+}
+
+function redactedExchange(exchange: BetaPeerExchange | null | undefined, label: (device: string) => string) {
   if (!exchange) return null;
   const { observed_at_ms, sent_facts, received_facts, events_complete, local_projection_complete,
     peer_projection_complete, local_missing_originals, peer_missing_originals } = exchange;
   return { observed_at_ms, sent_facts, received_facts, events_complete, local_projection_complete,
     declined_incoming_count: exchange.declined_incoming?.length,
     declined_outgoing_count: exchange.declined_outgoing?.length,
+    declined_incoming: exchange.declined_incoming?.map(label),
+    declined_outgoing: exchange.declined_outgoing?.map(label),
     peer_projection_complete, local_missing_originals, peer_missing_originals };
 }
