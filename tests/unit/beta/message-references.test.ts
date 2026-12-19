@@ -14,10 +14,19 @@ const EVENT = '22222222-2222-4222-8222-222222222222';
 const OTHER_EVENT = '33333333-3333-4333-8333-333333333333';
 
 describe('Beta message reference protocol', () => {
-  it('round trips only a profile and event identity through an exomind-beta URI', () => {
+  it('recognizes the public scheme with the same strict navigation-only identity', () => {
+    const uri = `exomind://event/${PROFILE}/${EVENT}`;
+    expect(parseBetaMessageReferenceUri(uri)).toEqual({ profileId: PROFILE, eventId: EVENT });
+    expect(extractBetaMessageReferences(uri)).toHaveLength(1);
+    for (const suffix of ['?action=send', '#secret', '/delete', '\n']) {
+      expect(parseBetaMessageReferenceUri(uri + suffix)).toBeNull();
+    }
+  });
+
+  it('round trips only a profile and event identity through the public ExoMind URI', () => {
     const uri = buildBetaMessageReferenceUri({ profileId: PROFILE, eventId: EVENT });
 
-    expect(uri).toBe('exomind-beta://event/' + PROFILE + '/' + EVENT);
+    expect(uri).toBe('exomind://event/' + PROFILE + '/' + EVENT);
     expect(parseBetaMessageReferenceUri(uri)).toEqual({ profileId: PROFILE, eventId: EVENT });
     expect(uri).not.toMatch(/token|invite|secret|quoted|original body/i);
   });
@@ -40,7 +49,7 @@ describe('Beta message reference protocol', () => {
     const original = 'A sentence to remember\nThe supporting detail.';
     const line = buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: EVENT, text: original });
 
-    expect(line).toBe('> 引用：[A sentence to remember](exomind-beta://event/' + PROFILE + '/' + EVENT + ') | The supporting detail.');
+    expect(line).toBe('> 引用：[A sentence to remember](exomind://event/' + PROFILE + '/' + EVENT + ') | The supporting detail.');
     expect(parseBetaMessageReferenceUri(line.match(/\(([^)]+)\)/)?.[1] ?? '')).toEqual({
       profileId: PROFILE,
       eventId: EVENT,
@@ -152,7 +161,7 @@ describe('Beta message reference protocol', () => {
 
     expect(stripBetaMessageReferencesForDisplay(original)).toBe('my note');
     expect(original).toContain('quoted sentence');
-    expect(original).toContain('exomind-beta://event/');
+    expect(original).toContain('exomind://event/');
   });
 
   it('removes leading and trailing blank space left by reference rows without collapsing body paragraphs', () => {

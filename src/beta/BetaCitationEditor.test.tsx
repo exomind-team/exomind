@@ -56,6 +56,40 @@ it('keeps dictation previews transient, replaces hypotheses and undoes the final
 });
 
 describe('BetaCitationEditor', () => {
+  it('preserves a long multiline paste through IME completion and a single undo', () => {
+    const editor = setup('前后');
+    editor.place(1);
+    const paragraph = '今天的记录🙂，保留标点和换行。\n'.repeat(1200);
+    fireEvent.paste(editor.el, { clipboardData: { getData: () => paragraph } });
+    const pasted = `前${paragraph}后`;
+    expect(editor.text()).toBe(pasted);
+    expect(editor.el).toHaveFocus();
+    fireEvent.compositionStart(editor.el);
+    const node = editor.el.firstChild as Text;
+    node.insertData(1 + paragraph.length, '晚饭');
+    editor.place(3 + paragraph.length);
+    fireEvent.input(editor.el, { isComposing: true });
+    fireEvent.compositionEnd(editor.el);
+    expect(editor.text()).toBe(`前${paragraph}晚饭后`);
+    expect(editor.el.firstChild).toBe(node);
+    editor.key('z', { ctrlKey: true });
+    expect(editor.text()).toBe(pasted);
+    editor.key('z', { ctrlKey: true });
+    expect(editor.text()).toBe('前后');
+  });
+
+  it('reports the final IME edit position once even without an intermediate input', () => {
+    const onEditPosition = vi.fn();
+    render(<BetaCitationEditor value="" onChange={() => {}} onEditPosition={onEditPosition}
+      sendMode="enter-send" onSubmit={vi.fn()}/>);
+    const editor = screen.getByRole('textbox');
+    editor.focus();
+    fireEvent.compositionStart(editor);
+    editor.prepend('吃饭');
+    fireEvent.compositionEnd(editor);
+    expect(onEditPosition).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps code literal and refuses a citation that would become a raw URI', () => {
     const editor = setup('`字面量`');
     editor.place(2);

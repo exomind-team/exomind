@@ -397,12 +397,12 @@ const token: AstNode = {
 |---|---|---|---|
 | **回复** | `[回复](exomind-citation://v1/…?kind=reply)` | 某条消息的**一段文字** | 选中文字 → 回复 |
 | **批注** | `[批注](exomind-citation://v1/…?kind=annotation&comment=…)` | 同上 + **你自己的评论** | 选中文字 → 批注 |
-| **引用** | `> 引用：[label](exomind-beta://event/…)` | **整条**消息 | 消息菜单 → 引用 |
+| **引用** | `> 引用：[label](exomind://event/…)` | **整条**消息 | 消息菜单 → 引用 |
 
 **两个问题：**
 
 1. **`kind: 'reply' | 'annotation'` 的区别只有「有没有 comment 字段」**（`citation-markers.ts:34-35`）。位置、范围、来源完全相同。
-2. **两套 URI 并存**：`exomind-citation://v1/` 与 `exomind-beta://event/` 指向同一种东西。`citation-markers.test.ts:53` 里还留着旧语法的兼容用例。
+2. **两套业务 URI 并存**：`exomind-citation://v1/` 与 `exomind://event/` 指向同一种东西；旧的 `exomind-beta://event/` 只作为兼容输入保留。`citation-markers.test.ts:53` 里还留着旧语法的兼容用例。
 
 ### 它们其实是**同一个类型**的三种用法
 

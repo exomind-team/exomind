@@ -1014,7 +1014,7 @@ fn toggle_main_window_from_shortcut(app: &AppHandle) -> Result<(), String> {
     let is_focused = window.is_focused().map_err(|error| error.to_string())?;
 
     if is_visible && !is_minimized && is_focused {
-        window.minimize().map_err(|error| error.to_string())?;
+        window.hide().map_err(|error| error.to_string())?;
         return Ok(());
     }
 

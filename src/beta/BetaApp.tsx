@@ -392,7 +392,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
       </form>
     </div>}>
     {workspace.error && <p role="alert" className="shrink-0 px-5 py-2 text-xs text-destructive">{workspace.error}</p>}
-    {handoff.message&&<div data-testid="beta-deadline-handoff" className="shrink-0 space-y-2 border-b border-border-page px-5 py-3"><p role={handoff.failed?'alert':'status'} className={handoff.failed?'text-xs text-destructive':'text-xs text-secondary'}>{handoff.message}</p>{(handoff.pending||handoff.failed)&&<Button variant="outline" size="sm" disabled={handoff.busy} onClick={handoff.retry}>重试打开提醒</Button>}</div>}
+    {handoff.message&&<div data-testid="beta-deadline-handoff" className="shrink-0 space-y-2 border-b border-border-page px-5 py-3"><p role={handoff.failed?'alert':'status'} className={handoff.failed?'text-xs text-destructive':'text-xs text-secondary'}>{handoff.message}</p>{(handoff.pending||handoff.failed)&&<span className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={handoff.busy} onClick={handoff.retry}>重试打开提醒</Button>{handoff.dismissible&&<Button variant="ghost" size="sm" disabled={handoff.busy} onClick={handoff.dismiss}>本次忽略</Button>}</span>}</div>}
     {loading && <p role="status" className="p-5 text-sm text-muted">正在连接…</p>}
     {error && <div role="alert" className="flex items-center gap-2 px-5 py-3 text-sm text-destructive">{error}
       {!status && <Button variant="outline" onClick={() => setReload(value => value + 1)}>重新连接</Button>}</div>}
@@ -874,6 +874,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       if (idle && event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
         event.preventDefault();
         editor.focus({ preventScroll: true });
+      } else if (idle && !event.ctrlKey && !event.getModifierState('AltGraph')
+          && /^[^\s\p{Cc}\p{Cs}]$/u.test(event.key) && document.getSelection()?.isCollapsed !== false) {
+        if (editor.insertAtCaret(event.key)) event.preventDefault();
       } else if ((idle || event.target === editor.element) && event.ctrlKey && event.shiftKey
           && event.key.toLowerCase() === 't' && focus) {
         event.preventDefault();

@@ -18,7 +18,7 @@ function transport(initial: BetaDeadlineHandoff | null = first) {
 }
 function Harness({ client, open, scope = 'device-a', ready = true }: { client: BetaDeadlineHandoffsClient; open: Open; scope?: string; ready?: boolean }) {
   const view = useBetaDeadlineHandoff(client, scope, ready, open);
-  return <><p role={view.failed ? 'alert' : 'status'}>{view.message}</p><button disabled={view.busy} onClick={view.retry}>retry</button></>;
+  return <><p role={view.failed ? 'alert' : 'status'}>{view.message}</p><button disabled={view.busy} onClick={view.retry}>retry</button>{view.dismissible && <button disabled={view.busy} onClick={view.dismiss}>本次忽略</button>}</>;
 }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 describe('deadline notification handoff delivery and acknowledgement', () => {
@@ -52,6 +52,7 @@ describe('deadline notification handoff delivery and acknowledgement', () => {
     const open=vi.fn<Open>(async()=> 'location opened');render(<Harness client={f.client} open={open}/>);
     await screen.findByText(/系统尚未确认入口已处理/);expect(f.client.acknowledge).toHaveBeenCalledTimes(1);expect(open).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button',{name:'retry'}));await screen.findByText('location opened');expect(f.client.acknowledge).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(1);
   });
   it('explains why retry cannot start while the local profile/workspace is not ready', async () => {
     const f = transport();
@@ -70,6 +71,21 @@ describe('deadline notification handoff delivery and acknowledgement', () => {
     expect(open).toHaveBeenCalledTimes(1);
     expect(f.client.acknowledge).toHaveBeenCalledTimes(1);
     expect(f.client.pending).toHaveBeenCalledTimes(readsBeforeRetry);
+  });
+  it('lets the user ignore a low-value missing-source reminder for this session only', async () => {
+    const f = transport();
+    const open = vi.fn<Open>().mockRejectedValue(new BetaApiError('handoff_missing_profile', 'synthetic-private-path'));
+    render(<Harness client={f.client} open={open}/>);
+    await screen.findByText(/通知对应档案不在本机/);
+    expect(screen.getByRole('button', { name: '本次忽略' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '本次忽略' }));
+    expect(screen.queryByText(/通知对应档案不在本机/)).not.toBeInTheDocument();
+    expect(f.client.acknowledge).not.toHaveBeenCalled();
+
+    await act(async () => { f.tap(second); });
+    expect(screen.queryByText(/通知对应档案不在本机/)).toBeInTheDocument();
+    expect(open).toHaveBeenCalledTimes(2);
   });
   it('validates Native identities and exact ACK responses without parsing an Android URI', async () => {
     let response: unknown = first; const call = vi.fn(async () => response); const client = nativeBetaDeadlineHandoffsClient(call, async () => () => {});

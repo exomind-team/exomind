@@ -47,9 +47,9 @@ interface LocatedReference extends BetaMessageReference {
   removeEnd: number;
 }
 
-const URI_PATTERN = /^exomind-beta:\/\/event\/([^/?#]+)\/([^/?#]+)$/i;
+const URI_PATTERN = /^exomind(?:-beta)?:\/\/event\/([^\s/?#]+)\/([^\s/?#]+)$/i;
 const MARKDOWN_LINK_PATTERN = /\[([^\]]*)\]\(([^)\s]+)\)/gu;
-const RAW_URI_PATTERN = /exomind-beta:\/\/event\/[^\s<>()\]]+/giu;
+const RAW_URI_PATTERN = /exomind(?:-beta)?:\/\/event\/[^\s<>()\]]+/giu;
 const DEFAULT_REFERENCE_LABEL = '消息引用';
 const SUMMARY_MAX_LENGTH = 48;
 const EXCERPT_MAX_LENGTH = 72;
@@ -141,7 +141,7 @@ function textLines(value: string): TextLine[] {
 
 export function buildBetaMessageReferenceUri(identity: BetaMessageReferenceIdentity): string {
   const checked = checkedIdentity(identity);
-  return 'exomind-beta://event/' + encodeURIComponent(checked.profileId) + '/' + encodeURIComponent(checked.eventId);
+  return 'exomind://event/' + encodeURIComponent(checked.profileId) + '/' + encodeURIComponent(checked.eventId);
 }
 
 export function parseBetaMessageReferenceUri(value: string): BetaMessageReferenceIdentity | null {

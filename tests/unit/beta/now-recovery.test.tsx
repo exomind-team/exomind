@@ -47,6 +47,21 @@ it('changes activity without enabling a paused network or creating repeated requ
   expect(call.mock.calls.some(([name]) => name === 'beta_peer_set_enabled' || name === 'beta_peer_sync')).toBe(false);
 });
 
+it('keeps the first idle character exactly once without taking shortcuts or IME input', async () => {
+  const { editor } = await workspace();
+  editor.blur();
+  for (const init of [{ key: 'v', ctrlKey: true }, { key: 'a', isComposing: true },
+    { key: 'Dead' }, { key: 'x', altKey: true }, { key: 'a', keyCode: 229 }]) {
+    expect(fireEvent.keyDown(document.body, init)).toBe(true);
+    expect(editor).not.toHaveFocus();
+  }
+  expect(fireEvent.keyDown(document.body, { key: 'A', shiftKey: true })).toBe(false);
+  expect(editor).toHaveFocus();
+  expect(editor.textContent).toBe('A');
+  fireEvent.keyDown(editor, { key: 'b' });
+  expect(editor.textContent).toBe('A');
+});
+
 it('focuses the actual editor with idle Enter and opens a quick block without submitting', async () => {
   const { editor, client } = await workspace();
   editor.blur();

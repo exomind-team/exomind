@@ -58,7 +58,7 @@ describe('restricted programs with simulated upstreams', () => {
     await answerMentions(responder, { model, allowModel: true });
     expect(model).toHaveBeenCalledExactlyOnceWith({ question: '@助手 请解释', excerpt: 'A 选段' });
     expect(capture).toHaveBeenCalledTimes(1);
-    expect(capture.mock.calls[0][0].text).toContain(`exomind-beta://event/${P}/${R}`);
+    expect(capture.mock.calls[0][0].text).toContain(`exomind://event/${P}/${R}`);
     expect(capture.mock.calls[0][0].text).not.toContain('私密');
     expect(capture.mock.calls[0][0].tags).toEqual([]);
     gateway.revoke(listener);

@@ -3,16 +3,19 @@ import { BetaApiError } from './api-error';
 import { sameDeadlineHandoff, type BetaDeadlineHandoff, type BetaDeadlineHandoffsClient } from './deadline-handoff-client';
 import type { BetaTimeblockClient } from './timeblocks-types';
 
-interface HandoffView { pending: BetaDeadlineHandoff | null; busy: boolean; message: string; failed: boolean }
+interface HandoffView { pending: BetaDeadlineHandoff | null; busy: boolean; message: string; failed: boolean; dismissible: boolean }
 interface HandoffLife {
   active: boolean; revision: number; pending: BetaDeadlineHandoff | null; attempted: string | null; opening: boolean; reading: boolean; again: boolean;
   unsubscribe?: () => void; abort?: AbortController; openedMessage: string;
   refresh(): void; attempt(): void;
 }
 type Open = (handoff: BetaDeadlineHandoff, current: () => boolean, signal: AbortSignal) => Promise<string>;
-const empty: HandoffView = { pending: null, busy: false, message: '', failed: false };
+const empty: HandoffView = { pending: null, busy: false, message: '', failed: false, dismissible: false };
+function failureCode(error: unknown): string {
+  return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : '';
+}
 function failure(error: unknown): string {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : '';
+  const code = failureCode(error);
   switch (code) {
     case 'handoff_missing_profile': return '通知对应档案不在本机；未创建或切换档案，请确认资料已同步后重试';
     case 'handoff_missing_block': return '通知对应时间块暂未在本机已读取记录中找到，请确认资料后重试';
@@ -22,20 +25,28 @@ function failure(error: unknown): string {
     default: return '通知入口尚未完成处理；当前草稿和入口会保留，请重试';
   }
 }
+function canDismiss(error: unknown): boolean {
+  return ['handoff_missing_profile', 'handoff_missing_block', 'handoff_location_pending'].includes(failureCode(error));
+}
 /** Read-only startup/event observation. A tap is already an explicit user
  * request; acknowledging it means navigation only, never a Core command. */
-export function useBetaDeadlineHandoff(client: BetaDeadlineHandoffsClient | null, scope: string, ready: boolean, open: Open): HandoffView & { retry(): void } {
+export function useBetaDeadlineHandoff(client: BetaDeadlineHandoffsClient | null, scope: string, ready: boolean, open: Open): HandoffView & { retry(): void; dismiss(): void } {
   const [view, setView] = useState<HandoffView>(empty); const [subscription, setSubscription] = useState(0);
-  const active = useRef<HandoffLife | null>(null); const latest = useRef({ ready, open }); latest.current = { ready, open };
+  const active = useRef<HandoffLife | null>(null); const ignored = useRef<BetaDeadlineHandoff | null>(null); const latest = useRef({ ready, open }); latest.current = { ready, open };
   useEffect(() => {
+    ignored.current = null;
     setView(empty);
     if (!client || !scope) { active.current = null; return; }
     const life: HandoffLife = { active: true, revision: 0, pending: null, attempted: null, opening: false, reading: false, again: false, openedMessage: '', refresh: () => {}, attempt: () => {} };
     active.current = life;
     const live = () => life.active && active.current === life;
+    let opened: BetaDeadlineHandoff | null = null;
     const replace = (pending: BetaDeadlineHandoff | null) => {
-      life.pending = pending;
-      setView({ pending, busy: false, failed: false, message: pending ? '收到时间块提醒，正在准备打开来源档案…' : life.openedMessage });
+      if (!pending || !sameDeadlineHandoff(opened, pending)) opened = null;
+      if (pending && !sameDeadlineHandoff(ignored.current, pending)) ignored.current = null;
+      const visible = pending && !sameDeadlineHandoff(ignored.current, pending) ? pending : null;
+      life.pending = visible;
+      setView({ pending: visible, busy: false, failed: false, dismissible: false, message: visible ? '收到时间块提醒，正在准备打开来源档案…' : life.openedMessage });
     };
     life.attempt = () => {
       const target = life.pending;
@@ -43,13 +54,17 @@ export function useBetaDeadlineHandoff(client: BetaDeadlineHandoffsClient | null
       life.opening = true; life.attempted = target.handoff_id; const revision = life.revision;
       const abort = new AbortController(); life.abort = abort;
       const current = () => live() && !abort.signal.aborted && revision === life.revision && sameDeadlineHandoff(life.pending, target);
-      setView({ pending: target, busy: true, failed: false, message: '正在暂存当前草稿并打开提醒来源…' });
+      setView({ pending: target, busy: true, failed: false, dismissible: false, message: '正在暂存当前草稿并打开提醒来源…' });
       void (async () => {
         try {
           const before = await client.pending(); if (!current()) return;
           if (!sameDeadlineHandoff(before, target)) { ++life.revision; life.attempted = null; replace(before); return; }
-          const message = await latest.current.open(target, current, abort.signal); if (!current()) return;
-          life.openedMessage = message;
+          if (!sameDeadlineHandoff(opened, target)) {
+            const message = await latest.current.open(target, current, abort.signal);
+            if (!current()) return;
+            opened = target;
+            life.openedMessage = message;
+          }
           const beforeAck = await client.pending(); if (!current()) return;
           if (!sameDeadlineHandoff(beforeAck, target)) { ++life.revision; life.attempted = null; replace(beforeAck); return; }
           const acknowledged = await client.acknowledge(target.handoff_id); if (!current()) return;
@@ -58,9 +73,10 @@ export function useBetaDeadlineHandoff(client: BetaDeadlineHandoffsClient | null
             if (sameDeadlineHandoff(replacement, target)) throw new BetaApiError('deadline_handoff_unconfirmed', '通知入口尚未确认');
             ++life.revision; life.attempted = null; replace(replacement); return;
           }
-          life.pending = null; setView({ pending: null, busy: false, failed: false, message });
+          opened = null;
+          life.pending = null; setView({ pending: null, busy: false, failed: false, dismissible: false, message: life.openedMessage });
         } catch (error) {
-          if (current()) setView({ pending: target, busy: false, failed: true, message: failure(error) });
+          if (current()) setView({ pending: target, busy: false, failed: true, dismissible: canDismiss(error), message: failure(error) });
         } finally {
           life.opening = false; if (life.abort === abort) life.abort = undefined;
           if (live()) life.attempt();
@@ -76,7 +92,7 @@ export function useBetaDeadlineHandoff(client: BetaDeadlineHandoffsClient | null
         if (revision !== life.revision) { life.again = true; return; }
         read = true; replace(pending);
       }).catch(error => {
-        if (live() && revision === life.revision) setView({ pending: life.pending, busy: false, failed: true, message: failure(error) });
+        if (live() && revision === life.revision) setView({ pending: life.pending, busy: false, failed: true, dismissible: canDismiss(error), message: failure(error) });
       }).finally(() => {
         life.reading = false;
         if (!live()) return;
@@ -87,7 +103,7 @@ export function useBetaDeadlineHandoff(client: BetaDeadlineHandoffsClient | null
     // opener immediately, even while the latest pending read is still queued.
     void Promise.resolve().then(() => client.subscribe(() => { if (live()) { ++life.revision; life.abort?.abort(); life.refresh(); } })).then(unsubscribe => {
       if (!live()) { unsubscribe(); return; } life.unsubscribe = unsubscribe; life.refresh();
-    }).catch(error => { if (live()) setView({ pending: null, busy: false, failed: true, message: failure(error) }); });
+    }).catch(error => { if (live()) setView({ pending: null, busy: false, failed: true, dismissible: canDismiss(error), message: failure(error) }); });
     return () => { life.active = false; ++life.revision; life.abort?.abort(); life.unsubscribe?.(); };
   }, [client, scope, subscription]);
   useEffect(() => { if (ready) active.current?.attempt(); }, [ready]);
@@ -98,7 +114,7 @@ export function useBetaDeadlineHandoff(client: BetaDeadlineHandoffsClient | null
       pending: life.pending,
       busy: true,
       failed: false,
-      message: '正在重新打开提醒并确认入口…',
+      message: '正在重新打开提醒并确认入口…', dismissible: false,
     });
     if (!latest.current.ready) {
       setView({
@@ -108,11 +124,21 @@ export function useBetaDeadlineHandoff(client: BetaDeadlineHandoffsClient | null
         message: life.pending
           ? '本机连接或档案切换尚未就绪，提醒入口仍保留。请先完成当前恢复操作，再重试。'
           : '本机连接或档案切换尚未就绪，暂不能确认提醒入口。请先恢复连接后重新读取。',
+        dismissible: false,
       });
       return;
     }
     if (!life.unsubscribe) { setSubscription(value => value + 1); return; }
     ++life.revision; life.abort?.abort(); life.attempted = null; life.refresh();
+  }, dismiss() {
+    const life = active.current;
+    if (!life?.active || !life.pending) return;
+    ignored.current = life.pending;
+    ++life.revision;
+    life.abort?.abort();
+    life.attempted = null;
+    life.pending = null;
+    setView(empty);
   } };
 }
 

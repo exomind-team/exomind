@@ -321,8 +321,9 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
       const text = inspectEditor(el).text;
       const next = selection();
       composition.current = null;
+      const publishedDuringComposition = model.current === text;
       if (apply(text, next, false) && previous.text !== text) {
-        latest.current.onEditPosition?.(text, next.start);
+        if (publishedDuringComposition) latest.current.onEditPosition?.(text, next.start);
         remember(history.current.undo, previous); history.current.redo = [];
       }
     }}
