@@ -26,7 +26,20 @@ struct SavedPreferences {
     version: u8,
     shortcut: Option<String>,
     quick_focus: bool,
+    #[serde(
+        default = "default_hide_to_tray",
+        skip_serializing_if = "is_default_hide_to_tray"
+    )]
+    shortcut_hide_to_tray: bool,
     customized: bool,
+}
+
+fn default_hide_to_tray() -> bool {
+    true
+}
+
+fn is_default_hide_to_tray(value: &bool) -> bool {
+    *value == default_hide_to_tray()
 }
 
 impl Default for SavedPreferences {
@@ -35,6 +48,7 @@ impl Default for SavedPreferences {
             version: 1,
             shortcut: Some(DEFAULT_SHORTCUTS[0].into()),
             quick_focus: true,
+            shortcut_hide_to_tray: default_hide_to_tray(),
             customized: false,
         }
     }
@@ -51,6 +65,8 @@ pub(super) struct DesktopPreferences {
     path: PathBuf,
     state: Mutex<PreferencesState>,
     quick_focus: AtomicBool,
+    shortcut_hide_to_tray: AtomicBool,
+    pub(super) tray_ready: AtomicBool,
     pressed: AtomicBool,
     activation_pending: AtomicBool,
 }
@@ -61,6 +77,8 @@ pub(super) struct DesktopPreferencesInfo {
     pub(super) registered_shortcut: Option<String>,
     registered_shortcuts: Vec<String>,
     quick_focus: bool,
+    shortcut_hide_to_tray: bool,
+    tray_ready: bool,
     error: Option<String>,
 }
 
@@ -131,6 +149,8 @@ impl DesktopPreferences {
         Self {
             path,
             quick_focus: AtomicBool::new(saved.quick_focus),
+            shortcut_hide_to_tray: AtomicBool::new(saved.shortcut_hide_to_tray),
+            tray_ready: AtomicBool::new(false),
             state: Mutex::new(PreferencesState {
                 saved,
                 owned: BTreeSet::new(),
@@ -142,7 +162,7 @@ impl DesktopPreferences {
         }
     }
 
-    fn info(state: &PreferencesState) -> DesktopPreferencesInfo {
+    fn info(&self, state: &PreferencesState) -> DesktopPreferencesInfo {
         DesktopPreferencesInfo {
             shortcut: state.saved.shortcut.clone(),
             registered_shortcut: if state.owned.len() == 1 {
@@ -152,6 +172,8 @@ impl DesktopPreferences {
             },
             registered_shortcuts: state.owned.iter().cloned().collect(),
             quick_focus: state.saved.quick_focus,
+            shortcut_hide_to_tray: state.saved.shortcut_hide_to_tray,
+            tray_ready: self.tray_ready.load(Ordering::Acquire),
             error: state.error.clone(),
         }
     }
@@ -159,7 +181,7 @@ impl DesktopPreferences {
     pub(super) fn snapshot(&self) -> Result<DesktopPreferencesInfo, Failure> {
         self.state
             .lock()
-            .map(|state| Self::info(&state))
+            .map(|state| self.info(&state))
             .map_err(|_| unavailable())
     }
 
@@ -330,10 +352,14 @@ impl DesktopPreferences {
         state.unreadable = false;
         state.error = None;
         self.pressed.store(false, Ordering::Release);
-        Ok(Self::info(&state))
+        Ok(self.info(&state))
     }
 
-    fn set_quick_focus(&self, enabled: bool) -> Result<DesktopPreferencesInfo, Failure> {
+    fn set_toggle(
+        &self,
+        toggle: DesktopToggle,
+        enabled: bool,
+    ) -> Result<DesktopPreferencesInfo, Failure> {
         let mut state = self.state.lock().map_err(|_| unavailable())?;
         if state.unreadable {
             return Err(failure(
@@ -341,15 +367,46 @@ impl DesktopPreferences {
                 "请先重新选择唤起快捷键，再保存其他桌面设置",
             ));
         }
-        let updated = SavedPreferences {
-            quick_focus: enabled,
-            ..state.saved.clone()
+        let mut updated = state.saved.clone();
+        let live = match toggle {
+            DesktopToggle::QuickFocus => {
+                updated.quick_focus = enabled;
+                &self.quick_focus
+            }
+            DesktopToggle::ShortcutHideToTray => {
+                updated.shortcut_hide_to_tray = enabled;
+                &self.shortcut_hide_to_tray
+            }
         };
         self.persist(&updated)?;
         state.saved = updated;
-        self.quick_focus.store(enabled, Ordering::Release);
-        Ok(Self::info(&state))
+        live.store(enabled, Ordering::Release);
+        Ok(self.info(&state))
     }
+
+    fn shortcut_action(&self, visible: bool, minimized: bool, focused: bool) -> ShortcutAction {
+        if !visible || minimized || !focused {
+            ShortcutAction::Restore
+        } else if self.tray_ready.load(Ordering::Acquire)
+            && self.shortcut_hide_to_tray.load(Ordering::Acquire)
+        {
+            ShortcutAction::Hide
+        } else {
+            ShortcutAction::Minimize
+        }
+    }
+}
+
+enum DesktopToggle {
+    QuickFocus,
+    ShortcutHideToTray,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShortcutAction {
+    Restore,
+    Hide,
+    Minimize,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -405,12 +462,14 @@ fn activate(app: &AppHandle, state: &NativeState, event: ShortcutEvent) {
         let Some(window) = app.get_webview_window("main") else {
             return Ok(());
         };
-        if window.is_visible()? && !window.is_minimized()? && window.is_focused()? {
-            return window.minimize();
+        let visible = window.is_visible()?;
+        let minimized = window.is_minimized()?;
+        let focused = main_window_focused(&window)?;
+        match settings.shortcut_action(visible, minimized, focused) {
+            ShortcutAction::Hide => return window.hide(),
+            ShortcutAction::Minimize => return window.minimize(),
+            ShortcutAction::Restore => crate::system_tray::restore_main_window(&window)?,
         }
-        window.show()?;
-        window.unminimize()?;
-        window.set_focus()?;
         settings.activation_pending.store(true, Ordering::Release);
         #[derive(Clone, Serialize)]
         struct Activation {
@@ -425,6 +484,20 @@ fn activate(app: &AppHandle, state: &NativeState, event: ShortcutEvent) {
     })();
     if result.is_err() {
         log::warn!("Beta main window shortcut activation was not completed");
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn main_window_focused(window: &WebviewWindow) -> tauri::Result<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+        Ok(window.hwnd()?.0 == unsafe { GetForegroundWindow().0 })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window.is_focused()
     }
 }
 
@@ -472,6 +545,24 @@ pub(super) async fn beta_set_desktop_quick_focus(
     state: State<'_, Arc<NativeState>>,
     enabled: bool,
 ) -> Result<DesktopPreferencesInfo, Failure> {
+    set_desktop_toggle(window, state, DesktopToggle::QuickFocus, enabled).await
+}
+
+#[tauri::command]
+pub(super) async fn beta_set_desktop_shortcut_hide_to_tray(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    enabled: bool,
+) -> Result<DesktopPreferencesInfo, Failure> {
+    set_desktop_toggle(window, state, DesktopToggle::ShortcutHideToTray, enabled).await
+}
+
+async fn set_desktop_toggle(
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+    toggle: DesktopToggle,
+    enabled: bool,
+) -> Result<DesktopPreferencesInfo, Failure> {
     trusted_window(&window, state.inner())?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -480,14 +571,14 @@ pub(super) async fn beta_set_desktop_quick_focus(
             if state.closing.load(Ordering::Acquire) {
                 return Err(unavailable());
             }
-            state.desktop_preferences.set_quick_focus(enabled)
+            state.desktop_preferences.set_toggle(toggle, enabled)
         })
         .await
         .map_err(|_| unavailable())?;
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = enabled;
+        let _ = (toggle, enabled);
         Err(unsupported())
     }
 }
@@ -502,4 +593,70 @@ pub(super) fn beta_take_desktop_activation(
         .desktop_preferences
         .activation_pending
         .swap(false, Ordering::AcqRel))
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_raises_unfocused_main_before_hiding_focused_main() {
+        let root = tempfile::tempdir().unwrap();
+        let preferences = DesktopPreferences::open(root.path());
+        assert!(preferences.snapshot().unwrap().shortcut_hide_to_tray);
+        assert_eq!(
+            preferences.shortcut_action(true, false, true),
+            ShortcutAction::Minimize
+        );
+        preferences.tray_ready.store(true, Ordering::Release);
+        assert_eq!(preferences.shortcut_action(true, false, true), ShortcutAction::Hide);
+        for (visible, minimized, focused) in [
+            (true, false, false),
+            (false, false, false),
+            (false, true, false),
+            (true, true, true),
+        ] {
+            assert_eq!(
+                preferences.shortcut_action(visible, minimized, focused),
+                ShortcutAction::Restore
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_shortcut_survives_mode_changes_and_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(exomind_beta_host::DESKTOP_PREFERENCES_FILE);
+        let original = br#"{"version":1,"shortcut":"control+alt+KeyE","quick_focus":false,"customized":true}"#;
+        fs::write(&path, original).unwrap();
+        let preferences = DesktopPreferences::open(root.path());
+        assert!(preferences.snapshot().unwrap().shortcut_hide_to_tray);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let saved = preferences.set_toggle(DesktopToggle::ShortcutHideToTray, false).unwrap();
+        assert!(!saved.quick_focus && !saved.shortcut_hide_to_tray);
+        preferences.set_toggle(DesktopToggle::QuickFocus, true).unwrap();
+        let reopened = DesktopPreferences::open(root.path());
+        reopened.tray_ready.store(true, Ordering::Release);
+        let status = reopened.snapshot().unwrap();
+        assert!(status.quick_focus && status.tray_ready && !status.shortcut_hide_to_tray);
+        assert_eq!(status.shortcut.as_deref(), Some("control+alt+KeyE"));
+        assert_eq!(reopened.shortcut_action(true, false, true), ShortcutAction::Minimize);
+        assert_eq!(reopened.shortcut_action(true, true, true), ShortcutAction::Restore);
+        reopened.set_toggle(DesktopToggle::ShortcutHideToTray, true).unwrap();
+        assert_eq!(reopened.shortcut_action(true, false, true), ShortcutAction::Hide);
+        let restored: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(restored["customized"], true);
+        assert!(restored.get("shortcut_hide_to_tray").is_none());
+    }
+
+    #[test]
+    fn failed_preference_save_does_not_change_the_active_shortcut() {
+        let root = tempfile::tempdir().unwrap();
+        let preferences = DesktopPreferences::open(root.path());
+        preferences.tray_ready.store(true, Ordering::Release);
+        fs::create_dir(&preferences.path).unwrap();
+        assert!(preferences.set_toggle(DesktopToggle::ShortcutHideToTray, false).is_err());
+        assert!(preferences.snapshot().unwrap().shortcut_hide_to_tray);
+        assert_eq!(preferences.shortcut_action(true, false, true), ShortcutAction::Hide);
+    }
 }

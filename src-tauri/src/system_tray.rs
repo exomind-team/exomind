@@ -1,7 +1,7 @@
 use std::io;
 
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
 const SHOW_MAIN_ITEM_ID: &str = "system-tray-show-main";
@@ -57,6 +57,7 @@ pub(crate) fn install_with_exit_handler(
                 event,
                 TrayIconEvent::Click {
                     button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
                     ..
                 }
             ) {
@@ -78,17 +79,19 @@ struct SystemTrayState {
     _icon: TrayIcon,
 }
 
+pub(crate) fn restore_main_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    window.show()?;
+    window.unminimize()?;
+    window.set_focus()
+}
+
 fn show_main_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         log::warn!("cannot show the main window from the system tray: window is missing");
         return;
     };
 
-    if let Err(error) = window
-        .unminimize()
-        .and_then(|()| window.show())
-        .and_then(|()| window.set_focus())
-    {
+    if let Err(error) = restore_main_window(&window) {
         log::warn!("failed to show the main window from the system tray: {error}");
     }
 }

@@ -7,6 +7,8 @@ export interface BetaDesktopPreferences {
   registered_shortcut: string | null;
   registered_shortcuts: string[];
   quick_focus: boolean;
+  shortcut_hide_to_tray: boolean;
+  tray_ready: boolean;
   error: string | null;
 }
 function validate(value: unknown): BetaDesktopPreferences {
@@ -15,7 +17,8 @@ function validate(value: unknown): BetaDesktopPreferences {
   for (const key of ['shortcut', 'registered_shortcut', 'error']) {
     if (item[key] !== null && typeof item[key] !== 'string') throw invalid();
   }
-  if (typeof item.quick_focus !== 'boolean' || !Array.isArray(item.registered_shortcuts)
+  if (typeof item.quick_focus !== 'boolean' || typeof item.shortcut_hide_to_tray !== 'boolean'
+    || typeof item.tray_ready !== 'boolean' || !Array.isArray(item.registered_shortcuts)
     || item.registered_shortcuts.some(key => typeof key !== 'string')) throw invalid();
   return item as unknown as BetaDesktopPreferences;
 }
@@ -55,5 +58,6 @@ class DesktopPreferences {
   refresh = () => this.call('beta_desktop_preferences');
   setShortcut = (shortcut: string | null) => this.call('beta_set_desktop_shortcut', { shortcut }, true);
   setQuickFocus = (enabled: boolean) => this.call('beta_set_desktop_quick_focus', { enabled }, true);
+  setShortcutHideToTray = (enabled: boolean) => this.call('beta_set_desktop_shortcut_hide_to_tray', { enabled }, true);
 }
 export const betaDesktopPreferences = new DesktopPreferences();

@@ -402,7 +402,6 @@ struct NativeState {
     listener_failed: AtomicBool,
     closing: AtomicBool,
     exit_ready: AtomicBool,
-    desktop_tray_ready: AtomicBool,
     desktop_preferences: desktop_settings::DesktopPreferences,
     overlay: Mutex<overlay::Broker>,
     overlay_window_creation: Mutex<()>,
@@ -436,7 +435,6 @@ impl NativeState {
             listener_failed: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             exit_ready: AtomicBool::new(false),
-            desktop_tray_ready: AtomicBool::new(false),
             desktop_preferences: desktop_settings::DesktopPreferences::open(root),
             overlay: Mutex::new(overlay::Broker::default()),
             overlay_window_creation: Mutex::new(()),
@@ -1190,7 +1188,7 @@ async fn beta_desktop_status(
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         Ok(DesktopInfo {
-            close_to_tray: state.desktop_tray_ready.load(Ordering::Acquire),
+            close_to_tray: state.desktop_preferences.tray_ready.load(Ordering::Acquire),
             shortcut: state.desktop_preferences.snapshot()?.registered_shortcut,
         })
     })
@@ -1472,7 +1470,9 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             {
                 if crate::system_tray::install_with_exit_handler(app.handle(), request_exit).is_ok()
                 {
-                    state.desktop_tray_ready.store(true, Ordering::Release);
+                    state.desktop_preferences.tray_ready.store(true, Ordering::Release);
+                } else {
+                    log::warn!("Beta system tray unavailable; main shortcut will minimize instead of hiding");
                 }
                 state.desktop_preferences.start(app.handle(), &state);
                 let quick_exit_shortcut_state = app.state::<QuickExitShortcutState>();
@@ -1684,6 +1684,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             desktop_settings::beta_desktop_preferences,
             desktop_settings::beta_set_desktop_shortcut,
             desktop_settings::beta_set_desktop_quick_focus,
+            desktop_settings::beta_set_desktop_shortcut_hide_to_tray,
             desktop_settings::beta_take_desktop_activation,
             beta_begin_stage,
             beta_stage_status,
@@ -1723,7 +1724,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
                 if !state.exit_ready.load(Ordering::Acquire) {
                     api.prevent_close();
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                    if state.desktop_tray_ready.load(Ordering::Acquire)
+                    if state.desktop_preferences.tray_ready.load(Ordering::Acquire)
                         && !state.closing.load(Ordering::Acquire)
                     {
                         let _ = window.hide();

@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import type { SettingsItem } from '@/ui/app/config/settings/settings-types';
 
 const aliases: Record<string, string> = {
+  'beta-shortcut-hide-to-tray': '主窗口 显示 隐藏 最小化 任务栏 Alt+Tab hide',
   'beta-composer-shortcut': '输入 图片 照片 文件',
   'beta-member-labels': '档案 署名 作者 身份 人员 共享',
   'beta-dictation-mode': '听写 语音转文字 听写语言 ASR 识别 麦克风 离线 系统服务 火山引擎 停顿 时长 时限 授权 快捷键',

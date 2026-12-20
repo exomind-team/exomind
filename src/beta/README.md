@@ -79,9 +79,12 @@ Alpha 组件承担呈现，复用视觉资产不意味着继承旧 Runtime 的�
 | 原件本机释放与跟进 | Host/Core lifecycle、Native lifecycle command、附件卡管理面板 | 释放只作用于本机；其他设备必须显式选择，接收端查看请求后仍由本机 Human 决定是否释放 |
 | 反馈与快捷键 | `BetaFocusTimer`、`BetaOverlayPage`、共享反馈Dialog | 固定 Ctrl/Cmd+Enter；草稿 ACK 前快速提交；IME 不误发；编辑不冒充提交忙 |
 | 设置/外观 | Beta adapter + 共享组件/settings primitives | 先复用展示与语义 token，Alpha/Beta 状态仍隔离 |
+| 桌面主窗显隐 | `settings-registry.tsx` → `desktop-preferences.ts` → `beta_native_settings.rs` 的 `register` / `activate` | 设置 → 输入 → 快捷键隐藏到托盘。旧配置默认开启，不重绑快捷键；主窗失焦时先置前并聚焦，已有焦点时才隐藏，再按原位恢复。关闭此项或托盘未就绪时最小化。托盘显示和关闭按钮独立，不影响专注浮窗。 |
 | 跨窗口宽度与日用接续 | `BetaAppShell` 决定侧栏/顶栏，`BetaApp` 保持同一编辑器和草稿控制器 | [往返操作](../../tests/visual/timer-quick-start.spec.ts) · [入口、动作与反馈反例](../../docs/development/beta-ui-user-requirements.md#把设计要求验到用户最后一步) |
 | 反馈结果待查 | `feedback-request` 核对请求的块，`BetaFeedbackRecovery` 展示 journal 中对应命令，`timeblocks-controller` 用原 ID 查证 | [计时卡](../../tests/unit/beta/timer-dock-feedback.test.tsx) · [详情与提醒](../../tests/unit/beta/feedback-recovery.test.tsx) |
 | Android 生成物 | 对应 plugin crate + `beta-android-prepare.ts` | 修改维护源，fresh 构建后核最终 APK；真机外观另验 |
+
+主窗快捷键的原生回归筛选 `beta_native::desktop_settings::tests`，不是旧版 `commands::shortcut_commands`。设置搜索和写入失败回读见 `tests/unit/beta/desktop-shortcut.test.tsx`。Windows 以系统前台 HWND 判定主窗焦点；其他平台沿用窗口焦点接口。隔离验收前确认桌面已解锁，核实实际登记键和托盘就绪，失焦时先按键并确认窗口置前获得焦点，再按键检查同一主窗 `IsWindowVisible=false` 且 `IsIconic=false`，而非只看截图。再次按键要恢复并聚焦，手动最小化后也能恢复。关闭开关后验证最小化、重启保持，再开启后恢复隐藏。若要退回不认识新字段的旧版，先打开此开关并确认保存，以旧格式保留原组合键。
 
 上表是找入口，不是自动选出的全量测试清单。CodeGraph 先用于定位；未覆盖或与当前源码冲突时
 回查当前装配。调用图索引不是执行/可达性证明。

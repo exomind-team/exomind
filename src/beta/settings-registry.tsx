@@ -195,6 +195,10 @@ const subscribeDesktopAdaptive = (listener: (value: boolean) => void) => subscri
 const subscribeOverlay = (listener: (value: boolean) => void) => subscribeBetaDisplayPreference(() => listener(getBetaOverlayEnabled()));
 const subscribeShortcut = (listener: (value: string) => void) => betaDesktopPreferences.subscribe(() => { const value = betaDesktopPreferences.get(); if (value) listener(value.shortcut ?? ''); });
 const subscribeQuickFocus = (listener: (value: boolean) => void) => betaDesktopPreferences.subscribe(() => { const value = betaDesktopPreferences.get(); if (value) listener(value.quick_focus); });
+const subscribeShortcutHideToTray = (listener: (value: boolean) => void) => betaDesktopPreferences.subscribe(() => {
+  const value = betaDesktopPreferences.get();
+  if (value) listener(value.shortcut_hide_to_tray);
+});
 
 /** Same SettingsItem contract and renderer as Alpha. Beta bindings own only
  * persistence/platform differences; no legacy Runtime or profile is opened. */
@@ -313,6 +317,15 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
         subscribe: subscribeShortcut,
         validate: value => value.trim().length > 128 ? '快捷键过长，请使用组合键表示' : null,
         errorMessagePrefix: '快捷键未能应用',
+      }, {
+        id: 'beta-shortcut-hide-to-tray', label: '快捷键隐藏到托盘', icon: Monitor, category: 'input', type: 'boolean',
+        controlTestId: 'beta-shortcut-hide-to-tray-switch',
+        description: desktop.tray_ready
+          ? '主窗口失焦时先显示并聚焦；已有焦点时才隐藏到托盘。关闭此项后，已有焦点时改为最小化。'
+          : '系统托盘未就绪，主窗口已有焦点时将改为最小化。偏好仍会保留，重启外心后可再检查。',
+        get: () => betaDesktopPreferences.get()?.shortcut_hide_to_tray ?? desktop.shortcut_hide_to_tray,
+        set: async enabled => (await betaDesktopPreferences.setShortcutHideToTray(enabled)).shortcut_hide_to_tray,
+        subscribe: subscribeShortcutHideToTray, errorMessagePrefix: '快捷键隐藏方式未能保存',
       }, {
         ...PORTABLE_SETTINGS.quickFocus, type: 'boolean',
         controlTestId: 'new-settings-main-window-shortcut-quick-focus-switch',
