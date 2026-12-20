@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>离线混合输入 · 外心实验</title>
+<style>
+  :root{font:16px/1.6 system-ui,sans-serif;color-scheme:light dark}
+  body{max-width:45rem;margin:2rem auto;padding:0 1rem}h1,h2{line-height:1.3}
+  h2{font-size:1.1rem}section{margin:1.2rem 0;padding:1rem;border:1px solid GrayText;border-radius:.6rem}
+  button,textarea,select{font:inherit}button,select{margin:.2rem .2rem .2rem 0;padding:.3rem .65rem}
+  textarea{box-sizing:border-box;width:100%;min-height:6rem}output,li{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<main>
+  <h1>离线混合输入</h1>
+  <p>本页不连接档案，不上传音频，不保存记录。默认演练不使用麦克风；本机识别仅使用已安装的中文语言包，不下载、不回退到云端。</p>
+  <section aria-labelledby="voice"><h2 id="voice">1 · 语音预览</h2>
+    <label>来源 <select id="source"><option value="fixture">合成演练（无麦克风）</option><option value="local">本机中文识别</option></select></label>
+    <div><button id="start">开始 / 续说</button><button id="pause" disabled>暂停并键入</button><button id="discard" disabled>撤回当前语音</button></div>
+    <div id="fixture"><button id="partial" disabled>模拟预览</button><button id="finalize" disabled>模拟定稿</button><button id="late" disabled>模拟迟到结果</button></div>
+    <p role="status" id="status">就绪</p><output id="preview" aria-label="尚未确认的文字"></output>
+  </section>
+  <section><h2><label for="draft">2 · 未发送草稿</label></h2>
+    <textarea id="draft" placeholder="在这里键入，或先定位光标再开始口述"></textarea>
+    <p>语音定稿插入开始口述时的选区；暂停保留可见预览。暂停时可键入专名，回车续说，不发送。输入法选词优先。</p>
+    <button id="undo" disabled>撤销上次编辑</button><button id="send" disabled>发送到本页</button>
+  </section>
+  <section><h2>3 · 本页已发送</h2><ol id="sent"></ol></section>
+</main>
+<script>
+(() => {
+  'use strict';
+  const byId = id => document.getElementById(id);
+  const draft = byId('draft'), source = byId('source'), preview = byId('preview');
+  const history = [];
+  let active = null, previous = null, paused = false, beforeEdit = null;
+  function snapshot() { return [draft.value, draft.selectionStart, draft.selectionEnd]; }
+  function remember(state) { history.push(state); if (history.length > 64) history.shift(); }
+  function controls() {
+    byId('start').disabled = source.disabled = !!active;
+    byId('pause').disabled = byId('discard').disabled = !active;
+    byId('fixture').hidden = source.value !== 'fixture';
+    byId('partial').disabled = byId('finalize').disabled = !active;
+    byId('late').disabled = !previous;
+    byId('undo').disabled = !history.length || !!active;
+    byId('send').disabled = !draft.value.trim() || !!active;
+  }
+  function close(message, allowResume) {
+    const session = active;
+    active = null; paused = allowResume;
+    if (session) {
+      previous = session;
+      if (session.recognizer) session.recognizer.abort();
+    }
+    preview.textContent = ''; byId('status').textContent = message; controls();
+  }
+  function insert(session, text) {
+    if (!text || active !== session) return;
+    remember(snapshot());
+    draft.setRangeText(text, session.start, session.end, 'end');
+    session.start = session.end = draft.selectionEnd;
+  }
+  function result(session, text, final) {
+    if (active !== session) return;
+    if (final) { insert(session, text); preview.textContent = ''; }
+    else preview.textContent = text;
+    controls();
+  }
+  async function start() {
+    if (active) return;
+    const session = { start: draft.selectionStart, end: draft.selectionEnd };
+    paused = false; active = session; controls();
+    if (source.value === 'fixture') { byId('status').textContent = '演练中 · 不录音'; return; }
+    byId('status').textContent = '正在检查本机识别能力…';
+    try {
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!Recognition || typeof Recognition.available !== 'function' ||
+          !('processLocally' in Recognition.prototype) ||
+          await Recognition.available({ langs: ['zh-CN'], processLocally: true }) !== 'available') {
+        throw new Error();
+      }
+      if (session !== active) return;
+      const recognizer = new Recognition();
+      recognizer.processLocally = true;
+      if (recognizer.processLocally !== true) throw new Error();
+      session.recognizer = recognizer; recognizer.lang = 'zh-CN';
+      recognizer.continuous = true; recognizer.interimResults = true;
+      let committed = 0;
+      recognizer.onresult = event => {
+        if (session !== active) return;
+        let interim = '';
+        for (let index = committed; index < event.results.length; index++) {
+          const entry = event.results[index];
+          if (entry.isFinal) { result(session, entry[0].transcript, true); committed = index + 1; }
+          else interim += entry[0].transcript;
+        }
+        result(session, interim, false);
+      };
+      recognizer.onerror = () => { if (session === active) close('本机识别失败，已停止；未切换到云服务。', true); };
+      recognizer.onend = () => { if (session === active) pause(); };
+      recognizer.start(); byId('status').textContent = '本机识别中';
+    } catch { if (session === active) close('本机识别不可用或未获允许。可改选合成演练。', false); }
+  }
+  function pause() {
+    if (!active) return;
+    insert(active, preview.textContent);
+    close('已暂停 · 可键入，回车续说', true); draft.focus();
+  }
+  byId('start').onclick = start; byId('pause').onclick = pause;
+  byId('discard').onclick = () => close('已撤回未定稿的语音', true);
+  byId('partial').onclick = () => result(active, '今天的计划', false);
+  byId('finalize').onclick = () => result(active, '今天的计划。', true);
+  byId('late').onclick = () => result(previous, '迟到的旧片段', true);
+  source.onchange = controls;
+  draft.onbeforeinput = () => { if (active) pause(); beforeEdit = snapshot(); };
+  draft.oninput = () => { if (beforeEdit) remember(beforeEdit); beforeEdit = null; controls(); };
+  draft.onkeydown = event => {
+    if (paused && event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 &&
+        !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault(); if (!event.repeat) start();
+    }
+  };
+  byId('undo').onclick = () => {
+    const [value, start, end] = history.pop();
+    draft.value = value; draft.focus(); draft.setSelectionRange(start, end); controls();
+  };
+  byId('send').onclick = () => {
+    if (active || !draft.value.trim()) return;
+    const row = document.createElement('li'); row.textContent = draft.value;
+    byId('sent').append(row); draft.value = ''; history.length = 0; paused = false; controls();
+  };
+  window.addEventListener('pagehide', () => close('已停止', false));
+  controls();
+})();
+</script>
+</html>
