@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { ListTodo, Plus, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getTaskService, type TaskService } from '@/lib/services/task.service';
-import type { TaskNode } from '@/lib/types/task';
+import { buildTaskGraph } from '@/lib/task/task-dag-graph';
+import type { TaskNode, TaskStatus } from '@/lib/types/task';
 
-export type BetaTaskPanelService = Pick<TaskService, 'listTasks' | 'createTask' | 'onTaskChange'>;
+export type BetaTaskPanelService = Pick<TaskService, 'listTasks' | 'createTask' | 'transitionTask' | 'cancelTask' | 'onTaskChange'>;
 
 const STATUS_LABEL: Record<TaskNode['status'], string> = {
   pending: '待办',
@@ -31,12 +32,20 @@ function taskMeta(task: TaskNode): string {
   return parts.join(' · ');
 }
 
+function transitionLabel(status: TaskStatus): string | null {
+  if (status === 'pending') return '开始';
+  if (status === 'in_progress') return '挂起';
+  if (status === 'suspended') return '继续';
+  return null;
+}
+
 export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
   const taskService = useMemo(() => service ?? getTaskService(), [service]);
   const [tasks, setTasks] = useState<TaskNode[]>([]);
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -69,6 +78,10 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
   }, [taskService]);
 
   const activeTasks = tasks.filter((task) => task.status !== 'cancelled');
+  const graph = useMemo(() => buildTaskGraph(tasks), [tasks]);
+  const rootTask = graph.currentRootNodeId
+    ? tasks.find((task) => task.id === graph.currentRootNodeId) ?? null
+    : null;
 
   const createTask = async () => {
     const title = draft.trim();
@@ -83,6 +96,40 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
       setError(failure instanceof Error ? failure.message : '任务尚未创建成功，请重试');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const applyTransition = async (task: TaskNode, to: TaskStatus) => {
+    if (pendingAction) return;
+    const actionId = `${task.id}:${to}`;
+    setPendingAction(actionId);
+    try {
+      const updated = await taskService.transitionTask(task.id, to);
+      if (updated) {
+        setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setError('');
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '任务状态尚未更新成功，请重试');
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const cancel = async (task: TaskNode) => {
+    if (pendingAction) return;
+    const actionId = `${task.id}:cancel`;
+    setPendingAction(actionId);
+    try {
+      const updated = await taskService.cancelTask(task.id);
+      if (updated) {
+        setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setError('');
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '任务尚未取消成功，请重试');
+    } finally {
+      setPendingAction(null);
     }
   };
 
@@ -107,6 +154,12 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
         >
           <RefreshCw size={13} aria-hidden="true" />
         </Button>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+        <span data-testid="beta-task-root">当前根任务：{rootTask?.title ?? '暂无可执行任务'}</span>
+        <span>{graph.nodes.filter((node) => node.isBlocked).length} 项被依赖阻塞</span>
+        {graph.hasCycle && <span role="alert" className="text-destructive">依赖图存在环，暂不自动推进</span>}
       </div>
 
       <form
@@ -141,6 +194,45 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
                 <p className="truncate text-sm font-medium">{task.title}</p>
                 <p className="mt-0.5 text-[11px] text-muted">{taskMeta(task)}</p>
                 {task.description && <p className="mt-1 line-clamp-2 text-xs text-secondary">{task.description}</p>}
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {transitionLabel(task.status) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px]"
+                      disabled={pendingAction !== null}
+                      data-testid={`beta-task-transition-${task.id}`}
+                      onClick={() => { void applyTransition(task, task.status === 'in_progress' ? 'suspended' : task.status === 'suspended' ? 'in_progress' : 'in_progress'); }}
+                    >
+                      {transitionLabel(task.status)}
+                    </Button>
+                  )}
+                  {(task.status === 'in_progress' || task.status === 'suspended') && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px]"
+                      disabled={pendingAction !== null}
+                      onClick={() => { void applyTransition(task, 'completed'); }}
+                    >
+                      完成
+                    </Button>
+                  )}
+                  {task.status !== 'completed' && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-[11px] text-muted"
+                      disabled={pendingAction !== null}
+                      onClick={() => { void cancel(task); }}
+                    >
+                      取消
+                    </Button>
+                  )}
+                </div>
               </div>
             </article>
           ))}

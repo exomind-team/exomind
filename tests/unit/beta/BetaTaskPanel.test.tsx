@@ -22,6 +22,8 @@ function service(tasks: TaskNode[] = []): BetaTaskPanelService {
   return {
     listTasks: vi.fn().mockResolvedValue(tasks),
     createTask: vi.fn().mockImplementation(async ({ title }) => task({ id: 'task-2', title })),
+    transitionTask: vi.fn().mockImplementation(async (id, status) => task({ id, status, title: '整理学校材料' })),
+    cancelTask: vi.fn().mockImplementation(async (id) => task({ id, status: 'cancelled', title: '整理学校材料' })),
     onTaskChange: vi.fn().mockReturnValue(() => {}),
   };
 }
@@ -48,5 +50,18 @@ describe('BetaTaskPanel', () => {
     await waitFor(() => expect(taskService.listTasks).toHaveBeenCalledWith(true));
     expect(screen.queryByText('已取消事项')).toBeNull();
     expect(screen.getByText('还没有可继续的任务。')).toBeInTheDocument();
+  });
+
+  it('shows the current root and advances a task through the existing lifecycle', async () => {
+    const taskService = service([task()]);
+    render(<BetaTaskPanel service={taskService}/>);
+
+    expect(await screen.findByTestId('beta-task-root')).toHaveTextContent('当前根任务：整理学校材料');
+    fireEvent.click(screen.getByTestId('beta-task-transition-task-1'));
+
+    await waitFor(() => {
+      expect(taskService.transitionTask).toHaveBeenCalledWith('task-1', 'in_progress');
+    });
+    expect(screen.getByText('进行中 · 高优先级')).toBeInTheDocument();
   });
 });
