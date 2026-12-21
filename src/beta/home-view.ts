@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-export type BetaHomeMode = 'workbench' | 'activity' | 'focus';
+export type BetaHomeMode = 'workbench' | 'activity' | 'focus' | 'tasks';
 
 const MODE_KEY = 'exomind:beta:home-mode';
 const QUIET_KEY = 'exomind:beta:home-quiet';
@@ -10,7 +10,7 @@ const QUIET_EVENT = 'exomind:beta:home-quiet-changed';
 function readMode(): BetaHomeMode {
   try {
     const value = localStorage.getItem(MODE_KEY);
-    if (value === 'activity' || value === 'focus' || value === 'workbench') return value;
+    if (value === 'activity' || value === 'focus' || value === 'workbench' || value === 'tasks') return value;
   } catch { /* Device-local presentation only. */ }
   return 'workbench';
 }

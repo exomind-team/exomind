@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { Activity, Bell, Clock3, LayoutDashboard, Moon, NotebookPen, Plus, Sparkles, Target } from 'lucide-react';
+import { Activity, Bell, Clock3, LayoutDashboard, ListTodo, Moon, NotebookPen, Plus, Sparkles, Target } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { BetaTaskPanel, type BetaTaskPanelService } from './BetaTaskPanel';
 import type { BetaTimeblockController } from './timeblocks-controller';
 import type { BetaTimelineItem } from './timeblocks-types';
 import type { BetaHomeMode } from './home-view';
@@ -77,7 +78,7 @@ function phaseText(phase: string): string {
   return phase;
 }
 
-export function BetaHomePanel({ mode, onModeChange, focus, items, now, quiet, onQuietChange, onQuickRecord, onOpenTimer, visible = true }: {
+export function BetaHomePanel({ mode, onModeChange, focus, items, now, quiet, onQuietChange, onQuickRecord, onOpenTimer, taskService, visible = true }: {
   mode: BetaHomeMode;
   onModeChange: (mode: BetaHomeMode) => void;
   focus: BetaTimeblockController;
@@ -87,6 +88,7 @@ export function BetaHomePanel({ mode, onModeChange, focus, items, now, quiet, on
   onQuietChange: (quiet: boolean) => void;
   onQuickRecord: () => void;
   onOpenTimer: () => void;
+  taskService?: BetaTaskPanelService;
   visible?: boolean;
 }) {
   const state = useSyncExternalStore(focus.subscribe, focus.snapshot, focus.snapshot);
@@ -152,13 +154,14 @@ export function BetaHomePanel({ mode, onModeChange, focus, items, now, quiet, on
         <Button size="sm" variant={mode === 'workbench' ? 'secondary' : 'ghost'} className="h-8 px-2 text-xs" aria-pressed={mode === 'workbench'} data-testid="beta-home-mode-workbench" onClick={() => onModeChange('workbench')}><LayoutDashboard size={14} aria-hidden="true"/>工作台</Button>
         <Button size="sm" variant={mode === 'activity' ? 'secondary' : 'ghost'} className="h-8 px-2 text-xs" aria-pressed={mode === 'activity'} data-testid="beta-home-mode-activity" onClick={() => onModeChange('activity')}><Activity size={14} aria-hidden="true"/>活动流</Button>
         <Button size="sm" variant={mode === 'focus' ? 'secondary' : 'ghost'} className="h-8 px-2 text-xs" aria-pressed={mode === 'focus'} data-testid="beta-home-mode-focus" onClick={() => onModeChange('focus')}><Target size={14} aria-hidden="true"/>专注</Button>
+        <Button size="sm" variant={mode === 'tasks' ? 'secondary' : 'ghost'} className="h-8 px-2 text-xs" aria-pressed={mode === 'tasks'} data-testid="beta-home-mode-tasks" onClick={() => onModeChange('tasks')}><ListTodo size={14} aria-hidden="true"/>任务</Button>
       </div>
       <div className="ml-auto flex items-center gap-2 text-[11px] text-muted">
         {quiet && <span className="inline-flex items-center gap-1"><Moon size={12} aria-hidden="true"/>安静</span>}
         {mode === 'focus' && <Button size="sm" variant={quiet ? 'secondary' : 'ghost'} className="h-7 px-2 text-[11px]" aria-pressed={quiet} onClick={() => onQuietChange(!quiet)}><Moon size={12} aria-hidden="true"/>安静模式</Button>}
       </div>
     </div>
-    <div className={`mt-2 grid grid-cols-1 gap-2 md:grid-cols-3 ${quiet && mode === 'focus' ? 'opacity-90' : ''}`}>
+    {mode === 'tasks' ? <div className="mt-2"><BetaTaskPanel service={taskService}/></div> : <div className={`mt-2 grid grid-cols-1 gap-2 md:grid-cols-3 ${quiet && mode === 'focus' ? 'opacity-90' : ''}`}>
       {current}
       {nextCard}
       {mode !== 'focus' && quick}
@@ -169,6 +172,6 @@ export function BetaHomePanel({ mode, onModeChange, focus, items, now, quiet, on
         <p className="text-xs text-secondary">{next ? `下一件：${next.name} · ${timeText(next.at)}` : '今天暂无下一件事'}</p>
         {quiet && <p className="mt-1 text-[11px] text-muted">安静模式已开启：活动流收起，只保留时间块与通知摘要。</p>}
       </article>}
-    </div>
+    </div>}
   </section>;
 }
