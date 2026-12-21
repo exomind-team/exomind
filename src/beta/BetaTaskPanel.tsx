@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ListTodo, Plus, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getTaskService, type TaskService } from '@/lib/services/task.service';
@@ -47,23 +47,25 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
   const [saving, setSaving] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const requestVersion = useRef(0);
 
   useEffect(() => {
     let disposed = false;
     const refresh = async () => {
+      const version = ++requestVersion.current;
       setLoading(true);
       try {
         const next = await taskService.listTasks(true);
-        if (!disposed) {
-          setTasks(next.sort((left, right) => right.updatedAt - left.updatedAt));
+        if (!disposed && version === requestVersion.current) {
+          setTasks([...next].sort((left, right) => right.updatedAt - left.updatedAt));
           setError('');
         }
       } catch (failure) {
-        if (!disposed) {
+        if (!disposed && version === requestVersion.current) {
           setError(failure instanceof Error ? failure.message : '任务尚未读取成功，请重试');
         }
       } finally {
-        if (!disposed) setLoading(false);
+        if (!disposed && version === requestVersion.current) setLoading(false);
       }
     };
 
@@ -86,10 +88,11 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
   const createTask = async () => {
     const title = draft.trim();
     if (!title || saving) return;
+    requestVersion.current += 1;
     setSaving(true);
     try {
       const created = await taskService.createTask({ title });
-      setTasks((current) => [created, ...current.filter((task) => task.id !== created.id)]);
+      setTasks((current) => [created, ...current.filter((task) => task.id !== created.id)].sort((left, right) => right.updatedAt - left.updatedAt));
       setDraft('');
       setError('');
     } catch (failure) {
@@ -102,12 +105,15 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
   const applyTransition = async (task: TaskNode, to: TaskStatus) => {
     if (pendingAction) return;
     const actionId = `${task.id}:${to}`;
+    requestVersion.current += 1;
     setPendingAction(actionId);
     try {
       const updated = await taskService.transitionTask(task.id, to);
       if (updated) {
-        setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setTasks((current) => current.map((item) => item.id === updated.id ? updated : item).sort((left, right) => right.updatedAt - left.updatedAt));
         setError('');
+      } else {
+        setError('任务状态尚未更新成功，请重试');
       }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '任务状态尚未更新成功，请重试');
@@ -119,12 +125,15 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
   const cancel = async (task: TaskNode) => {
     if (pendingAction) return;
     const actionId = `${task.id}:cancel`;
+    requestVersion.current += 1;
     setPendingAction(actionId);
     try {
       const updated = await taskService.cancelTask(task.id);
       if (updated) {
-        setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setTasks((current) => current.map((item) => item.id === updated.id ? updated : item).sort((left, right) => right.updatedAt - left.updatedAt));
         setError('');
+      } else {
+        setError('任务尚未取消成功，请重试');
       }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '任务尚未取消成功，请重试');
@@ -150,7 +159,22 @@ export function BetaTaskPanel({ service }: { service?: BetaTaskPanelService }) {
           className="ml-auto h-7 w-7"
           aria-label="刷新任务"
           disabled={loading}
-          onClick={() => taskService.listTasks(true).then((next) => setTasks(next.sort((left, right) => right.updatedAt - left.updatedAt))).catch(() => setError('任务刷新失败，请重试'))}
+          onClick={() => {
+            const version = ++requestVersion.current;
+            setLoading(true);
+            void taskService.listTasks(true)
+              .then((next) => {
+                if (version !== requestVersion.current) return;
+                setTasks([...next].sort((left, right) => right.updatedAt - left.updatedAt));
+                setError('');
+              })
+              .catch(() => {
+                if (version === requestVersion.current) setError('任务刷新失败，请重试');
+              })
+              .finally(() => {
+                if (version === requestVersion.current) setLoading(false);
+              });
+          }}
         >
           <RefreshCw size={13} aria-hidden="true" />
         </Button>

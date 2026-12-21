@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { BetaHomePanel } from '@/beta/BetaHomePanel';
+import type { BetaTaskPanelService } from '@/beta/BetaTaskPanel';
 import { BetaReminderRulesSettings } from '@/beta/BetaReminderRulesSettings';
 import { reminderRulesKey } from '@/beta/reminder-rules';
 import type { BetaTimeblockController } from '@/beta/timeblocks-controller';
@@ -38,6 +39,25 @@ describe('home panel', () => {
     expect(onQuietChange).toHaveBeenCalledWith(true);
     rerender(<BetaHomePanel mode="workbench" onModeChange={() => {}} focus={fakeFocus()} items={[]} now={Date.now()} quiet={false} onQuietChange={onQuietChange} onQuickRecord={() => {}} onOpenTimer={() => {}}/>);
     expect(screen.queryByText('安静模式')).toBeNull();
+  });
+
+  it('keeps the existing views and exposes the task migration entry', async () => {
+    const taskService: BetaTaskPanelService = {
+      listTasks: vi.fn().mockResolvedValue([]),
+      createTask: vi.fn(),
+      transitionTask: vi.fn(),
+      cancelTask: vi.fn(),
+      onTaskChange: vi.fn().mockReturnValue(() => {}),
+    };
+    const onModeChange = vi.fn();
+    const { rerender } = render(<BetaHomePanel mode="workbench" onModeChange={onModeChange} focus={fakeFocus()} items={[]} now={Date.now()} quiet={false} onQuietChange={() => {}} onQuickRecord={() => {}} onOpenTimer={() => {}} taskService={taskService}/>);
+
+    expect(screen.getByTestId('beta-home-mode-workbench')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('beta-home-mode-tasks'));
+    expect(onModeChange).toHaveBeenCalledWith('tasks');
+    rerender(<BetaHomePanel mode="tasks" onModeChange={onModeChange} focus={fakeFocus()} items={[]} now={Date.now()} quiet={false} onQuietChange={() => {}} onQuickRecord={() => {}} onOpenTimer={() => {}} taskService={taskService}/>);
+    expect(screen.getByTestId('beta-task-panel')).toBeInTheDocument();
+    expect(await screen.findByText('还没有可继续的任务。')).toBeInTheDocument();
   });
 });
 

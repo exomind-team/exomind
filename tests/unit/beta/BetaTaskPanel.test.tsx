@@ -64,4 +64,32 @@ describe('BetaTaskPanel', () => {
     });
     expect(screen.getByText('进行中 · 高优先级')).toBeInTheDocument();
   });
+
+  it('reports a missing transition result instead of silently succeeding', async () => {
+    const taskService = service([task()]);
+    vi.mocked(taskService.transitionTask).mockResolvedValue(null);
+    render(<BetaTaskPanel service={taskService}/>);
+
+    await screen.findByText('整理学校材料');
+    fireEvent.click(screen.getByTestId('beta-task-transition-task-1'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('任务状态尚未更新成功，请重试');
+  });
+
+  it('ignores a late refresh that predates a completed transition', async () => {
+    const taskService = service([task()]);
+    let resolveRefresh!: (tasks: TaskNode[]) => void;
+    vi.mocked(taskService.listTasks).mockResolvedValueOnce([task()]).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRefresh = resolve;
+    }));
+    vi.mocked(taskService.transitionTask).mockResolvedValue(task({ status: 'in_progress', updatedAt: 2 }));
+    render(<BetaTaskPanel service={taskService}/>);
+
+    await screen.findByText('整理学校材料');
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    fireEvent.click(screen.getByTestId('beta-task-transition-task-1'));
+    expect(await screen.findByText('进行中 · 高优先级')).toBeInTheDocument();
+    resolveRefresh([task()]);
+    await waitFor(() => expect(screen.getByText('进行中 · 高优先级')).toBeInTheDocument());
+  });
 });
