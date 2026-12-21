@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { setBetaConfirmations } from '@/beta/preferences';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
 import { nativeBetaPeersClient } from '@/beta/peers-client';
@@ -95,14 +96,18 @@ it('shows per-event confirmations without equating a later desktop receipt with 
   render(<BetaApp client={{ ...client, delivery }} peers={null} handoffs={null} intentJournal={memoryIntentJournal()}/>);
   expect(await screen.findByText('平板的较早记录')).toBeVisible();
   expect(await screen.findByRole('button', { name: '核对同步 · 已确认 2 台' })).toBeEnabled();
-  const waiting = screen.getByRole('button', { name: '核对同步 · 1 台待确认' });
+  expect(screen.queryByRole('button', { name: /台待确认/ })).toBeNull();
   expect(delivery).toHaveBeenCalledTimes(1);
   expect(delivery).toHaveBeenCalledWith(P, [B, C]);
-  fireEvent.click(waiting);
+  fireEvent.click(screen.getByRole('button', { name: '核对同步 · 已确认 2 台' }));
   const dialog = await screen.findByRole('dialog', { name: '这条记录的同步情况' });
   expect(dialog).toHaveTextContent('phone');
-  expect(dialog).toHaveTextContent('待确认');
+  expect(dialog).toHaveTextContent('已确认');
   expect(dialog).not.toHaveTextContent('已读完');
   fireEvent.keyDown(dialog, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '这条记录的同步情况' })).toBeNull());
+  act(() => setBetaConfirmations(false));
+  expect(screen.queryByRole('button', { name: /核对同步/ })).toBeNull();
+  act(() => setBetaConfirmations(true));
+  expect(await screen.findByRole('button', { name: '核对同步 · 已确认 2 台' })).toBeVisible();
 });

@@ -7,7 +7,7 @@ import { DATE_DISPLAY_SETTING_OPTIONS, INPUT_SEND_SETTING_OPTIONS, PORTABLE_SETT
 import { QuickExitShortcutSetting } from '@/ui/app/components/settings/quick-exit-shortcut-setting';
 import {
   canRequestCameraCapture, getBetaComposerShortcut, getBetaDateDisplayMode, getBetaDesktopAdaptiveEnabled,
-  getBetaLowPower, setBetaLowPower,
+  getBetaLowPower, setBetaLowPower, getBetaConfirmations, setBetaConfirmations,
   getBetaOverlayEnabled, getBetaTheme, getBetaTimerStripClick, getBetaTimerStripPosition,
   setBetaComposerShortcut, setBetaDateDisplayMode, setBetaDesktopAdaptiveEnabled, setBetaOverlayEnabled,
   setBetaTheme, setBetaTimerStripClick, setBetaTimerStripPosition, subscribeBetaDisplayPreference,
@@ -204,6 +204,12 @@ const subscribeShortcutHideToTray = (listener: (value: boolean) => void) => beta
  * persistence/platform differences; no legacy Runtime or profile is opened. */
 export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): SettingsItem[] {
   const items: SettingsItem[] = [
+    {
+      id: 'beta-delivery-confirmations', label: '显示设备确认数', category: 'appearance', icon: Monitor, type: 'boolean',
+      description: '仅在其他设备确认收到记录后显示数量，不代表对方已读。关闭不会停止同步。',
+      get: getBetaConfirmations, set: setBetaConfirmations,
+      subscribe: listener => subscribeBetaDisplayPreference(() => listener(getBetaConfirmations())),
+    },
     {
       id: 'beta-member-labels', label: '区分协作成员', category: 'appearance', icon: KeyRound, type: 'boolean',
       description: '本机只对此档案生效。开启后，其他设备的人类记录显示成员、设备和作者短标识。不会更改档案授权。',

@@ -3,9 +3,10 @@ import { isSoftCountdownOvertime, timeblockObservationLabel, type BetaTimeblockC
 import type { BetaActiveBlock } from './timeblocks-types';
 import { isBetaVisualMode } from './visual-mode';
 
-function remainingLabel(active: BetaActiveBlock): string {
+function remainingLabel(active: BetaActiveBlock, clockText: string): string {
   if (active.timer.mode === 'count_up') return '已专注';
-  return isSoftCountdownOvertime(active) ? '到点继续' : '剩余';
+  if (isSoftCountdownOvertime(active)) return '到点继续';
+  return clockText.startsWith('+') ? '逾期' : '剩余';
 }
 
 /** Compact timeblock strip. It is a read-only projection; `onActivate` adds
@@ -34,7 +35,7 @@ export function BetaNowStatusBar({ controller, onActivate }: {
   const statusText = !active ? ''
     : phaseLabel !== '进行中' ? phaseLabel
       : active.timer.mode === 'count_up' ? '已专注'
-        : remainingLabel(active);
+        : remainingLabel(active, clock?.text ?? '');
   const clockText = active && clock ? clock.text : '';
   const confirmedLabel = state.remote ? timeblockObservationLabel(state.remote) : '';
   const uncertain = !!state.error || !!clock?.stale;

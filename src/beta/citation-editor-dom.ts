@@ -76,12 +76,12 @@ export function inspectEditor(root: HTMLElement) {
   return { text: parts.join(''), offset, point };
 }
 
-export function readDraftSelection(root: HTMLElement): DraftSelection | null {
+export function readDraftSelection(root: HTMLElement, inspected?: ReturnType<typeof inspectEditor>): DraftSelection | null {
   const selection = root.ownerDocument.getSelection();
   if (!selection?.rangeCount) return null;
   const range = selection.getRangeAt(0);
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
-  const model = inspectEditor(root);
+  const model = inspected ?? inspectEditor(root);
   return {
     start: model.offset(range.startContainer, range.startOffset),
     end: model.offset(range.endContainer, range.endOffset),

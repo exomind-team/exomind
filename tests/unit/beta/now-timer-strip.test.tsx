@@ -18,6 +18,24 @@ async function activeController() {
 }
 
 describe('configurable focus timer strip', () => {
+  it.each([
+    [0, false, '00:01', '剩余'],
+    [2000, false, '+00:01', '逾期'],
+    [2000, true, '+00:01', '到点继续'],
+  ] as const)('labels soft countdown work=%i confirmed=%s', async (work_ms, deadline_reached, digits, label) => {
+    const client = timeblockClient();
+    const snapshot = activeSnapshot();
+    client.timeblocks.snapshot.mockResolvedValue({ ...snapshot, active: { ...snapshot.active!, work_ms, deadline_reached,
+      timer: { mode: 'count_down', duration_ms: 1000, end_mode: 'soft' }, deadline: null } });
+    const owner = await BetaTimeblockController.open(client, D, P, { journal: memoryIntentJournal(), monotonicNow: () => 0 });
+    await owner.refresh();
+    const ui = render(<BetaNowStatusBar controller={owner}/>);
+    try {
+      expect(screen.getByTestId('beta-now-status-clock')).toHaveTextContent(digits);
+      expect(within(screen.getByTestId('beta-now-status')).getByText(label)).toBeVisible();
+    } finally { ui.unmount(); await owner.close(); }
+  });
+
   it('shows the actual host observation time on both views, not net work subtracted from the wall clock', async () => {
     const client = timeblockClient();
     const snapshot = activeSnapshot();

@@ -1,4 +1,5 @@
-import { useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { pasteCommands, pasteShortcut, type PasteCommand } from './composer-commands';
 import { ArrowUp, Camera, ClipboardPaste, Images, Mic, Paperclip, Plus, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -8,7 +9,7 @@ import { canRequestCameraCapture, useBetaComposerShortcut } from './preferences'
 export function BetaComposerRow({ editor, voiceControl, beforeControls, inputStatus, onSend, onPasteClick,
   onAttachmentClick, onImages, onDictate, dictating = false, pasteFeedback, sendLabel, sendDisabled, hasContent, tags, showTags, variant = 'default' }: {
   tags: ReactNode; showTags: boolean; editor: ReactNode; voiceControl: ReactNode; beforeControls: ReactNode; inputStatus: ReactNode;
-  onSend: () => void; onPasteClick: () => void; onAttachmentClick?: () => void;
+  onSend: () => void; onPasteClick: (command: PasteCommand) => void; onAttachmentClick?: () => void;
   onImages?: (images: File[]) => void;
   onDictate?: () => void;
   dictating?: boolean;
@@ -19,6 +20,24 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
   const [tools, setTools] = useState(false);
   const toolPanelId = useId();
   const toolTrigger = useRef<HTMLButtonElement>(null);
+  const [pasteOptions, setPasteOptions] = useState(false);
+  const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const held = useRef(false);
+  function cancelHold() {
+    if (hold.current !== null) clearTimeout(hold.current);
+    hold.current = null;
+  }
+  useEffect(() => cancelHold, []);
+  function openPasteOptions() {
+    cancelHold();
+    held.current = true;
+    setTools(false);
+    setPasteOptions(true);
+  }
+  function runPaste(command: PasteCommand) {
+    setPasteOptions(false);
+    onPasteClick(command);
+  }
   const camera = useRef<HTMLInputElement>(null);
   const album = useRef<HTMLInputElement>(null);
   const [imageError, setImageError] = useState('');
@@ -42,7 +61,7 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
     ...(showCamera ? [{ key: 'camera', label: '拍照', icon: Camera, run: () => camera.current?.click() }] : []),
     ...(onImages ? [{ key: 'album', label: '相册', icon: Images, run: () => album.current?.click() }] : []),
     ...(onAttachmentClick ? [{ key: 'file', label: '附件', icon: Paperclip, run: onAttachmentClick }] : []),
-    { key: 'paste', label: '剪贴板', icon: ClipboardPaste, run: onPasteClick },
+    { key: 'paste', label: '剪贴板', icon: ClipboardPaste, run: () => runPaste('plain') },
   ];
   const pinned = actions.find(action => action.key === shortcut);
   return <section data-testid="new-now-input-row" aria-label="记录输入区"
@@ -50,10 +69,16 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
     onFocus={event => { if (event.target.getAttribute('role') === 'textbox') setFocused(true); }} onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
     }} onKeyDown={event => {
-      if (event.key === 'Escape' && tools) {
+      const command = pasteShortcut(event.nativeEvent);
+      if (command && !dictating && !event.defaultPrevented && !event.getModifierState('AltGraph') && (event.target as HTMLElement).closest('[role="textbox"]')) {
+        event.preventDefault();
+        if (!event.repeat) runPaste(command);
+      }
+      if (event.key === 'Escape' && (tools || pasteOptions)) {
         event.preventDefault();
         event.stopPropagation();
         setTools(false);
+        setPasteOptions(false);
         toolTrigger.current?.focus({ preventScroll: true });
       }
     }}>
@@ -71,13 +96,21 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
       {!dictating && voiceControl}
       {pinned && <Button type="button" variant="ghost" size="icon" aria-label={'快捷打开' + pinned.label}
         title={pinned.label} onClick={pinned.run} className={journal ? 'beta-now-icon-btn' : undefined}><pinned.icon aria-hidden="true" size={18} /></Button>}
-      <Button ref={toolTrigger} type="button" variant="ghost" size="icon" aria-label="更多输入工具" aria-expanded={tools} aria-controls={toolPanelId}
-        onClick={() => setTools(value => !value)} className={journal ? 'beta-now-icon-btn beta-now-more' : undefined}><Plus aria-hidden="true" size={18} /></Button>
+      <Tooltip content="输入工具；长按或右键选择粘贴格式"><Button ref={toolTrigger} type="button" variant="ghost" size="icon" aria-label="更多输入工具" aria-expanded={tools || pasteOptions} aria-controls={toolPanelId}
+        onPointerDown={event => { cancelHold(); held.current = false; if (event.pointerType === 'touch' && event.isPrimary !== false) hold.current = setTimeout(openPasteOptions, 500); }}
+        onPointerCancel={cancelHold} onPointerUp={cancelHold} onPointerLeave={cancelHold}
+        onContextMenu={event => { event.preventDefault(); openPasteOptions(); }}
+        onClick={event => { if (held.current && event.detail !== 0) { held.current = false; return; } setPasteOptions(false); setTools(value => !value); }}
+        className={journal ? 'beta-now-icon-btn beta-now-more' : undefined}><Plus aria-hidden="true" size={18} /></Button></Tooltip>
       {expanded && <Button type="button" size="icon" title={sendLabel} aria-label={sendLabel} disabled={sendDisabled || dictating}
           className={journal ? 'beta-now-send' : undefined}
           onMouseDown={e => e.preventDefault()} onClick={onSend}><ArrowUp aria-hidden="true" size={18} /></Button>}
     </div>
-    <div id={toolPanelId} hidden={!tools && !showTags}>
+    <div id={toolPanelId} hidden={!tools && !pasteOptions && !showTags}>
+      {pasteOptions && <div role="group" aria-label="粘贴格式" className="beta-now-tools">
+        {(Object.keys(pasteCommands) as PasteCommand[]).map(command => <Button key={command} type="button" variant="ghost"
+          onClick={() => runPaste(command)}>{pasteCommands[command].label}</Button>)}
+      </div>}
       {tools && <div role="group" aria-label="输入工具与附件" className="beta-now-tools">
         {actions.map(({ key, label, icon: Icon, run }) => <Button key={key} type="button" variant="ghost" onClick={run}>
           <Icon aria-hidden="true" size={21} />{label}

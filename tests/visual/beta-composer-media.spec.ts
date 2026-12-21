@@ -1,5 +1,95 @@
 import { expect, test } from '@playwright/test';
 
+test('200ms input cadence preserves focus and rejects stale clipboard reads', async ({ page }) => {
+  await page.addInitScript(() => {
+    let reads = 0;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      readText() {
+        document.documentElement.dataset.readCount = String(++reads);
+        return new Promise<string>(resolve => window.addEventListener('release-test-clipboard',
+          () => resolve('code sample'), { once: true }));
+      },
+    } });
+  });
+  await page.goto('/beta.html?mock=1&visual=1');
+  const editor = page.getByRole('textbox', { name: '记录当下' });
+  const draft = '长稿。'.repeat(4000);
+  const text = () => editor.textContent().then(value => value?.replace(/\u200b/g, ''));
+  const release = () => page.evaluate(() => window.dispatchEvent(new Event('release-test-clipboard')));
+  await editor.fill(draft);
+  await editor.press('Control+End');
+  await editor.press('Control+Alt+v');
+  await expect(page.locator('html')).toHaveAttribute('data-read-count', '1');
+  await page.keyboard.type('abcd', { delay: 200 });
+  await release();
+  await expect(page.getByText(/草稿已变化，请再次粘贴/).first()).toBeVisible();
+  await expect.poll(text).toBe(draft + 'abcd');
+  await expect(editor).toBeFocused();
+  await editor.evaluate(element => element.blur());
+  await page.keyboard.press('Enter');
+  await expect(editor).toBeFocused();
+  await expect.poll(text).toBe(draft + 'abcd');
+  await editor.press('Control+End');
+  for (const key of ['Control', 'Alt', 'Shift', 'v']) await page.keyboard.down(key);
+  try {
+    await expect(page.locator('html')).toHaveAttribute('data-read-count', '2');
+    await release();
+    const inserted = draft + 'abcd\n\n```\ncode sample\n```\n\n';
+    await expect.poll(text).toBe(inserted);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await page.keyboard.down('v');
+    await expect(page.locator('html')).toHaveAttribute('data-read-count', '2');
+    await expect.poll(text).toBe(inserted);
+  } finally {
+    for (const key of ['v', 'Shift', 'Alt', 'Control']) await page.keyboard.up(key);
+  }
+  await page.keyboard.press('Control+z');
+  await expect.poll(text).toBe(draft + 'abcd');
+});
+
+for (const touch of [false, true]) {
+  test(`formatted paste preserves long draft and next keystroke (${touch ? 'touch' : 'keyboard'})`, async ({ browser }, testInfo) => {
+    const page = await browser.newPage({ hasTouch: touch, viewport: { width: touch ? 360 : 1200, height: 800 } });
+    try {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true, value: { readText: async () => '外部第一行\n外部第二行' },
+        });
+      });
+      await page.goto('/beta.html?mock=1&visual=1');
+      const editor = page.getByRole('textbox', { name: '记录当下' });
+      const original = '长段口述，保留自己的原话。'.repeat(800);
+      await editor.fill(original);
+      await editor.press('Control+End');
+      if (touch) {
+        const trigger = page.getByRole('button', { name: '更多输入工具' });
+        const rect = await trigger.boundingBox();
+        if (!rect) throw new Error('更多输入工具不在当前页面');
+        const session = await page.context().newCDPSession(page);
+        try {
+          await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }] });
+          await expect(page.getByRole('button', { name: '粘贴引用' })).toBeVisible();
+          await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await page.getByRole('button', { name: '粘贴引用' }).tap();
+        } finally { await session.detach(); }
+      } else {
+        await editor.press('Control+Alt+v');
+      }
+      const pasted = original + '\n\n> 外部第一行\n> 外部第二行\n\n';
+      await expect.poll(() => editor.textContent().then(value => value?.replace(/\u200b/g, ''))).toBe(pasted);
+      await editor.focus();
+      const started = await page.evaluate(() => performance.now());
+      await page.keyboard.insertText('继续');
+      await expect.poll(() => editor.textContent().then(value => value?.replace(/\u200b/g, ''))).toBe(pasted + '继续');
+      const observedMs = await page.evaluate(start => performance.now() - start, started);
+      await testInfo.attach('continued-input.json', { body: JSON.stringify({ draftLength: original.length, observedMs }), contentType: 'application/json' });
+      await editor.press('Control+z');
+      await editor.press('Control+z');
+      await expect.poll(() => editor.textContent().then(value => value?.replace(/\u200b/g, ''))).toBe(original);
+    } finally { await page.close(); }
+  });
+}
+
 for (const width of [360, 768, 1280]) {
   test(`composer tools, reply and settings round trip at ${width}`, async ({ browser }, testInfo) => {
     const mobile = width < 1024;

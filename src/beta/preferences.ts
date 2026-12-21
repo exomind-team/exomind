@@ -10,6 +10,9 @@ const OVERLAY_KEY = 'exomind:beta:overlay-enabled';
 const TIMER_POSITION_KEY = 'exomind:beta:timer-strip-position';
 const TIMER_CLICK_KEY = 'exomind:beta:timer-strip-click';
 const COMPOSER_SHORTCUT_KEY = 'exomind:beta:composer-shortcut';
+const CONFIRMATIONS_KEY = 'exomind:beta:show-confirmations';
+export const getBetaConfirmations = () => read(CONFIRMATIONS_KEY) !== 'false';
+export const setBetaConfirmations = (enabled: boolean) => persist(CONFIRMATIONS_KEY, String(enabled));
 const CHANGE_EVENT = 'exomind:beta:display-preference-changed';
 export type BetaTheme = 'system' | 'light' | 'dark';
 export type BetaTimerStripPosition = 'bottom' | 'top';
@@ -165,7 +168,7 @@ export async function openBetaOverlayForProfile(profileId: string): Promise<void
 }
 function subscribe(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, LOW_POWER_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY, COMPOSER_SHORTCUT_KEY].includes(event.key)) listener(); };
+  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, LOW_POWER_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY, COMPOSER_SHORTCUT_KEY, CONFIRMATIONS_KEY].includes(event.key)) listener(); };
   window.addEventListener(CHANGE_EVENT, listener);
   window.addEventListener('storage', storage);
   return () => { window.removeEventListener(CHANGE_EVENT, listener); window.removeEventListener('storage', storage); };

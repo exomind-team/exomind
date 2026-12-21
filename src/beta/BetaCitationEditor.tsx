@@ -144,8 +144,9 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
   function nativeInput() {
     const el = root.current;
     if (!el || latest.current.disabled) return;
-    const text = inspectEditor(el).text;
-    const next = selection();
+    const inspected = inspectEditor(el);
+    const text = inspected.text;
+    const next = preview.current?.anchor ?? readDraftSelection(el, inspected) ?? lastSelection.current;
     const changed = text !== model.current;
     if (composition.current) {
       // Keep pre-send cancellation and draft persistence live while the IME

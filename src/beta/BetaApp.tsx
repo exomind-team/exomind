@@ -6,6 +6,8 @@ import { PanelsTopLeft, X } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
 import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { BetaComposerRow } from './BetaComposerRow';
+import { formatClipboardBlock } from './composer-commands';
+import { readBetaMessageClipboard } from './beta-message-clipboard';
 import { BetaMembers } from './BetaMembers';
 import { BetaReferencePicker, type Trigger } from './BetaReferencePicker';
 import { useMembers } from './use-members';
@@ -1455,7 +1457,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
         profileNameFor={profileNameFor} onAddFile={addRecordedFile} onInsertTranscript={insertComposerText}
         onReturnToProfile={onReturnToProfile}/> : false}
       sendLabel={preparingPreSendCurrent ? '预发送已排队' : clipboardBusy ? '预发送' : '发送'}
-      onPasteClick={() => pasteClipboard(readBetaClipboard)}
+      onPasteClick={command => pasteClipboard(command === 'plain' ? readBetaClipboard : async () => ({
+        files: [], text: formatClipboardBlock(command, await readBetaMessageClipboard()),
+      }))}
       pasteFeedback={pasteFeedback}
       onSend={submitAndRestoreComposerFocus}
       onAttachmentClick={client.originals ? () => {void chooseFiles();} : undefined}

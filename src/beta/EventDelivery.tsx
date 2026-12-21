@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { getBetaConfirmations, subscribeBetaDisplayPreference } from './preferences';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { BetaClient, BetaDelivery, BetaEvent } from './client';
@@ -19,7 +20,9 @@ function checkReport(report: BetaDelivery, profile: string, device: string, runt
 }
 
 export function useEventDelivery(client: BetaClient, profile: string, device: string, runtime: string,
-  items: BetaTimelineItem[], active: boolean) {
+  items: BetaTimelineItem[], pageActive: boolean) {
+  const enabled = useSyncExternalStore(subscribeBetaDisplayPreference, getBetaConfirmations, () => true);
+  const active = pageActive && enabled;
   const [selected, select] = useState<string>();
   const [revision, refresh] = useState(0);
   const ids = items.filter(item => item.kind === 'capture').slice(0, 100).map(item => item.record.event_id);
@@ -73,10 +76,8 @@ export function useEventDelivery(client: BetaClient, profile: string, device: st
       const receivers = report?.confirmed[record.event_id];
       const peers = report?.targets.filter(id => id !== record.device_id) ?? [];
       const count = peers.filter(id => receivers?.includes(id)).length;
-      const pending = report?.pending.some(id => id !== record.device_id);
-      const label = snapshot?.failed ? '回执待查' : !receivers ? '已存本机'
-        : count < peers.length ? `${peers.length - count} 台待确认`
-        : pending ? '有设备待配对' : count ? `已确认 ${count} 台` : '已存本机';
+      if (!count) return null;
+      const label = `已确认 ${count} 台`;
       return <button type="button" className="beta-event-delivery" aria-label={`核对同步 · ${label}`}
         onClick={() => { select(record.event_id); if (snapshot && !snapshot.checking) refresh(value => value + 1); }}>
         {label}

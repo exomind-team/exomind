@@ -263,6 +263,22 @@ describe('Beta record workspace organization', () => {
     expect(organization.recordCorrection).not.toHaveBeenCalled();
   });
 
+  it('pastes an external quote from the tools menu without sending and undoes it as one edit', async () => {
+    const client = fakeClient();
+    const user = userEvent.setup();
+    await navigator.clipboard.writeText('外部第一行\n外部第二行');
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client} />);
+    const editor = await screen.findByRole('textbox', { name: '记录当下' });
+    editComposer(editor, '我自己的半句话');
+    fireEvent.contextMenu(screen.getByRole('button', { name: '更多输入工具' }));
+    await user.click(screen.getByRole('button', { name: '粘贴引用' }));
+    await waitFor(() => expect(readComposer(editor)).toContain('我自己的半句话\n\n> 外部第一行\n> 外部第二行'));
+    act(() => editor.focus());
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+    expect(readComposer(editor)).toBe('我自己的半句话');
+    expect(client.capture).not.toHaveBeenCalled();
+  });
+
   it('persists capture tags in the fixed submit command and combines exact tag with text search', async () => {
     const organization = recordClient();
     const client = { ...fakeClient(), recordOrganization: organization } as BetaClient;
