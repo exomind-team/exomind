@@ -178,7 +178,7 @@ jobs:
           for (const file of fs.readdirSync('release-assets')) {
             const bytes = fs.statSync(path.join('release-assets', file)).size;
             const sha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join('release-assets', file))).digest('hex');
-            assets[file] = { file, bytes, sha256 };
+            assets[file] = { name: file, size: bytes, sha256 };
           }
           fs.writeFileSync('release-assets/exomind-release-manifest.json', JSON.stringify({
             version: tag.slice(1), tag, commit: process.env.GITHUB_SHA,
