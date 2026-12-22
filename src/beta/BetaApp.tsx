@@ -1389,7 +1389,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
           </>}
           <section hidden={nowDrawer!=='timer'} aria-label="时间块面板">
             {focus
-              ? <BetaFocusTimer controller={focus} client={client} profileId={profileId} visible={visible && nowDrawer==='timer'}
+              ? <BetaFocusTimer controller={focus} client={client} profileId={profileId} visible={visible}
                 onCommitted={()=>setRevision(value=>value+1)} onOpenSync={onOpenSync}
                 handoffTarget={visible && nowDrawer==='timer' && deadlineLocation?.profileId===profileId?deadlineLocation:undefined}
                 onHandoffReady={(id,hint,attempt)=>{

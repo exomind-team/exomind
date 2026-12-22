@@ -53,7 +53,7 @@ function validChord(value: unknown): value is BetaKeyChord {
   return typeof record.code === 'string' && supportedCodes.test(record.code)
     && typeof record.ctrl === 'boolean' && typeof record.alt === 'boolean'
     && typeof record.shift === 'boolean' && typeof record.meta === 'boolean'
-    && (record.ctrl || record.meta);
+    && (record.ctrl || record.alt || record.shift || record.meta);
 }
 
 function sameChord(left: BetaKeyChord, right: BetaKeyChord): boolean {
@@ -109,7 +109,7 @@ export function getBetaKeyboardShortcuts(): BetaKeyboardShortcuts {
 }
 
 export function setBetaKeyboardShortcut(action: BetaKeyboardShortcutAction, chord: BetaKeyChord): void {
-  if (!validChord(chord)) throw new Error('请选择包含 Ctrl 或 Command 的有效按键组合');
+  if (!validChord(chord)) throw new Error('请选择包含 Ctrl、Alt、Shift 或 Command 的有效按键组合');
   if ((action === 'pasteQuote' || action === 'pasteCode') && !chord.alt && !chord.shift) {
     throw new Error('粘贴格式快捷键还需包含 Alt 或 Shift，以保留普通粘贴');
   }
@@ -133,7 +133,7 @@ export function setBetaComposerEnterFocus(enabled: boolean): void {
 
 export function captureBetaKeyChord(event: ShortcutEvent): BetaKeyChord | null {
   if (event.isComposing || event.repeat || event.getModifierState?.('AltGraph') || !supportedCodes.test(event.code)) return null;
-  if (!event.ctrlKey && !event.metaKey) return null;
+  if (!event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) return null;
   return { code: event.code, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey };
 }
 

@@ -70,21 +70,21 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
   useEffect(()=>{
     if(!visible)return;
     const onKeyDown=(event:globalThis.KeyboardEvent)=>{
-      if(event.defaultPrevented||event.repeat||isComposingKey(event)||event.altKey&&!event.ctrlKey&&!event.metaKey)return;
+      if(event.defaultPrevented||event.repeat||isComposingKey(event))return;
       if(Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]')).some(panel=>!panel.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]')))return;
       const active=controller.snapshot().remote?.active;
       if(!active)return;
       if(matchesBetaKeyChord(event,keyboardShortcuts.pauseTimer)){
-        event.preventDefault();
+        event.preventDefault();event.stopPropagation();
         void run(()=>controller.control(active.phase==='paused'?'resume':'pause',active.block_id));
       }else if(matchesBetaKeyChord(event,keyboardShortcuts.endTimer)){
-        event.preventDefault();
+        event.preventDefault();event.stopPropagation();
         if(active.phase==='feedback_pending')setFeedback({id:active.block_id,kind:'submit'});
         else void run(()=>controller.control('end_action',active.block_id),()=>setFeedback({id:active.block_id,kind:'submit'}));
       }
     };
-    document.addEventListener('keydown',onKeyDown);
-    return()=>document.removeEventListener('keydown',onKeyDown);
+    document.addEventListener('keydown',onKeyDown,true);
+    return()=>document.removeEventListener('keydown',onKeyDown,true);
   },[visible,controller,keyboardShortcuts,run]);
   function setDraft(patch:Parameters<BetaTimeblockController['setStartDraft']>[0]){try{controller.setStartDraft(patch);}catch(failure){setError(message(failure));}}
   function start(){if(disabled){setError('当前操作或本机暂存尚未确认，请先查证');return;}

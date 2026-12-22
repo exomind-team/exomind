@@ -36,7 +36,7 @@ export function BetaKeyboardShortcutsSettings() {
   }
   return <SettingsSection title="输入快捷键" testId="beta-keyboard-shortcuts-settings">
     <div className="space-y-3 px-4 py-3">
-      <p className="text-xs text-secondary">这些快捷键在当前 Beta 窗口可用；输入法组合、对话框和菜单打开时不接管。普通粘贴仍使用系统原有快捷键。时间块启动先打开配置，填写名称后可用 Ctrl/Cmd+Enter 开始。</p>
+      <p className="text-xs text-secondary">这些快捷键在外心窗口获得焦点时可用；支持 Ctrl、Alt、Shift 或 Command 加主键。输入法组合、对话框和菜单打开时不接管。普通粘贴仍使用系统原有快捷键。时间块启动先打开配置，填写名称后可用 Ctrl/Cmd+Enter 开始。</p>
       {actions.map(({ id, label }) => <div key={id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border-page pt-3">
         <span className="text-sm">{label}</span>
         <Button type="button" size="sm" variant={capturing === id ? 'secondary' : 'outline'}
