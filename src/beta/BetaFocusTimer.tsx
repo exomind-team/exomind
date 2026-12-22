@@ -21,7 +21,7 @@ export type { BetaFocusFeedbackRequest } from './feedback-request';
 
 /** Presentation is the actual Alpha View. This component owns only transient
  * panel/dialog choices; controller/journal/Host own intent and business state. */
-export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffTarget,feedbackRequest,onHandoffReady,onOpenSync,onCollapse,visible=true}:{controller:BetaTimeblockController;client:BetaClient;profileId:string;onCommitted?:()=>void;handoffTarget?:BetaFocusHandoffTarget;feedbackRequest?:BetaFocusFeedbackRequest;onHandoffReady?:(id:string,hint:string,attempt:number)=>void;onOpenSync?:()=>void;onCollapse?:()=>void;visible?:boolean}){
+export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffTarget,feedbackRequest,onHandoffReady,onOpenSync,onCollapse,visible=true,shortcutActive=visible}:{controller:BetaTimeblockController;client:BetaClient;profileId:string;onCommitted?:()=>void;handoffTarget?:BetaFocusHandoffTarget;feedbackRequest?:BetaFocusFeedbackRequest;onHandoffReady?:(id:string,hint:string,attempt:number)=>void;onOpenSync?:()=>void;onCollapse?:()=>void;visible?:boolean;shortcutActive?:boolean}){
   const state=useSyncExternalStore(controller.subscribe,controller.snapshot);
   const keyboardShortcuts = useBetaKeyboardShortcuts();
   const observing = useBetaViewActive(visible);
@@ -68,7 +68,7 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
     setError('');try{const receipt=await action();if(receipt&&alive.current){completed?.();onCommitted?.();}}catch(failure){if(alive.current)setError(message(failure));}
   }
   useEffect(()=>{
-    if(!visible)return;
+    if(!shortcutActive)return;
     const onKeyDown=(event:globalThis.KeyboardEvent)=>{
       // This handler runs in capture phase so the browser's Alt/Ctrl defaults
       // cannot consume an owned app shortcut before the command is matched.
@@ -87,7 +87,7 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
     };
     document.addEventListener('keydown',onKeyDown,true);
     return()=>document.removeEventListener('keydown',onKeyDown,true);
-  },[visible,controller,keyboardShortcuts,run]);
+  },[shortcutActive,controller,keyboardShortcuts,run]);
   function setDraft(patch:Parameters<BetaTimeblockController['setStartDraft']>[0]){try{controller.setStartDraft(patch);}catch(failure){setError(message(failure));}}
   function start(){if(disabled){setError('当前操作或本机暂存尚未确认，请先查证');return;}
     if(custom.editing&&!applyMinutes(custom.text))return;
