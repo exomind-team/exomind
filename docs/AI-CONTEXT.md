@@ -1,12 +1,12 @@
 # ExoMind 0.6 · 版本与维护入口
 
-多端同步核对日期为 2026-12-15，公开分发记录沿用 2026-12-04 的快照。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
+多端同步与候选核对日期为 2026-12-23，公开分发记录以 GitHub Releases 实际状态为准。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
 
 ## 当前阶段
 
-**β45 内部候选已出**。[语音与成员提及](plans/2026-12-15-beta45-candidate.md#交付记录)，Android versionCode 为 6045。应用源码 `1bd6f2b2`，构建锁 `2c3c685c`，四平台构建 #55 和源码检查 #167 通过。已用两份隔离 Windows 程序验证错峰提及、程序回复、撤权、同身份登录和重放拒绝。手机与平板现场效果另验。β44 的交接只读，不再新增。[身份、成员与提及两阶段实施及验收](plans/2026-12-15-beta-identity-access.md) · [β45 语音定稿](plans/2026-12-14-beta45-voice-input.md)。下述 β44 为已验证基线。
+**β53 Android 相册与剪贴板预发送修复候选已出**。应用源码 `608eb8450a4fa1ef89c1cdddc543630b9a1158bb`，候选锁提交 `93121199650185c68eba3571a872cfb935746f83`，版本 `0.6.0-beta53`，Android versionCode `6053`。Beta Build Validation [run 51100805675](https://github.com/exomind-team/exomind/actions/runs/51100805675) 的 Android、Windows、Linux job 通过，macOS job 被取消。相册选择器已按 T3Code 的裸 `PICK_IMAGES` Intent、manifest query 和 `GET_CONTENT` 回退收敛；剪贴板预发送已把文字插入和附件暂存纳入同一事务，并在真实 revision 上入队。分层证据、ADB 命令、脚本和已知边界见[β53 Android 相册与剪贴板预发送交接](development/beta53-android-picker-and-clipboard-queue.md)。
 
-**β44 听写与交接修订包已出**。应用源码 `8312df44`，构建请求 `3ab24a13`，Android versionCode `6044`。[四平台构建 #53](https://github.com/exomind-team/exomind/actions/runs/49142922008) 通过。与 [β44 首包](plans/2026-12-13-beta44-capture.md#候选制品) 同版本号，请按设置中的构建标识区分。修订保留提交唤醒、拍照、相册、回复和设置搜索，加入系统听写、协作署名、交接簿和按记录查证设备回执。Windows 制品已在独立档案用真实人类及 Agent 授权验证交接、去重、撤权和重启读回。12 月 15 日已按文件摘要核实日用电脑与平板均运行 β44 修订版。新候选的识别服务、跨人协作和息屏功耗另验。
+β45 及 β44 的交接、身份、语音和同步材料保留为历史验收证据，不再作为当前候选入口。新候选优先以候选锁、源码 SHA、对应 Actions run 和设备回读为真值。
 
 [β44 修订路线及制品](plans/2026-12-14-beta44-daily-collaboration.md#交付记录) · [身份与提及（替代交接的方向）](development/2026-12-15-identity-and-mention.md) · [交接（降级为实验）](development/beta-handoffs.md) · [β43 制品](plans/2026-12-13-beta43-idle.md#候选制品) · [压力与功耗手册](development/beta-heavy-profile-performance.md) · [多端同步路线图与重启措施](plans/2026-12-13-beta-sync-roadmap.md)
 
@@ -38,7 +38,7 @@
 
 **β41 三端实测（2026-12-12）**。应用源码 `58013d26`，构建请求 `a495483b`，[四平台构建 #49](https://github.com/exomind-team/exomind/actions/runs/48961885999) 通过。Android ARM64 包名和签名与 β40 一致，versionCode `6041`。电脑、手机、平板同版，用户清空历史配对、重新配对并放行 Windows 入站后，首次确认记录同步恢复。电脑侧两份配对均收到最终确认，首轮复制水位一致。后续电脑新增事实已获平板确认，另一端确认仍落后。小原件续传和旧配对原地升级待验。[现场证据与边界](plans/2026-12-11-beta40-easytier-device-validation.md#β41-三端首次恢复) · [后续源码的设备名修订](development/beta-nearby-discovery.md#按名称识别设备)
 
-源码版本看 [Beta 配置](../src-tauri/tauri.beta.conf.json)，请求打包的应用提交看[构建锁](../.github/beta-build-candidate.json)，已构建的包以对应 run 的产物及 build-info 为准。日用验收看具体设备、操作和回读。公开分发单独查 [GitHub Releases](https://github.com/exomind-team/exomind/releases)：在上述核对日，Latest 标记为 `v0.4.23`，`v0.5.1` 标记为 prerelease，β27/β28/β29/β30/β31/β32 通过 Actions 分发验证制品。跨批次更新时应同时核对这四类证据。
+源码版本看 [Beta 配置](../src-tauri/tauri.beta.conf.json)，请求打包的应用提交看[构建锁](../.github/beta-build-candidate.json)，已构建的包以对应 run 的产物及 build-info 为准。日用验收看具体设备、操作和回读。公开分发单独查 [GitHub Releases](https://github.com/exomind-team/exomind/releases)：当前公开版本仍以实际 Release 列表为准，0.6 预览版必须走独立的 `Build & Release` 四平台构建、`create-release` 和 Pages 同步门禁，不能用内部 Beta Validation 制品代替。
 
 **跨端地址与验证边界**：Android 的具体 VPN／转发配置由系统环境负责，外心 peer 传输层向指定地址发起普通 TCP（`crates/exomind-beta-host/src/peers/transport.rs`）。手机 β40 实测能够经覆盖网预检身份，不能将最终确认中断推定为缺少代理支持。后续源码的[保留配对换址与诊断](development/beta-nearby-discovery.md#从设备同步页恢复配对)不在原 β40 包内。用户 2026-12-09 三次裁定：**不允许内置任何传输**（SOCKS5、EasyTier、SSH 一律不做）、**不实现 T3Code relay**（中心化）、**外心只认地址**。方案改为「发现优先、手填兜底」加地址类型解耦与失败分类，见[只认地址不认传输](plans/2026-12-09-beta-address-not-transport.md)；原始实测见[三端同步调查](plans/2026-12-09-beta-three-device-sync-diagnosis.md)。
 

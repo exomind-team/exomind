@@ -25,7 +25,7 @@
 | 读取、取回、打开或释放附件 | [媒体预览](development/beta-media-preview.md) · [原件状态与诊断](development/beta-original-diagnostics.md) · [原件生命周期](development/beta-original-lifecycle.md) · [系统文件交付的恢复](development/beta-original-export-recovery.md) |
 | 备份一个档案、导出选中的内容 | [用户导出入口](development/beta-user-exports.md) · [档案往返格式和接纳规则](development/beta-profile-archives.md) |
 | 接入外部 Agent 或理解模型读取范围 | [Agent Skills 与安装源](development/agent-skills.md) · [档案授权](development/beta-agent-grants.md) · [只读等待与 bundle](development/beta-agent-read-tools.md) · [选件与模型外发同意](development/beta-summary-originals.md) |
-| 修改界面或查运行故障 | [前端设计规范](development/ui-spec.md) · [Beta UI 用户需求](development/beta-ui-user-requirements.md) · [本机运行诊断](development/beta-local-diagnostics.md) · [Windows Tauri 排障](development/tauri-mcp-windows-playbook.md) |
+| 修改界面或查运行故障 | [前端设计规范](development/ui-spec.md) · [Beta UI 用户需求](development/beta-ui-user-requirements.md) · [β53 Android 相册与预发送交接](development/beta53-android-picker-and-clipboard-queue.md) · [本机运行诊断](development/beta-local-diagnostics.md) · [Windows Tauri 排障](development/tauri-mcp-windows-playbook.md) |
 | 开发、测试、审阅、交付 | [仓库执行规则](../AGENTS.md) · [Beta 回归门禁](development/beta-iteration-guards.md) · [Termux](development/termux-environment.md) · [Git](development/git-spec.md) · [Repo 工作流](development/repo-agent-workflow.md) |
 
 ## 专题与历史

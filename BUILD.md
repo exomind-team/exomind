@@ -33,7 +33,19 @@ node node_modules/@tauri-apps/cli/tauri.js build --ci --debug --no-bundle --conf
 
 ### Android
 
-从 Beta 工作流的 `android` job 依次核对 fresh init、[生成目录准备器](scripts/dev/beta-android-prepare.ts)、`--split-per-abi` 构建、签名、最终 APK manifest 和 build-info。基线配方包含 `aarch64`、`x86_64`，按候选请求决定 debug/release 和有无测试后缀。稳定包名与 QA 后缀影响能否保数据升级，请在安装前核对设备上已有包的 ID 与签名。系统分享、实际输入法、前后台恢复分别在同一 APK 上验收。[Android Windows 联调](docs/development/tauri-android-windows-playbook.md)
+从 Beta 工作流的 `android` job 依次核对 fresh init、[生成目录准备器](scripts/dev/beta-android-prepare.ts)、`--split-per-abi` 构建、签名、最终 APK manifest 和 build-info。基线配方包含 `aarch64`、`x86_64`，按候选请求决定 debug/release 和有无测试后缀。稳定包名与 QA 后缀影响能否保数据升级，请在安装前核对设备上已有包的 ID 与签名。系统分享、实际输入法、前后台恢复和 Photo Picker 分别在同一 APK 上验收。[Android Windows 联调](docs/development/tauri-android-windows-playbook.md)
+
+Photo Picker 的系统层冒烟不依赖应用 UI 坐标。设备已连接时运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/dev/android-picker-smoke.ps1 -DeviceSerial <device-serial>
+```
+
+需要同时回读 APK 包身份和 manifest 查询时运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/dev/android-intent-audit.ps1 -ApkPath <apk-path> -DeviceSerial <device-serial>
+```
 
 ## CI/CD 自动化构建
 

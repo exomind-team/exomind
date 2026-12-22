@@ -268,6 +268,48 @@ $adb='...\\platform-tools\\adb.exe'
 - `dumpsys package`：核对 APK 版本真值
 - `logcat`：核对 Android 插件命令是否真的被调用
 
+#### 相册选择器：Photo Picker 与文件选择器回退
+
+Android 13 及以上的相册按钮优先走系统 Photo Picker。当前合同是裸
+`android.provider.action.PICK_IMAGES` Intent，类型为 `image/*`，并设置
+`android.intent.extra.ALLOW_MULTIPLE=true`。Photo Picker Intent **不能**附加
+`CATEGORY_OPENABLE`。本机实测附加该 category 会使 `resolveActivity` 返回空，
+从而把实际存在的 Photo Picker 错误判成不可用。
+
+应用 manifest 同时需要查询该 action。没有 package visibility query 时，
+`resolveActivity(PICK_IMAGES)` 也可能返回空：
+
+```xml
+<queries>
+    <intent>
+        <action android:name="android.provider.action.PICK_IMAGES" />
+    </intent>
+</queries>
+```
+
+Photo Picker 不可解析或启动异常时，才回退到 `ACTION_GET_CONTENT`。回退 Intent
+保留 `image/*` 和多选，加入 `CATEGORY_OPENABLE`，并显示 Toast 说明是系统照片
+选择器不可用还是未响应。失败信息必须说明下一步，不能只显示“未粘贴”或无上下文
+的空状态。
+
+实现见 [ClipboardImagePlugin.kt](../../crates/exomind-android-clipboard/android/src/main/java/ClipboardImagePlugin.kt)，
+可复跑的系统层检查见 [android-picker-smoke.ps1](../../scripts/dev/android-picker-smoke.ps1)。
+
+先验证设备系统层，再判断应用 UI：
+
+```powershell
+$adb = '<android-sdk-root>\\platform-tools\\adb.exe'
+& $adb -s <device-serial> shell am start -W `
+  -a android.provider.action.PICK_IMAGES `
+  -t 'image/*' `
+  --ez android.intent.extra.ALLOW_MULTIPLE true
+& $adb -s <device-serial> shell dumpsys activity activities
+```
+
+预期前台 Activity 包含 `com.android.providers.media.module` 和
+`PhotoPickerActivity`。应用按钮点击还依赖 Native service readiness。若服务尚未
+就绪，应记录为宿主准备问题，不能把它反推为 Photo Picker Intent 失败。
+
 #### 时间块结束旧通知重复排查
 
 若用户报告已经停止、结束，甚至已经启动新时间块后，手机仍持续收到旧的“时间块倒计时结束”通知，优先按四层拆开判断：

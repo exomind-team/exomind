@@ -6,6 +6,8 @@
 
 [日用输入、档案位置与空间管理路线图](2026-12-18-beta-daily-input-storage.md) · 记录已确认的产品方向与待验证实验，不改变同步 P0 的顺序。
 
+[β53 Android 相册与剪贴板预发送交接](../development/beta53-android-picker-and-clipboard-queue.md) · 已完成的系统 Intent 根因、事务状态机和分层验证证据。
+
 | 用途 | 阅读材料 |
 |---|---|
 | β45 后同步 P0 | [三端实测、当下回执与后台策略](2026-12-15-beta-sync-field-review.md) · [β46 分批开发与验收](2026-12-15-beta46-recovery.md) |
