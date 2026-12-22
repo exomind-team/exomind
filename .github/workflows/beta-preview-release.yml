@@ -2,7 +2,7 @@ name: Build & Release
 
 # 0.6 public preview promotion. The source is built and verified by the
 # immutable Beta Build Validation workflow first. This workflow only promotes
-# the exact four-platform artifacts belonging to the candidate source SHA.
+# the exact available platform artifacts belonging to the candidate source SHA.
 on:
   push:
     tags:
@@ -53,7 +53,7 @@ jobs:
             --jq '.artifacts[] | select(.expired == false) | {id, name, created_at, run_id: .workflow_run.id}' \
             | jq -s --arg sha "$source_sha" '
               map(select(.name | contains($sha)))
-              | map(select(.name | startswith("beta-windows-x64-") or startswith("beta-linux-x64-") or startswith("beta-macos-arm64-") or startswith("beta-android-")))
+              | map(select(.name | startswith("beta-windows-x64-") or startswith("beta-linux-x64-") or startswith("beta-android-")))
               | sort_by(.created_at)
               | group_by(if .name | startswith("beta-windows-x64-") then "windows" elif .name | startswith("beta-linux-x64-") then "linux" elif .name | startswith("beta-macos-arm64-") then "macos" else "android" end)
               | map(last)
@@ -61,7 +61,7 @@ jobs:
               | from_entries(map({key: .platform, value: .}))
             ' > "$RUNNER_TEMP/beta-artifacts.json"
 
-          for platform in windows linux macos android; do
+          for platform in windows linux android; do
             if [[ "$(jq -r --arg platform "$platform" '.[$platform].id // empty' "$RUNNER_TEMP/beta-artifacts.json")" == '' ]]; then
               echo "No non-expired Beta Validation artifact found for $platform and source $source_sha" >&2
               cat "$RUNNER_TEMP/beta-artifacts.json" >&2
@@ -69,7 +69,7 @@ jobs:
             fi
           done
           validation_run_id="$(jq -r '.windows.run_id' "$RUNNER_TEMP/beta-artifacts.json")"
-          for platform in linux macos android; do
+          for platform in linux android; do
             run_id="$(jq -r --arg platform "$platform" '.[$platform].run_id' "$RUNNER_TEMP/beta-artifacts.json")"
             if [[ "$run_id" != "$validation_run_id" ]]; then
               echo "Artifacts are from different workflow runs: windows=$validation_run_id $platform=$run_id" >&2
@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows, linux, macos, android]
+        platform: [windows, linux, android]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -115,7 +115,7 @@ jobs:
           case '${{ matrix.platform }}' in
             windows) find "incoming/${{ matrix.platform }}" -name '*.exe' -type f -print -quit | grep -q . ;;
             android) test "$(find "incoming/${{ matrix.platform }}" -name '*.apk' -type f | wc -l | tr -d ' ')" -ge 2 ;;
-            linux|macos) find "incoming/${{ matrix.platform }}" -name '*.tar.gz' -type f -print -quit | grep -q . ;;
+            linux) find "incoming/${{ matrix.platform }}" -name '*.tar.gz' -type f -print -quit | grep -q . ;;
           esac
           printf '%s\n' "Verified ${{ matrix.platform }} artifact $ARTIFACT_NAME"
       - uses: actions/upload-artifact@v7
@@ -143,7 +143,7 @@ jobs:
           set -euo pipefail
           rm -rf incoming
           mkdir -p incoming
-          for platform in windows linux macos android; do
+          for platform in windows linux android; do
             name="$(jq -r --arg platform "$platform" '.[$platform].name' <<< "$ARTIFACTS_JSON")"
             gh run download "$VALIDATION_RUN_ID" --name "$name" --dir "incoming/$platform"
           done
@@ -164,7 +164,6 @@ jobs:
           }
           copy_one "$(find incoming/windows -name '*.exe' -type f -print -quit)" "ExoMind-${TAG#v}-windows-x64.exe"
           copy_one "$(find incoming/linux -name '*.tar.gz' -type f -print -quit)" "ExoMind-${TAG#v}-linux-x64.tar.gz"
-          copy_one "$(find incoming/macos -name '*.tar.gz' -type f -print -quit)" "ExoMind-${TAG#v}-macos-arm64.tar.gz"
           copy_one "$(find incoming/android -name '*arm64-v8a*.apk' -type f -print -quit)" "ExoMind-${TAG#v}-android-arm64.apk"
           copy_one "$(find incoming/android -name '*x86_64*.apk' -type f -print -quit)" "ExoMind-${TAG#v}-android-x86_64.apk"
           node --input-type=module <<'NODE'
