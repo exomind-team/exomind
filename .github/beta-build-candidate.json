@@ -1,5 +1,5 @@
-{
-  "source_ref": "3a44457177547d2294355d705ae9a7c3f1c8aa8a",
-  "expected_sha": "3a44457177547d2294355d705ae9a7c3f1c8aa8a",
-  "expected_version": "0.6.0-beta46"
+﻿{
+    "expected_version":  "0.6.0-beta46",
+    "source_ref":  "ca8e2bc1c811483d4383f2e206a0f8e8fe8fc595",
+    "expected_sha":  "ca8e2bc1c811483d4383f2e206a0f8e8fe8fc595"
 }
