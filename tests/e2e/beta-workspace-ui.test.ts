@@ -165,9 +165,9 @@ test('files dropped on Now and pasted into the editor mount without sending or r
     document.querySelector('[aria-label="记录当下"]')!.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
   });
   await expect(page.getByLabel('原件队列').getByText('synthetic-paste.custom',{exact:true})).toBeVisible();
-  await expect(editor).toHaveValue('retain the current draft');
+  await expect(editor).toHaveText('retain the current draft');
   expect((await counters(page)).captures).toBe(0);expect((await counters(page)).timerCommands).toBe(0);
-  await expect(page.getByLabel('原件队列').getByText('原件已暂存，尚未提交记录',{exact:false})).toHaveCount(2);
+  await expect(page.getByLabel('原件队列').getByText('附件已校验就绪 · 记录尚未提交',{exact:false})).toHaveCount(2);
 });
 
 test('real container keeps controls reachable and fits narrow or short layouts', async ({ page }, info) => {
