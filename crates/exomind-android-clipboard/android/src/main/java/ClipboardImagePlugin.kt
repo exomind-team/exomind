@@ -9,6 +9,8 @@ import android.webkit.MimeTypeMap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import android.util.Base64
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -43,7 +45,11 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
     private val busy = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
     private var pendingImagePicker: Invoke? = null
-    private val imagePickerRequestCode = 4817
+    private val imagePickerLauncher = (activity as? ComponentActivity)?.registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        handleImagePickerResult(result.resultCode, result.data)
+    }
 
     @Command
     fun pickImages(invoke: Invoke) {
@@ -55,15 +61,16 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             addCategory(Intent.CATEGORY_OPENABLE)
         }
-        try { activity.startActivityForResult(intent, imagePickerRequestCode) }
+        try {
+            imagePickerLauncher?.launch(intent) ?: throw IllegalStateException("Activity Result API unavailable")
+        }
         catch (_: Exception) { pendingImagePicker = null; invoke.reject("系统相册不可用，请改用附件选择") }
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != imagePickerRequestCode) return false
-        val invoke = pendingImagePicker ?: return true
+    private fun handleImagePickerResult(resultCode: Int, data: Intent?) {
+        val invoke = pendingImagePicker ?: return
         pendingImagePicker = null
-        if (resultCode != Activity.RESULT_OK || data == null) { invoke.resolve(JSObject().put("files", JSONArray())); return true }
+        if (resultCode != Activity.RESULT_OK || data == null) { invoke.resolve(JSObject().put("files", JSONArray())); return }
         reader.execute {
             try {
                 val resolver = activity.contentResolver
@@ -84,7 +91,6 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject().put("files", files))
             } catch (_: Exception) { invoke.reject("无法读取所选图片，请重试") }
         }
-        return true
     }
 
     @Command
