@@ -57,15 +57,21 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
     fun pickImages(invoke: Invoke) {
         if (pendingImagePicker != null) { invoke.reject("正在选择图片，请稍候"); return }
         pendingImagePicker = invoke
-        val photoPicker = Intent("android.provider.action.PICK_IMAGES")
-        val fallback = Intent(Intent.ACTION_GET_CONTENT)
-        val usingPhotoPicker = android.os.Build.VERSION.SDK_INT >= 33 &&
-            activity.packageManager.resolveActivity(photoPicker, 0) != null
-        val action = (if (usingPhotoPicker) photoPicker else fallback).apply {
+        // Android Photo Picker does not advertise CATEGORY_OPENABLE on this
+        // device. T3Code uses the bare PICK_IMAGES action. Adding OPENABLE here
+        // makes resolveActivity return null even though the picker can launch.
+        val photoPicker = Intent("android.provider.action.PICK_IMAGES").apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "image/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             addCategory(Intent.CATEGORY_OPENABLE)
         }
+        val usingPhotoPicker = android.os.Build.VERSION.SDK_INT >= 33 &&
+            activity.packageManager.resolveActivity(photoPicker, 0) != null
+        val action = if (usingPhotoPicker) photoPicker else fallback
         if (!usingPhotoPicker) {
             Toast.makeText(activity, "系统照片选择器不可用，已切换到文件选择器", Toast.LENGTH_LONG).show()
         }
@@ -75,9 +81,6 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
         catch (_: Exception) {
             if (usingPhotoPicker) {
                 try {
-                    fallback.type = "image/*"
-                    fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    fallback.addCategory(Intent.CATEGORY_OPENABLE)
                     Toast.makeText(activity, "系统照片选择器未响应，已切换到文件选择器", Toast.LENGTH_LONG).show()
                     imagePickerLauncher?.launch(fallback)
                     return
