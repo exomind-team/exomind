@@ -121,7 +121,9 @@ jobs:
             target: x86_64-pc-windows-msvc
             executable: exomind.exe
           - label: macos-arm64
-            os: macos-latest
+            # Pin the hosted image so the macOS candidate does not remain in
+            # the floating latest-image queue during release validation.
+            os: macos-14
             target: aarch64-apple-darwin
             executable: exomind
           - label: linux-x64
