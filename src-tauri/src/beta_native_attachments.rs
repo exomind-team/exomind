@@ -339,9 +339,13 @@ pub(super) async fn beta_pick_attachment_images(
     }
     #[cfg(target_os = "android")]
     {
-        exomind_android_clipboard::pick_images(&app)
+        let files = exomind_android_clipboard::pick_images(&app)
             .await
-            .map_err(|_| failure("image_picker_failed", "系统相册未能打开或读取图片，请重试"))
+            .map_err(|_| failure("image_picker_failed", "系统相册未能打开或读取图片，请重试"))?;
+        files
+            .into_iter()
+            .map(|file| describe(PathBuf::from(file.path)))
+            .collect()
     }
 }
 #[tauri::command]
