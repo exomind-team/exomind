@@ -7,6 +7,7 @@ import { PageShell } from '@/ui/app/components/PageShell';
 import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { BetaComposerRow } from './BetaComposerRow';
 import { formatClipboardBlock } from './composer-commands';
+import { matchesBetaKeyChord, useBetaKeyboardShortcuts } from './keyboard-shortcuts';
 import { readBetaMessageClipboard } from './beta-message-clipboard';
 import { BetaMembers } from './BetaMembers';
 import { BetaReferencePicker, type Trigger } from './BetaReferencePicker';
@@ -52,9 +53,9 @@ import { BetaSettingsPage } from './BetaSettingsPage';
 import { BetaPeersPage } from './BetaPeersPage';
 import { useSyncActivity } from './use-sync-activity';
 import { DeliveryDetails, useEventDelivery } from './EventDelivery';
-import { BetaManagement, ManagementNavigation, useManagementNavigation, type MemberTab } from './BetaManagement';
+import { BetaManagement, ManagementNavigation, useManagementNavigation, type ManagementLaunch, type MemberTab } from './BetaManagement';
 import { nativeBetaPeersClient, type BetaPeersClient } from './peers-client';
-import { openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation, useBetaTimerStripClick, useBetaTimerStripPosition } from './preferences';
+import { getBetaPasteBlockSpacing, openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation, useBetaTimerStripClick, useBetaTimerStripPosition } from './preferences';
 import { mergeTimelineItems, refreshTimelineWindow } from './timeline-refresh';
 import { BetaProfileDialog } from './BetaProfileDialog';
 import { BetaProfileArchiveEntry } from './BetaProfileArchives';
@@ -79,7 +80,7 @@ import { useUserRangeExportState } from './user-range-export-state';
 import type { UserRangeSelection } from './user-range-export-client';
 import { BetaAttachmentProgress } from './BetaAttachmentProgress';
 import { FieldSelect } from '@/components/ui/field-select';
-import { pickNativeFiles } from './native-attachments';
+import { pickNativeFiles, pickNativeImages } from './native-attachments';
 import { useNativeAttachmentDrop } from './native-attachment-drop';
 import type { AttachmentSelection } from './native-attachment-types';
 import { BetaAudioRecordingController } from './beta-audio-recording';
@@ -194,10 +195,14 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   const [persistenceBusy,setPersistenceBusy]=useState(false);
   const [switching,setSwitching]=useState(false);
   const [section,setSection]=useState<BetaSection>('now');
-  const [launch, setLaunch] = useState<{ profile: string; tab: MemberTab }>();
+  const [launch, setLaunch] = useState<ManagementLaunch>();
+  const [managementDraftBusy, setManagementDraftBusy] = useState(false);
   const management = useMemo(() => client.members ? {
-    open: () => setSection('manage'), launch, consume: () => setLaunch(undefined),
-  } : null, [client.members, launch]);
+    open: () => setSection('manage'),
+    openIdentity: () => { setLaunch({ profile: profileId, tab: '署名' }); setSection('manage'); },
+    openMember: (subject?: string) => { setLaunch({ profile: profileId, tab: '成员', subject }); setSection('manage'); },
+    launch, consume: () => setLaunch(undefined), draftBusy: managementDraftBusy, setDraftBusy: setManagementDraftBusy,
+  } : null, [client.members, launch, profileId, managementDraftBusy]);
   const activityFailed = useSyncActivity(peers);
   const [inputFocusRequest, setInputFocusRequest] = useState(0);
   const workspace = useBetaWorkspacePresentation();
@@ -368,7 +373,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   <ManagementNavigation.Provider value={management}>
   <BetaAppShell section={section} onSectionChange={setSection} profileName={profileName} onProfileClick={()=>setProfileDialog(true)}
     management={management && status && <BetaManagement key={profileId} client={client} status={status} profile={profileId}
-      name={profileName} openMembers={tab => { setLaunch({ profile: profileId, tab }); setSection('now'); }}
+      name={profileName}
       openSync={() => setSection('sync')} openProfiles={() => setProfileDialog(true)}/>}
     sync={<BetaPeersPage peers={peers} visible={section==='sync'} profileId={profileId} profileName={profileName} runtimeId={status?.runtime_id??''} deviceId={status?.device_id??''} onJoined={joined} onEventsChanged={changed=>{if(changed===profileId)setEventRevision(value=>value+1);}}/>}
     settings={<BetaSettingsPage profileName={profileName} profileId={profileId} deviceId={status?.device_id??''} endpoint={endpoint} onManageProfile={()=>setProfileDialog(true)} summaryModel={client.summaryModel} onDisconnect={persistenceBusy?undefined:onDisconnect} visible={section==='settings'}/>}
@@ -597,24 +602,16 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const distinguishMembers = useCollaborationNames(deviceId, profileId);
   const membership = useMembers(client, profileId, page, visible);
   const [memberPanel, setMemberPanel] = useState<string | null>(null);
+  const [memberTab, setMemberTab] = useState<MemberTab>('提到我');
   const navigation = useManagementNavigation();
-  const [entryTab, setEntryTab] = useState<MemberTab>('成员');
-  useEffect(() => {
-    if (!navigation?.launch) return;
-    if (visible && navigation.launch.profile === profileId) {
-      setEntryTab(navigation.launch.tab);
-      setMemberPanel('');
-    }
-    navigation.consume();
-  }, [navigation, visible, profileId]);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const inserting = useRef<ObjectReference>();
   useEffect(() => {
     if (!visible) { setMemberPanel(null); setTrigger(null); }
   }, [visible]);
-  function showMember(subject = '') {
+  function showMember(subject = '', tab: MemberTab = '成员') {
     setTrigger(null);
-    setEntryTab('成员');
+    setMemberTab(tab);
     setMemberPanel(subject);
     membership.refresh();
   }
@@ -854,7 +851,10 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   }
   const draft = drafts.drafts[profileId];
   const editorRef = useRef<BetaCitationEditorHandle>(null);
+  const pasteSelection = useRef<{ start: number; end: number } | null>(null);
+  const captureEditorSelection = () => { pasteSelection.current = editorRef.current?.getSelection() ?? null; };
   const [dictating, setDictating] = useState(false);
+  const keyboardShortcuts = useBetaKeyboardShortcuts();
   useEffect(() => {
     if (!visible || !workspaceActive || nowDrawer || memberPanel !== null || dictating || timelineMode !== 'browse') return;
     function shortcut(event: KeyboardEvent) {
@@ -872,24 +872,25 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       }
       const idle = (event.target === document || event.target === document.body || event.target === window)
         && (!document.activeElement || document.activeElement === document.body);
+      if ((idle || event.target === editor.element) && matchesBetaKeyChord(event, keyboardShortcuts.quickTimer) && focus) {
+        event.preventDefault();
+        const snapshot = focus.snapshot();
+        if (snapshot.error || !snapshot.remote || snapshot.remote.active) openTimer();
+        else setQuickStart(true);
+        return;
+      }
       if (quickStart || event.altKey || event.metaKey) return;
-      if (idle && event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
+      if (keyboardShortcuts.focusComposerWithEnter && idle && event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
         event.preventDefault();
         editor.focus({ preventScroll: true });
       } else if (idle && !event.ctrlKey && !event.getModifierState('AltGraph')
           && /^[^\s\p{Cc}\p{Cs}]$/u.test(event.key) && document.getSelection()?.isCollapsed !== false) {
         if (editor.insertAtCaret(event.key)) event.preventDefault();
-      } else if ((idle || event.target === editor.element) && event.ctrlKey && event.shiftKey
-          && event.key.toLowerCase() === 't' && focus) {
-        event.preventDefault();
-        const snapshot = focus.snapshot();
-        if (snapshot.error || !snapshot.remote || snapshot.remote.active) openTimer();
-        else setQuickStart(true);
       }
     }
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);
-  }, [visible, workspaceActive, nowDrawer, memberPanel, dictating, timelineMode, quickStart, focus, profileId]);
+  }, [visible, workspaceActive, nowDrawer, memberPanel, dictating, timelineMode, quickStart, focus, profileId, keyboardShortcuts]);
   const dictationRef = useRef<BetaDictationHandle>(null);
   const [handoffEntry, setHandoffEntry] = useState<HandoffEntry | null>(null);
   useEffect(() => { if (!visible) setDictating(false); }, [visible]);
@@ -1059,7 +1060,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     if (!text) return;
     if (!editorRef.current?.insertText(text)) throw new Error('当前输入尚未就绪，请完成组合输入后重试。');
   }
-  async function pasteClipboard(read: () => Promise<{ files: AttachmentSelection[]; text: string }>) {
+  async function pasteClipboard(read: () => Promise<{ files: AttachmentSelection[]; text: string }>, selection = pasteSelection.current) {
     if (clipboardFlight.current) return;
     const flight = {}; clipboardFlight.current = flight; setClipboardBusy(true); setError('');
     const revision = controller.snapshot().drafts[profileId]?.revision ?? 0;
@@ -1072,7 +1073,10 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       if (result.text && revision !== (controller.snapshot().drafts[profileId]?.revision ?? 0)) throw new Error('草稿已变化，请再次粘贴；现有输入已保留');
       if (result.files.length && !client.originals) throw new Error('当前服务尚不支持附件原件');
       applyingClipboard.current = true;
-      try { insertComposerText(result.text); } finally { applyingClipboard.current = false; }
+      try {
+        if (selection) editorRef.current?.setSelectionRange(selection.start, selection.end);
+        insertComposerText(result.text);
+      } finally { applyingClipboard.current = false; }
       if (result.files.length) await controller.addFiles(profileId, result.files);
       if (alive.current && clipboardFlight.current === flight) {
         reportPaste('success');
@@ -1209,7 +1213,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       author={item.kind === 'capture' ? membership.author(item.record) : undefined}
       delivery={item.kind === 'capture' ? delivery.button(item.record) : undefined}
       authenticated={membership.verified.has(item.record.event_id)}
-      onMember={client.members ? showMember : undefined}
+      onMember={client.members ? subject => navigation?.openMember(subject) : undefined}
+      onOpenIdentity={client.members ? subject => navigation?.openMember(subject) : undefined}
       distinguishMembers={distinguishMembers}
       deviceLabel={deviceNames.label} onOpenReference={openMessageReference} rangeExport={rangeExportActions}
       exportMode={timelineMode === 'select-export'}
@@ -1247,7 +1252,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     }}>
     {nativeDropOver&&<div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-brand-accent bg-page/90 text-sm font-medium text-brand-accent dark:bg-page-dark/90" role="status">松开以挂载附件 · 不会自动发送</div>}
     <BetaNowHeader profileName={profileName} now={now}
-      onMembers={client.members ? () => showMember() : undefined}
+      onMembers={client.members ? () => showMember('', '提到我') : undefined}
       onOpenRecords={()=>openDrawer('records')} onOpenSearch={openSearch} onOpenTimer={openTimer}
       onProfile={onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}
       showDestinations={!desktopShell}/>
@@ -1400,7 +1405,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       requestAnimationFrame(() => { if (alive.current) editorRef.current?.focus({preventScroll:true}); }); }}
       onInsert={(range, comment) => appendCitation(citationFromSource(annotation.source, ...range, comment))} />}
     {delivery.selected && recordsActive && <DeliveryDetails {...delivery} record={delivery.selected} deviceLabel={deviceNames.label} openSync={onOpenSync}/>}
-    {memberPanel !== null && visible && client.members && <BetaMembers profile={profileId} profileName={profileName} initialTab={entryTab}
+    {memberPanel !== null && visible && client.members && <BetaMembers profile={profileId} profileName={profileName} initialTab={memberTab}
+      showMentions={memberTab === '提到我'}
       api={client.members} device={deviceId} directory={membership.directory} error={membership.error}
       selected={memberPanel || undefined} deviceLabel={deviceNames.label} onClose={() => setMemberPanel(null)}
       busyDraft={hasDraftContent || busy || !!pending.length || !!preparingPreSendCurrent || dictating || clipboardBusy}
@@ -1443,9 +1449,10 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       } catch { setError('草稿暂存失败，输入未确认。请保留窗口并重试。'); return false; } }}
       onPaste={event => {
         const files = clipboardImageFiles(event.clipboardData);
-        if (!files.length) {if(isTauri()){event.preventDefault();void pasteClipboard(readBetaClipboard);}return;}
+        if (!files.length) {if(isTauri()){event.preventDefault();captureEditorSelection();void pasteClipboard(readBetaClipboard);}return;}
         event.preventDefault();
         if (clipboardFlight.current) { setError('正在读取剪贴板，请稍候再试'); return; }
+        captureEditorSelection();
         const text = event.clipboardData.getData('text/plain');
         void pasteClipboard(async () => ({ files, text }));
       }}
@@ -1453,18 +1460,36 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       hasContent={hasDraftContent || !!preparingPreSendCurrent || !!pending.length}
       tags={<BetaCaptureTagsEditor tags={draft?.tags?.filter(tag => !reservedTag(tag)) ?? []} onChange={tags=>controller.setTags(profileId,tags)}/>}
       showTags={!!draft?.tags?.some(tag => !reservedTag(tag))}
-      voiceControl={client.originals && !dictating ? <BetaAudioRecorder controller={audioRecorder} profileId={profileId} profileName={profileName}
+      voiceControl={client.originals ? <BetaAudioRecorder controller={audioRecorder} profileId={profileId} profileName={profileName}
         profileNameFor={profileNameFor} onAddFile={addRecordedFile} onInsertTranscript={insertComposerText}
-        onReturnToProfile={onReturnToProfile}/> : false}
+        onReturnToProfile={onReturnToProfile} showRecordControl={false}/> : false}
       sendLabel={preparingPreSendCurrent ? '预发送已排队' : clipboardBusy ? '预发送' : '发送'}
-      onPasteClick={command => pasteClipboard(command === 'plain' ? readBetaClipboard : async () => ({
-        files: [], text: formatClipboardBlock(command, await readBetaMessageClipboard()),
-      }))}
+      onPasteClick={command => {
+        captureEditorSelection();
+        const selection = pasteSelection.current;
+        const draftText = controller.snapshot().drafts[profileId]?.text ?? '';
+        const caretAtEnd = !!selection && selection.start === selection.end && selection.end === draftText.length;
+        void pasteClipboard(command === 'plain' ? readBetaClipboard : async () => ({
+          files: [], text: formatClipboardBlock(command, await readBetaMessageClipboard(), {
+            caretAtEnd, spacing: getBetaPasteBlockSpacing(),
+          }),
+        }), selection);
+      }}
       pasteFeedback={pasteFeedback}
       onSend={submitAndRestoreComposerFocus}
       onAttachmentClick={client.originals ? () => {void chooseFiles();} : undefined}
+      onAlbumClick={client.originals && isTauri() ? () => { void pickNativeImages().then(files => { if (files.length) return controller.addFiles(profileId, files); }).catch(failure => setError(errorMessage(failure))); } : undefined}
       onImages={client.originals ? images => { void controller.addFiles(profileId, images).catch(dropError); } : undefined}
       dictating={dictating}
+      audioController={audioRecorder}
+      onStartAudio={() => {
+        const phase = audioRecorder.snapshot().phase;
+        if (phase === 'recording') { void audioRecorder.stop().catch(failure => setError(errorMessage(failure))); return; }
+        if (phase === 'idle' || phase === 'failed') {
+          void audioRecorder.start(profileId).catch(failure => setError(errorMessage(failure)));
+        }
+      }}
+      onCaptureEditorSelection={captureEditorSelection}
       onDictate={() => {
         setTrigger(null);
         if (dictating) { dictationRef.current?.stop(); return; }
@@ -1477,7 +1502,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       beforeControls={<>
       {trigger && visible && !dictating && <BetaReferencePicker profile={profileId} device={deviceId} client={client}
         directory={membership.directory} editor={editorRef.current?.element ?? null} error={membership.error}
-        trigger={trigger} onDismiss={() => setTrigger(null)} onManage={() => showMember()}
+        trigger={trigger} onDismiss={() => setTrigger(null)} onManage={() => navigation?.openMember(membership.directory?.subject ?? undefined)}
         onPick={(ref, label) => {
           const editor = editorRef.current;
           const end = trigger.start + trigger.query.length + 1;

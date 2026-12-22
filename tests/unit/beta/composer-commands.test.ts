@@ -2,12 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { formatClipboardBlock, pasteShortcut } from '@/beta/composer-commands';
 
 describe('formatted paste commands', () => {
-  it('quotes every line, preserves blank lines and separates the surrounding draft', () => {
-    expect(formatClipboardBlock('quote', 'first\r\n\r\nlast')).toBe('\n\n> first\n> \n> last\n\n');
+  it('starts a quote at the insertion point, preserves blank lines and adds two line breaks at draft end', () => {
+    expect(formatClipboardBlock('quote', 'first\r\n\r\nlast', { caretAtEnd: true, spacing: 'cursor' }))
+      .toBe('> first\n> \n> last\n\n');
   });
-  it('uses a longer fence than the pasted Markdown', () => {
-    expect(formatClipboardBlock('code', 'a\n```\nb')).toBe('\n\n````\na\n```\nb\n````\n\n');
-    expect(formatClipboardBlock('code', '')).toBe('');
+  it('keeps only the structural line break after a quote inserted before existing text', () => {
+    expect(formatClipboardBlock('quote', 'text', { caretAtEnd: false, spacing: 'cursor' })).toBe('> text\n');
+  });
+  it('uses a longer fence and only the structural line break when inserted before existing text', () => {
+    expect(formatClipboardBlock('code', 'a\n```\nb', { caretAtEnd: false, spacing: 'cursor' }))
+      .toBe('````\na\n```\nb\n````\n');
+  });
+  it('keeps the no-double-line-break preference at the draft end', () => {
+    expect(formatClipboardBlock('quote', 'text', { caretAtEnd: true, spacing: 'none' })).toBe('> text\n');
+  });
+  it('always adds the final blank line, regardless of the caret position', () => {
+    expect(formatClipboardBlock('code', 'text', { caretAtEnd: false, spacing: 'always' }))
+      .toBe('```\ntext\n```\n\n');
+  });
+  it('does not create a formatted block from empty clipboard text', () => {
+    expect(formatClipboardBlock('code', '', { caretAtEnd: true, spacing: 'cursor' })).toBe('');
   });
   it('does not override ordinary paste or IME composition', () => {
     const key = { code: 'KeyV', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: false };

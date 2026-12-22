@@ -22,6 +22,7 @@ export interface BetaAudioRecorderProps {
   onAddFile: BetaAudioAttachmentSink;
   onInsertTranscript?: (text: string) => void;
   onReturnToProfile?: (profileId: string) => void;
+  showRecordControl?: boolean;
 }
 
 function formatDuration(durationMs: number): string {
@@ -50,7 +51,7 @@ function ActionTooltip({ label, children }: { label: string; children: ReactElem
   return <Tooltip content={label}>{children}</Tooltip>;
 }
 
-export function BetaAudioRecorder({ controller, profileId, profileName, profileNameFor, onAddFile, onInsertTranscript, onReturnToProfile }: BetaAudioRecorderProps) {
+export function BetaAudioRecorder({ controller, profileId, profileName, profileNameFor, onAddFile, onInsertTranscript, onReturnToProfile, showRecordControl = true }: BetaAudioRecorderProps) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
   const [discardOpen, setDiscardOpen] = useState(false);
   const phase = snapshot.phase;
@@ -73,7 +74,7 @@ export function BetaAudioRecorder({ controller, profileId, profileName, profileN
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="beta-audio-recorder">
-      {(phase === 'idle' || phase === 'recording') && (
+      {showRecordControl && (phase === 'idle' || phase === 'recording') && (
         <ActionTooltip label={phase === 'recording' ? '停止并保留原声' : '开始原声录音'}>
           <Button
             type="button" size="icon" variant="ghost"

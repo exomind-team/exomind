@@ -307,6 +307,44 @@ pub(super) async fn beta_pick_attachment_files(
     }
 }
 #[tauri::command]
+pub(super) async fn beta_pick_attachment_images(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Arc<NativeState>>,
+) -> Result<Vec<SelectedFile>, Failure> {
+    trusted_window(&window, state.inner())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_dialog::{DialogExt, FilePath};
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "avif"])
+            .pick_files(move |files| {
+                let _ = tx.send(files);
+            });
+        let paths = rx.await.map_err(|_| io_error())?.unwrap_or_default();
+        tauri::async_runtime::spawn_blocking(move || {
+            paths
+                .into_iter()
+                .map(|file| match file {
+                    FilePath::Path(path) => describe(path),
+                    _ => Err(io_error()),
+                })
+                .collect()
+        })
+        .await
+        .map_err(|_| io_error())?
+    }
+    #[cfg(target_os = "android")]
+    {
+        exomind_android_clipboard::pick_images(&app)
+            .await
+            .map_err(|_| failure("image_picker_failed", "系统相册未能打开或读取图片，请重试"))
+    }
+}
+#[tauri::command]
 pub(super) async fn beta_clipboard_files(
     app: AppHandle,
     window: WebviewWindow,

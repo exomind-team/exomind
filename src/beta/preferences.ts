@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { EventDateDisplayMode } from '@/lib/eventlog/format-event-timestamp';
+import type { PasteBlockSpacing } from './composer-commands';
 
 const DATE_KEY = 'exomind:beta:date-display';
 const THEME_KEY = 'exomind:beta:theme';
@@ -11,6 +12,8 @@ const TIMER_POSITION_KEY = 'exomind:beta:timer-strip-position';
 const TIMER_CLICK_KEY = 'exomind:beta:timer-strip-click';
 const COMPOSER_SHORTCUT_KEY = 'exomind:beta:composer-shortcut';
 const CONFIRMATIONS_KEY = 'exomind:beta:show-confirmations';
+const PASTE_BLOCK_SPACING_KEY = 'exomind:beta:paste-block-spacing';
+const VOICE_PRIMARY_ACTION_KEY = 'exomind:beta:voice-primary-action';
 export const getBetaConfirmations = () => read(CONFIRMATIONS_KEY) !== 'false';
 export const setBetaConfirmations = (enabled: boolean) => persist(CONFIRMATIONS_KEY, String(enabled));
 const CHANGE_EVENT = 'exomind:beta:display-preference-changed';
@@ -18,6 +21,8 @@ export type BetaTheme = 'system' | 'light' | 'dark';
 export type BetaTimerStripPosition = 'bottom' | 'top';
 export type BetaTimerStripClick = 'expand' | 'ignore';
 export type BetaComposerShortcut = 'none' | 'camera' | 'album' | 'file';
+export type BetaPasteBlockSpacing = PasteBlockSpacing;
+export type BetaVoicePrimaryAction = 'transcription' | 'recording';
 
 function read(key: string): string | null {
   try { return typeof window === 'undefined' ? null : localStorage.getItem(key); }
@@ -51,6 +56,18 @@ export function setBetaComposerShortcut(value: string): void {
     throw new Error('请选择当前设备支持的输入工具');
   }
   persist(COMPOSER_SHORTCUT_KEY, value);
+}
+export function getBetaPasteBlockSpacing(): BetaPasteBlockSpacing {
+  const value = read(PASTE_BLOCK_SPACING_KEY);
+  return value === 'none' || value === 'always' ? value : 'cursor';
+}
+export function setBetaPasteBlockSpacing(value: BetaPasteBlockSpacing): void { persist(PASTE_BLOCK_SPACING_KEY, value); }
+export function getBetaVoicePrimaryAction(): BetaVoicePrimaryAction {
+  return read(VOICE_PRIMARY_ACTION_KEY) === 'recording' ? 'recording' : 'transcription';
+}
+export function setBetaVoicePrimaryAction(value: BetaVoicePrimaryAction): void { persist(VOICE_PRIMARY_ACTION_KEY, value); }
+export function useBetaVoicePrimaryAction(): BetaVoicePrimaryAction {
+  return useSyncExternalStore(subscribe, getBetaVoicePrimaryAction, () => 'transcription');
 }
 function persist(key: string, value: string): void {
   if (typeof window === 'undefined') throw new Error('当前环境无法保存显示设置');
@@ -168,7 +185,7 @@ export async function openBetaOverlayForProfile(profileId: string): Promise<void
 }
 function subscribe(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, LOW_POWER_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY, COMPOSER_SHORTCUT_KEY, CONFIRMATIONS_KEY].includes(event.key)) listener(); };
+  const storage = (event: StorageEvent) => { if (event.key === null || [DATE_KEY, THEME_KEY, ADAPTIVE_KEY, LOW_POWER_KEY, OVERLAY_KEY, TIMER_POSITION_KEY, TIMER_CLICK_KEY, COMPOSER_SHORTCUT_KEY, CONFIRMATIONS_KEY, PASTE_BLOCK_SPACING_KEY, VOICE_PRIMARY_ACTION_KEY].includes(event.key)) listener(); };
   window.addEventListener(CHANGE_EVENT, listener);
   window.addEventListener('storage', storage);
   return () => { window.removeEventListener(CHANGE_EVENT, listener); window.removeEventListener('storage', storage); };

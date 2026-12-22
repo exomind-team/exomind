@@ -18,6 +18,8 @@ import { BetaDictationSettings, DictationHistory } from './BetaDictationSettings
 import { collaborationNames } from './device-names';
 import { betaDesktopPreferences } from './desktop-preferences';
 import { BetaReminderRulesSettings } from './BetaReminderRulesSettings';
+import { BetaKeyboardShortcutsSettings } from './BetaKeyboardShortcutsSettings';
+import { BetaInputPreferencesSettings } from './BetaInputPreferencesSettings';
 
 /** Stable custom slots preserve the model editor's component lifetime while
  * registry values change. They contain existing multi-field stateful editors,
@@ -358,6 +360,8 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
   });
   if (bindings.android) items.push({ id: 'beta-deadline-alert-settings', label: '安卓系统提醒', category: 'timer', type: 'custom', component: AlertsPanel });
   items.push({ id: 'beta-reminder-rules', label: '提醒规则', description: '时间块到点、提前、延后与每日空闲提醒；支持列表、时间轴、按事件分组与固定时钟试跑', category: 'timer', icon: Bell, type: 'custom', component: ReminderRulesPanel });
+  items.push({ id: 'beta-input-preferences', label: '粘贴与语音输入', description: '格式块末尾空行策略与默认语音操作', category: 'input', icon: AudioLines, type: 'custom', component: BetaInputPreferencesSettings });
+  items.push({ id: 'beta-keyboard-shortcuts', label: '输入快捷键', description: '粘贴引用、粘贴代码块、快速打开时间块和空闲 Enter 聚焦', category: 'input', icon: Keyboard, type: 'custom', component: BetaKeyboardShortcutsSettings });
   items.push({ id: 'beta-summary-model-settings', label: '回顾模型', category: 'ai', type: 'custom', component: ModelPanel }, {
     id: 'beta-runtime-location', label: '当前运行位置', category: 'connection', icon: MapPin, type: 'custom', component: LocationPanel,
   }, {

@@ -13,6 +13,7 @@ export function validateNativeFiles(value:unknown):NativeAttachmentFile[] {
 }
 export async function describeNativeFiles(paths:string[]):Promise<NativeAttachmentFile[]> { return validateNativeFiles(await invoke('beta_describe_attachment_paths',{paths})); }
 export async function pickNativeFiles(multiple:boolean):Promise<NativeAttachmentFile[]> { return validateNativeFiles(await invoke('beta_pick_attachment_files',{multiple})); }
+export async function pickNativeImages():Promise<NativeAttachmentFile[]> { return validateNativeFiles(await invoke('beta_pick_attachment_images')); }
 
 export function nativeProgress(work:FileSourceWork):Channel<unknown> {
   const channel=new Channel<unknown>();

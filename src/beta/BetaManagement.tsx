@@ -1,42 +1,62 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { isTauri, invoke } from '@tauri-apps/api/core';
-import { AtSign, ChevronRight, ContactRound, FolderOpen, KeyRound, Signature, Waypoints } from 'lucide-react';
+import { ChevronRight, ContactRound, FolderOpen, KeyRound, Signature, Waypoints } from 'lucide-react';
 import { PageShell } from '@/ui/app/components/PageShell';
 import { createAgentGrantsClient } from './agent-grants-client';
 import { BetaAgentGrantsEntry } from './BetaAgentGrantsPanel';
+import { BetaMembers } from './BetaMembers';
 import type { BetaClient, BetaStatus } from './client';
 import { groupMembers, ownCard } from './members';
 import { useMembers } from './use-members';
 
 export type MemberTab = '成员' | '提到我' | '署名' | '登录';
+export interface ManagementLaunch { profile: string; tab: MemberTab; subject?: string }
 export const ManagementNavigation = createContext<{
   open: () => void;
-  launch?: { profile: string; tab: MemberTab };
+  openIdentity: () => void;
+  openMember: (subject?: string) => void;
+  launch?: ManagementLaunch;
   consume: () => void;
+  draftBusy: boolean;
+  setDraftBusy: (busy: boolean) => void;
 } | null>(null);
 export const useManagementNavigation = () => useContext(ManagementNavigation);
 
-export function BetaManagement({ client, status, profile, name, openMembers, openSync, openProfiles }: {
+export function BetaManagement({ client, status, profile, name, openSync, openProfiles }: {
   client: BetaClient; status: BetaStatus; profile: string; name: string;
-  openMembers: (tab: MemberTab) => void; openSync: () => void; openProfiles: () => void;
+  openSync: () => void; openProfiles: () => void;
 }) {
+  const navigation = useManagementNavigation();
   const { directory, error, refresh } = useMembers(client, profile, null, !!profile);
   const [grants] = useState(() => isTauri() ? createAgentGrantsClient(invoke) : null);
+  const [memberPage, setMemberPage] = useState<{ tab: MemberTab; subject?: string } | null>(null);
+  useEffect(() => {
+    const launch = navigation?.launch;
+    if (!launch || launch.profile !== profile) return;
+    if (launch.tab !== '提到我') setMemberPage({ tab: launch.tab, subject: launch.subject });
+    navigation.consume();
+  }, [navigation, profile]);
   const own = ownCard(directory, status.device_id);
   const canManage = !!client.members?.manage;
   const groups = groupMembers(directory?.members ?? []);
   const sources = own ? groups.find(group => group.cards.includes(own))?.cards ?? [] : [];
   const waiting = directory?.members.filter(card => !card.trusted).length ?? 0;
   const entries = [
-    { label: '成员与来源', icon: ContactRound, hint: waiting ? `${waiting} 个来源待核对` : '核对署名、公钥和设备', action: () => openMembers('成员') },
-    { label: '提到我', icon: AtSign, hint: '查看本机已核验的提及', action: () => openMembers('提到我') },
+    { label: '成员与来源', icon: ContactRound, hint: waiting ? `${waiting} 个来源待核对` : '核对署名、公钥和设备', action: () => setMemberPage({ tab: '成员' }) },
     ...(canManage ? [
-      { label: '身份与署名', icon: Signature, hint: own ? '修改名字和本档案称呼' : '确认并发布本机名片', action: () => openMembers('署名') },
-      { label: '跨端登录', icon: KeyRound, hint: '只在自己的可信设备上共享身份', action: () => openMembers('登录') },
+      { label: '身份与署名', icon: Signature, hint: own ? '修改名字和本档案称呼' : '确认并发布本机名片', action: () => setMemberPage({ tab: '署名' }) },
+      { label: '跨端登录', icon: KeyRound, hint: '只在自己的可信设备上共享身份', action: () => setMemberPage({ tab: '登录' }) },
     ] : []),
     { label: '管理档案', icon: FolderOpen, hint: name, action: openProfiles },
     { label: '设备同步', icon: Waypoints, hint: '核对连接、回执和原件', action: openSync },
   ];
+  if (memberPage && client.members) return <PageShell title={memberPage.subject ? '身份' : '身份管理'} contentClassName="overflow-y-auto">
+    <BetaMembers presentation="page" showMentions={false} initialTab={memberPage.tab} api={client.members}
+      profile={profile} profileName={name} device={status.device_id} directory={directory} error={error}
+      selected={memberPage.subject} deviceLabel={deviceId => deviceId === status.device_id ? '本机' : deviceId.slice(0, 8)}
+      onClose={() => setMemberPage(null)} onRefresh={refresh} onLocate={() => {}}
+      busyDraft={navigation?.draftBusy ?? false}/>
+  </PageShell>;
   return <PageShell title="管理" contentClassName="overflow-y-auto">
     <section aria-label="当前身份与档案" className="mx-auto max-w-2xl space-y-5 px-4 py-5">
       <header className="flex items-center gap-3">

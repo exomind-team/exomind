@@ -1636,6 +1636,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             local_sources::beta_remove_local_source,
             attachments::beta_describe_attachment_paths,
             attachments::beta_pick_attachment_files,
+            attachments::beta_pick_attachment_images,
             attachments::beta_clipboard_files,
             attachments::beta_import_attachment_path,
             attachments::beta_stage_local_attachment,

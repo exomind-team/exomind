@@ -24,6 +24,8 @@ interface Props {
   onRefresh: () => void;
   onLocate: (event: string) => void;
   busyDraft: boolean;
+  presentation?: 'dialog' | 'page';
+  showMentions?: boolean;
 }
 
 function Inbox({ api, profile, directory, onLocate, deviceLabel }: Props) {
@@ -185,13 +187,9 @@ export function BetaMembers(props: Props) {
       if (mounted.current) setBusy(false);
     }
   }
-  return <Dialog open onOpenChange={open => { if (!open) props.onClose(); }}>
-    <DialogContent className="max-h-[86dvh] min-w-0 overflow-y-auto [scrollbar-width:none]">
-      <DialogHeader><DialogTitle>身份与提及 · {profileName}</DialogTitle>
-        <DialogDescription>提及对本档案的获准读者可见，不是私信，也不会自动执行。</DialogDescription>
-      </DialogHeader>
+  const memberContent = <>
       <div className="flex flex-wrap gap-1">
-        {['成员', '提到我', ...(api.manage ? ['署名', '登录'] : [])].map(label =>
+        {['成员', ...(props.showMentions === false ? [] : ['提到我']), ...(api.manage ? ['署名', '登录'] : [])].map(label =>
           <Button key={label} size="sm" variant={tab === label ? 'default' : 'ghost'} aria-pressed={tab === label} onClick={() => setTab(label)}>
             {label === '提到我' && <AtSign size={15}/>}{label}</Button>)}
       </div>
@@ -237,6 +235,21 @@ export function BetaMembers(props: Props) {
         ? <Publish key={directory.subject ?? profile} profile={profile} busy={busy} run={run} current={own}/>
         : <p role="status">请先核对本档案名片。</p>)}
       {api.manage && tab === '登录' && <Login result={result} busy={busy} run={run} busyDraft={props.busyDraft}/>}
+  </>;
+  if (props.presentation === 'page') return <section className="mx-auto max-w-2xl space-y-3 px-4 py-4" aria-label={`身份与提及 · ${profileName}`}>
+    <header className="space-y-1">
+      <Button type="button" size="sm" variant="ghost" onClick={props.onClose}>返回管理</Button>
+      <h2 className="text-lg font-semibold">身份与提及 · {profileName}</h2>
+      <p className="text-xs text-secondary">提及对本档案的获准读者可见，不是私信，也不会自动执行。</p>
+    </header>
+    {memberContent}
+  </section>;
+  return <Dialog open onOpenChange={open => { if (!open) props.onClose(); }}>
+    <DialogContent className="max-h-[86dvh] min-w-0 overflow-y-auto [scrollbar-width:none]">
+      <DialogHeader><DialogTitle>身份与提及 · {profileName}</DialogTitle>
+        <DialogDescription>提及对本档案的获准读者可见，不是私信，也不会自动执行。</DialogDescription>
+      </DialogHeader>
+      {memberContent}
     </DialogContent>
   </Dialog>;
 }

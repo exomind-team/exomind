@@ -43,6 +43,19 @@ pub async fn read_files<R: Runtime>(
     .map_err(|_| "剪贴板读取中断".to_string())?
 }
 
+#[cfg(target_os = "android")]
+pub async fn pick_images<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Vec<ClipboardFile>, String> {
+    #[derive(Deserialize)]
+    struct Response { files: Vec<ClipboardFile> }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AndroidClipboard<R>>().0
+            .run_mobile_plugin::<Response>("pickImages", ())
+            .map(|response| response.files)
+            .map_err(|_| "无法打开系统相册，请重试".to_string())
+    }).await.map_err(|_| "系统相册选择中断".to_string())?
+}
+
 #[tauri::command]
 async fn read_image<R: Runtime>(
     app: tauri::AppHandle<R>,

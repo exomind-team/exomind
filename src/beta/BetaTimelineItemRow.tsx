@@ -29,6 +29,7 @@ interface BetaTimelineItemRowProps {
   author?: Member;
   authenticated?: boolean;
   onMember?: (subject: string) => void;
+  onOpenIdentity?: (subject: string) => void;
   distinguishMembers?: boolean;
   onHandoff?: (entry: HandoffEntry) => void;
   onReply: (source: BetaMessageReferenceSource) => void;
@@ -101,7 +102,7 @@ export function BetaTimelineItemRow({
   recordsActive,
   deviceLabel,
   onReply, onAnnotate, onHandoff, distinguishMembers, selection, citationMode = 'inline', citationSourceLabel,
-  author, authenticated, onMember, delivery,
+  author, authenticated, onMember, onOpenIdentity, delivery,
   onCorrect,
   onOpenReference,
   sourceLabel,
@@ -215,7 +216,11 @@ export function BetaTimelineItemRow({
         onBubbleBlankClick={toggleMessageActions}
         located={located}
         avatar={journal
-          ? <div className={`beta-now-who ${event.author_kind === 'human' ? 'me' : ''}`} aria-hidden="true">
+          ? author && onOpenIdentity
+            ? <button type="button" className="beta-now-who-button" aria-label={`打开身份：${author.alias}`} onClick={() => onOpenIdentity(author.subject)}>
+              <span className={`beta-now-who ${event.author_kind === 'human' ? 'me' : ''}`} aria-hidden="true">{author.alias.slice(0, 1)}</span>
+            </button>
+            : <div className={`beta-now-who ${event.author_kind === 'human' ? 'me' : ''}`} aria-hidden="true">
             {onMember ? author?.alias.slice(0, 1) || (event.author_kind === 'human' ? '人' : 'A')
               : event.author_kind === 'human' ? (member ? '人' : '我') : agent?.initial}
           </div>

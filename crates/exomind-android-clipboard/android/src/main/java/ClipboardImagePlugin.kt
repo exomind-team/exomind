@@ -42,6 +42,50 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
     private val reader = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
+    private var pendingImagePicker: Invoke? = null
+    private val imagePickerRequestCode = 4817
+
+    @Command
+    fun pickImages(invoke: Invoke) {
+        if (pendingImagePicker != null) { invoke.reject("正在选择图片，请稍候"); return }
+        pendingImagePicker = invoke
+        val intent = Intent(if (android.os.Build.VERSION.SDK_INT >= 33)
+            "android.provider.action.PICK_IMAGES" else Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        try { activity.startActivityForResult(intent, imagePickerRequestCode) }
+        catch (_: Exception) { pendingImagePicker = null; invoke.reject("系统相册不可用，请改用附件选择") }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != imagePickerRequestCode) return false
+        val invoke = pendingImagePicker ?: return true
+        pendingImagePicker = null
+        if (resultCode != Activity.RESULT_OK || data == null) { invoke.resolve(JSObject().put("files", JSONArray())); return true }
+        reader.execute {
+            try {
+                val resolver = activity.contentResolver
+                val uris = mutableListOf<Uri>()
+                data.clipData?.let { clip -> for (index in 0 until clip.itemCount) uris += clip.getItemAt(index).uri }
+                if (uris.isEmpty()) data.data?.let(uris::add)
+                val files = JSONArray()
+                val directory = File(activity.cacheDir, "beta-image-picker/${UUID.randomUUID()}")
+                require(directory.mkdirs())
+                uris.distinct().forEachIndexed { index, uri ->
+                    val mediaType = resolver.getType(uri)?.lowercase() ?: "image/*"
+                    require(mediaType.startsWith("image/"))
+                    val name = "photo-${index + 1}." + when (mediaType) { "image/png" -> "png"; "image/webp" -> "webp"; else -> "jpg" }
+                    val destination = File(directory, name)
+                    resolver.openInputStream(uri)?.use { input -> destination.outputStream().use { output -> input.copyTo(output) } } ?: error("read")
+                    files.put(JSObject().put("path", destination.absolutePath).put("fileName", name).put("mediaType", mediaType))
+                }
+                invoke.resolve(JSObject().put("files", files))
+            } catch (_: Exception) { invoke.reject("无法读取所选图片，请重试") }
+        }
+        return true
+    }
 
     @Command
     fun readFiles(invoke: Invoke) {

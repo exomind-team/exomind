@@ -48,7 +48,7 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
   };
   return <><header className="beta-now-top" data-testid="beta-now-header">
     <div className="beta-now-brand">
-      {management ? <button type="button" className="beta-now-mark" aria-label="打开身份管理" title="管理身份与档案" onClick={management.open}>我</button>
+      {management ? <button type="button" className="beta-now-mark" aria-label="打开我的身份" title="打开我的身份" onClick={management.openIdentity}>我</button>
         : <div className="beta-now-mark" aria-hidden="true">外</div>}
       <div className="beta-now-brand-copy"><b>外心 · 记录</b><small>{profileName || '未打开档案'} · {dateSubtitle(now)}</small></div>
     </div>
@@ -83,7 +83,7 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
           <Ellipsis size={17} aria-hidden="true" />
         </summary>
         <div className="beta-now-menu-body">
-          {onMembers && <button type="button" className="beta-now-ghost" onClick={onMembers}>身份与提及</button>}
+          {onMembers && <button type="button" className="beta-now-ghost" onClick={onMembers}>提到我</button>}
           <button type="button" className="beta-now-ghost" onClick={onOpenRecords}>记录选项</button>
           <button type="button" className="beta-now-ghost" onClick={onOpenTimer}>时间块</button>
           {onProfile && <button type="button" className="beta-now-ghost" aria-label={`打开档案：${profileName || '未打开档案'}`} onClick={onProfile}>打开档案：{profileName || '未打开档案'}</button>}
