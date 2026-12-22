@@ -8,6 +8,8 @@
 
 [β53 Android 相册与剪贴板预发送交接](../development/beta53-android-picker-and-clipboard-queue.md) · 已完成的系统 Intent 根因、事务状态机和分层验证证据。
 
+[β54 快捷键与尺寸优化交接](../development/beta54-shortcuts-and-size-handoff.md) · 快捷键根因、音频瘦身、CI 与 PC/Android 验收边界。
+
 | 用途 | 阅读材料 |
 |---|---|
 | β45 后同步 P0 | [三端实测、当下回执与后台策略](2026-12-15-beta-sync-field-review.md) · [β46 分批开发与验收](2026-12-15-beta46-recovery.md) |

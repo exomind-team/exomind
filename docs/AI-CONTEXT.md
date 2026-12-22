@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**β53 Android 相册与剪贴板预发送修复候选已出**。应用源码 `608eb8450a4fa1ef89c1cdddc543630b9a1158bb`，候选锁提交 `93121199650185c68eba3571a872cfb935746f83`，版本 `0.6.0-beta53`，Android versionCode `6053`。Beta Build Validation [run 51100805675](https://github.com/exomind-team/exomind/actions/runs/51100805675) 的 Android、Windows、Linux job 通过，macOS job 被取消。相册选择器已按 T3Code 的裸 `PICK_IMAGES` Intent、manifest query 和 `GET_CONTENT` 回退收敛；剪贴板预发送已把文字插入和附件暂存纳入同一事务，并在真实 revision 上入队。分层证据、ADB 命令、脚本和已知边界见[β53 Android 相册与剪贴板预发送交接](development/beta53-android-picker-and-clipboard-queue.md)。
+**β54 快捷键与尺寸修订候选已出**。应用源码 `c437a6eb0f3de66970bc3bf2351a3e6ff98286f3`，候选锁提交 `b68fdf3fc17ffa358ede7f09261b20ec1266f4f3`，版本 `0.6.0-beta54`，Android versionCode `6054`。Beta Build Validation [run 51174067532](https://github.com/exomind-team/exomind/actions/runs/51174067532) 的四个平台全部通过。β54 允许 Alt/Shift 组合、把时间块快捷键移到工作区常驻 capture-phase 监听，并压缩提醒音频而保持 preset ID 不变。PC EXE 已真实启动并通过 monitor doctor；Android 实机验收仍等待 ADB 设备。[β54 快捷键与尺寸交接](development/beta54-shortcuts-and-size-handoff.md) · [β53 Android 相册与剪贴板交接](development/beta53-android-picker-and-clipboard-queue.md)。
 
 β45 及 β44 的交接、身份、语音和同步材料保留为历史验收证据，不再作为当前候选入口。新候选优先以候选锁、源码 SHA、对应 Actions run 和设备回读为真值。
 
