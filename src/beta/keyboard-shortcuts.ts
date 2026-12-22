@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 export const BETA_KEYBOARD_SHORTCUTS_STORAGE_KEY = 'exomind:beta:keyboard-shortcuts';
 const CHANGE_EVENT = 'exomind:beta:keyboard-shortcuts-changed';
 
-export type BetaKeyboardShortcutAction = 'pasteQuote' | 'pasteCode' | 'quickTimer';
+export type BetaKeyboardShortcutAction = 'pasteQuote' | 'pasteCode' | 'quickTimer' | 'pauseTimer' | 'endTimer';
 export interface BetaKeyChord {
   code: string;
   ctrl: boolean;
@@ -15,6 +15,8 @@ export interface BetaKeyboardShortcuts {
   pasteQuote: BetaKeyChord;
   pasteCode: BetaKeyChord;
   quickTimer: BetaKeyChord;
+  pauseTimer: BetaKeyChord;
+  endTimer: BetaKeyChord;
   focusComposerWithEnter: boolean;
 }
 
@@ -22,6 +24,8 @@ export const DEFAULT_BETA_KEYBOARD_SHORTCUTS: Readonly<BetaKeyboardShortcuts> = 
   pasteQuote: { code: 'KeyV', ctrl: true, alt: true, shift: false, meta: false },
   pasteCode: { code: 'KeyV', ctrl: true, alt: true, shift: true, meta: false },
   quickTimer: { code: 'KeyT', ctrl: true, alt: false, shift: true, meta: false },
+  pauseTimer: { code: 'KeyP', ctrl: true, alt: true, shift: false, meta: false },
+  endTimer: { code: 'KeyE', ctrl: true, alt: true, shift: true, meta: false },
   focusComposerWithEnter: true,
 };
 let cached: BetaKeyboardShortcuts | undefined;
@@ -37,6 +41,8 @@ function defaultCopy(): BetaKeyboardShortcuts {
     pasteQuote: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.pasteQuote },
     pasteCode: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.pasteCode },
     quickTimer: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.quickTimer },
+    pauseTimer: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.pauseTimer },
+    endTimer: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.endTimer },
     focusComposerWithEnter: DEFAULT_BETA_KEYBOARD_SHORTCUTS.focusComposerWithEnter,
   };
 }
@@ -63,11 +69,13 @@ function normalize(value: unknown): BetaKeyboardShortcuts {
     pasteQuote: validChord(record.pasteQuote) ? record.pasteQuote : defaults.pasteQuote,
     pasteCode: validChord(record.pasteCode) ? record.pasteCode : defaults.pasteCode,
     quickTimer: validChord(record.quickTimer) ? record.quickTimer : defaults.quickTimer,
+    pauseTimer: validChord(record.pauseTimer) ? record.pauseTimer : defaults.pauseTimer,
+    endTimer: validChord(record.endTimer) ? record.endTimer : defaults.endTimer,
     focusComposerWithEnter: typeof record.focusComposerWithEnter === 'boolean'
       ? record.focusComposerWithEnter : defaults.focusComposerWithEnter,
   };
-  if (sameChord(next.pasteQuote, next.pasteCode) || sameChord(next.pasteQuote, next.quickTimer)
-      || sameChord(next.pasteCode, next.quickTimer)) return defaults;
+  const chords = [next.pasteQuote, next.pasteCode, next.quickTimer, next.pauseTimer, next.endTimer];
+  if (chords.some((chord, index) => chords.some((other, otherIndex) => index !== otherIndex && sameChord(chord, other)))) return defaults;
   return next;
 }
 
@@ -108,7 +116,9 @@ export function setBetaKeyboardShortcut(action: BetaKeyboardShortcutAction, chor
   const next = read();
   if ((action !== 'pasteQuote' && sameChord(next.pasteQuote, chord))
       || (action !== 'pasteCode' && sameChord(next.pasteCode, chord))
-      || (action !== 'quickTimer' && sameChord(next.quickTimer, chord))) {
+      || (action !== 'quickTimer' && sameChord(next.quickTimer, chord))
+      || (action !== 'pauseTimer' && sameChord(next.pauseTimer, chord))
+      || (action !== 'endTimer' && sameChord(next.endTimer, chord))) {
     throw new Error('这个组合键已分配给其他操作');
   }
   next[action] = { ...chord };

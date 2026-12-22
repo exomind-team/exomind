@@ -11,6 +11,7 @@ import { useFeedbackRequest, type BetaFocusFeedbackRequest } from './feedback-re
 import { BetaFeedbackRecovery, feedbackOperation } from './BetaFeedbackRecovery';
 import { ChevronDown, RefreshCw, Target } from 'lucide-react';
 import { FieldSelect } from '@/components/ui/field-select';
+import { matchesBetaKeyChord, useBetaKeyboardShortcuts } from './keyboard-shortcuts';
 
 const message=(error:unknown)=>error&&typeof error==='object'&&'message'in error?String(error.message):'时间块操作尚未确认，请查证后重试';
 type Panel={kind:'start'}|{kind:'rotate';from:string;name:string}|null;
@@ -22,6 +23,7 @@ export type { BetaFocusFeedbackRequest } from './feedback-request';
  * panel/dialog choices; controller/journal/Host own intent and business state. */
 export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffTarget,feedbackRequest,onHandoffReady,onOpenSync,onCollapse,visible=true}:{controller:BetaTimeblockController;client:BetaClient;profileId:string;onCommitted?:()=>void;handoffTarget?:BetaFocusHandoffTarget;feedbackRequest?:BetaFocusFeedbackRequest;onHandoffReady?:(id:string,hint:string,attempt:number)=>void;onOpenSync?:()=>void;onCollapse?:()=>void;visible?:boolean}){
   const state=useSyncExternalStore(controller.subscribe,controller.snapshot);
+  const keyboardShortcuts = useBetaKeyboardShortcuts();
   const observing = useBetaViewActive(visible);
   const [panel,setPanel]=useState<Panel>(null);
   const initializedOwner=useRef<BetaTimeblockController|null>(null);
@@ -65,6 +67,25 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
   async function run(action:()=>Promise<BetaReceipt|null>,completed?:()=>void){
     setError('');try{const receipt=await action();if(receipt&&alive.current){completed?.();onCommitted?.();}}catch(failure){if(alive.current)setError(message(failure));}
   }
+  useEffect(()=>{
+    if(!visible)return;
+    const onKeyDown=(event:globalThis.KeyboardEvent)=>{
+      if(event.defaultPrevented||event.repeat||isComposingKey(event)||event.altKey&&!event.ctrlKey&&!event.metaKey)return;
+      if(Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]')).some(panel=>!panel.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]')))return;
+      const active=controller.snapshot().remote?.active;
+      if(!active)return;
+      if(matchesBetaKeyChord(event,keyboardShortcuts.pauseTimer)){
+        event.preventDefault();
+        void run(()=>controller.control(active.phase==='paused'?'resume':'pause',active.block_id));
+      }else if(matchesBetaKeyChord(event,keyboardShortcuts.endTimer)){
+        event.preventDefault();
+        if(active.phase==='feedback_pending')setFeedback({id:active.block_id,kind:'submit'});
+        else void run(()=>controller.control('end_action',active.block_id),()=>setFeedback({id:active.block_id,kind:'submit'}));
+      }
+    };
+    document.addEventListener('keydown',onKeyDown);
+    return()=>document.removeEventListener('keydown',onKeyDown);
+  },[visible,controller,keyboardShortcuts,run]);
   function setDraft(patch:Parameters<BetaTimeblockController['setStartDraft']>[0]){try{controller.setStartDraft(patch);}catch(failure){setError(message(failure));}}
   function start(){if(disabled){setError('当前操作或本机暂存尚未确认，请先查证');return;}
     if(custom.editing&&!applyMinutes(custom.text))return;

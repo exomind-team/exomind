@@ -8,6 +8,8 @@ const actions: { id: BetaKeyboardShortcutAction; label: string }[] = [
   { id: 'pasteQuote', label: '粘贴为引用' },
   { id: 'pasteCode', label: '粘贴为代码块' },
   { id: 'quickTimer', label: '快速打开时间块' },
+  { id: 'pauseTimer', label: '暂停/继续当前时间块' },
+  { id: 'endTimer', label: '结束时间块并填写反馈' },
 ];
 
 export function BetaKeyboardShortcutsSettings() {
@@ -34,7 +36,7 @@ export function BetaKeyboardShortcutsSettings() {
   }
   return <SettingsSection title="输入快捷键" testId="beta-keyboard-shortcuts-settings">
     <div className="space-y-3 px-4 py-3">
-      <p className="text-xs text-secondary">快捷键只在输入区可用；组合输入时不触发。普通粘贴仍使用系统原有快捷键。</p>
+      <p className="text-xs text-secondary">这些快捷键在当前 Beta 窗口可用；输入法组合、对话框和菜单打开时不接管。普通粘贴仍使用系统原有快捷键。时间块启动先打开配置，填写名称后可用 Ctrl/Cmd+Enter 开始。</p>
       {actions.map(({ id, label }) => <div key={id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border-page pt-3">
         <span className="text-sm">{label}</span>
         <Button type="button" size="sm" variant={capturing === id ? 'secondary' : 'outline'}
