@@ -58,7 +58,7 @@ jobs:
               | group_by(if .name | startswith("beta-windows-x64-") then "windows" elif .name | startswith("beta-linux-x64-") then "linux" elif .name | startswith("beta-macos-arm64-") then "macos" else "android" end)
               | map(last)
               | map({platform: (if .name | startswith("beta-windows-x64-") then "windows" elif .name | startswith("beta-linux-x64-") then "linux" elif .name | startswith("beta-macos-arm64-") then "macos" else "android" end), id, name, run_id})
-              | from_entries(map({key: .platform, value: .}))
+              | reduce .[] as $item ({}; .[$item.platform] = $item)
             ' > "$RUNNER_TEMP/beta-artifacts.json"
 
           for platform in windows linux android; do
