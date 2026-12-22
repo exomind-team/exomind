@@ -133,6 +133,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.8'
       - name: Download verified artifacts again for deterministic packaging
         env:
           GH_TOKEN: ${{ github.token }}
