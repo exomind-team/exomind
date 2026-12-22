@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*" # 单一发布 tag：v0.x.y
+      - "!v0.6.*" # 0.6 Beta preview is promoted by beta-preview-release.yml from the exact Beta Validation artifacts.
   workflow_dispatch:
     inputs:
       validate_release:

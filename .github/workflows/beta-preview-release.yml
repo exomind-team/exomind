@@ -1,0 +1,200 @@
+name: Build & Release
+
+# 0.6 public preview promotion. The source is built and verified by the
+# immutable Beta Build Validation workflow first. This workflow only promotes
+# the exact four-platform artifacts belonging to the candidate source SHA.
+on:
+  push:
+    tags:
+      - 'v0.6.*'
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: beta-preview-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-candidate:
+    runs-on: ubuntu-22.04
+    outputs:
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      beta_version: ${{ steps.resolve.outputs.beta_version }}
+      validation_run_id: ${{ steps.resolve.outputs.validation_run_id }}
+      artifacts_json: ${{ steps.resolve.outputs.artifacts_json }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+      - name: Resolve exact Beta Validation artifacts
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag='${{ github.ref_name }}'
+          if [[ ! "$tag" =~ ^v0\.6\.[0-9]+$ ]]; then
+            echo "Unsupported Beta preview tag: $tag" >&2
+            exit 1
+          fi
+          source_sha="$(jq -r '.source_ref' .github/beta-build-candidate.json)"
+          expected_sha="$(jq -r '.expected_sha' .github/beta-build-candidate.json)"
+          beta_version="$(jq -r '.expected_version' .github/beta-build-candidate.json)"
+          if [[ ! "$source_sha" =~ ^[0-9a-f]{40}$ || "$source_sha" != "$expected_sha" ]]; then
+            echo 'Candidate lock must contain one exact source SHA in source_ref and expected_sha.' >&2
+            exit 1
+          fi
+
+          gh api --paginate repos/${{ github.repository }}/actions/artifacts?per_page=100 \
+            --jq '.artifacts[] | select(.expired == false) | {id, name, created_at, run_id: .workflow_run.id}' \
+            | jq -s --arg sha "$source_sha" '
+              map(select(.name | contains($sha)))
+              | map(select(.name | startswith("beta-windows-x64-") or startswith("beta-linux-x64-") or startswith("beta-macos-arm64-") or startswith("beta-android-")))
+              | sort_by(.created_at)
+              | group_by(if .name | startswith("beta-windows-x64-") then "windows" elif .name | startswith("beta-linux-x64-") then "linux" elif .name | startswith("beta-macos-arm64-") then "macos" else "android" end)
+              | map(last)
+              | map({platform: (if .name | startswith("beta-windows-x64-") then "windows" elif .name | startswith("beta-linux-x64-") then "linux" elif .name | startswith("beta-macos-arm64-") then "macos" else "android" end), id, name, run_id})
+              | from_entries(map({key: .platform, value: .}))
+            ' > "$RUNNER_TEMP/beta-artifacts.json"
+
+          for platform in windows linux macos android; do
+            if [[ "$(jq -r --arg platform "$platform" '.[$platform].id // empty' "$RUNNER_TEMP/beta-artifacts.json")" == '' ]]; then
+              echo "No non-expired Beta Validation artifact found for $platform and source $source_sha" >&2
+              cat "$RUNNER_TEMP/beta-artifacts.json" >&2
+              exit 1
+            fi
+          done
+          validation_run_id="$(jq -r '.windows.run_id' "$RUNNER_TEMP/beta-artifacts.json")"
+          for platform in linux macos android; do
+            run_id="$(jq -r --arg platform "$platform" '.[$platform].run_id' "$RUNNER_TEMP/beta-artifacts.json")"
+            if [[ "$run_id" != "$validation_run_id" ]]; then
+              echo "Artifacts are from different workflow runs: windows=$validation_run_id $platform=$run_id" >&2
+              exit 1
+            fi
+          done
+          {
+            echo "source_sha=$source_sha"
+            echo "beta_version=$beta_version"
+            echo "validation_run_id=$validation_run_id"
+            echo "artifacts_json=$(jq -c . "$RUNNER_TEMP/beta-artifacts.json")"
+          } >> "$GITHUB_OUTPUT"
+          echo "Promoting Beta Validation run $validation_run_id for $beta_version @ $source_sha"
+
+  verify-platform:
+    needs: resolve-candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows, linux, macos, android]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+      - name: Download exact platform artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ fromJSON(needs.resolve-candidate.outputs.artifacts_json)[matrix.platform].name }}
+          VALIDATION_RUN_ID: ${{ needs.resolve-candidate.outputs.validation_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "incoming/${{ matrix.platform }}"
+          gh run download "$VALIDATION_RUN_ID" --name "$ARTIFACT_NAME" --dir "incoming/${{ matrix.platform }}"
+          info="$(find "incoming/${{ matrix.platform }}" -name build-info.json -type f -print -quit)"
+          if [[ -z "$info" ]]; then
+            echo "Missing build-info.json in $ARTIFACT_NAME" >&2
+            exit 1
+          fi
+          jq -e --arg source '${{ needs.resolve-candidate.outputs.source_sha }}' '.source_sha == $source and .validation_only == true' "$info" >/dev/null
+          case '${{ matrix.platform }}' in
+            windows) find "incoming/${{ matrix.platform }}" -name '*.exe' -type f -print -quit | grep -q . ;;
+            android) test "$(find "incoming/${{ matrix.platform }}" -name '*.apk' -type f | wc -l | tr -d ' ')" -ge 2 ;;
+            linux|macos) find "incoming/${{ matrix.platform }}" -name '*.tar.gz' -type f -print -quit | grep -q . ;;
+          esac
+          printf '%s\n' "Verified ${{ matrix.platform }} artifact $ARTIFACT_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: beta-preview-${{ matrix.platform }}-${{ github.run_id }}
+          path: incoming/${{ matrix.platform }}/
+          if-no-files-found: error
+          retention-days: 14
+
+  create-release:
+    needs: [resolve-candidate, verify-platform]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+      - name: Download verified artifacts again for deterministic packaging
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS_JSON: ${{ needs.resolve-candidate.outputs.artifacts_json }}
+          VALIDATION_RUN_ID: ${{ needs.resolve-candidate.outputs.validation_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf incoming
+          mkdir -p incoming
+          for platform in windows linux macos android; do
+            name="$(jq -r --arg platform "$platform" '.[$platform].name' <<< "$ARTIFACTS_JSON")"
+            gh run download "$VALIDATION_RUN_ID" --name "$name" --dir "incoming/$platform"
+          done
+      - name: Prepare release assets and manifest
+        env:
+          TAG: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ needs.resolve-candidate.outputs.source_sha }}
+          BETA_VERSION: ${{ needs.resolve-candidate.outputs.beta_version }}
+          VALIDATION_RUN_ID: ${{ needs.resolve-candidate.outputs.validation_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          copy_one() {
+            local source="$1" target="$2"
+            test -f "$source"
+            cp "$source" "release-assets/$target"
+          }
+          copy_one "$(find incoming/windows -name '*.exe' -type f -print -quit)" "ExoMind-${TAG#v}-windows-x64.exe"
+          copy_one "$(find incoming/linux -name '*.tar.gz' -type f -print -quit)" "ExoMind-${TAG#v}-linux-x64.tar.gz"
+          copy_one "$(find incoming/macos -name '*.tar.gz' -type f -print -quit)" "ExoMind-${TAG#v}-macos-arm64.tar.gz"
+          copy_one "$(find incoming/android -name '*arm64-v8a*.apk' -type f -print -quit)" "ExoMind-${TAG#v}-android-arm64.apk"
+          copy_one "$(find incoming/android -name '*x86_64*.apk' -type f -print -quit)" "ExoMind-${TAG#v}-android-x86_64.apk"
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import crypto from 'node:crypto';
+          const tag = process.env.TAG;
+          const assets = {};
+          for (const file of fs.readdirSync('release-assets')) {
+            const bytes = fs.statSync(path.join('release-assets', file)).size;
+            const sha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join('release-assets', file))).digest('hex');
+            assets[file] = { file, bytes, sha256 };
+          }
+          fs.writeFileSync('release-assets/exomind-release-manifest.json', JSON.stringify({
+            version: tag.slice(1), tag, commit: process.env.GITHUB_SHA,
+            generated_at: new Date().toISOString(), source_sha: process.env.SOURCE_SHA,
+            beta_validation_run: Number(process.env.VALIDATION_RUN_ID), beta_version: process.env.BETA_VERSION,
+            assets,
+          }, null, 2) + '\n');
+          NODE
+          bun scripts/dev/generate-beta-preview-release-notes.ts \
+            --tag "$TAG" --source-sha "$SOURCE_SHA" --beta-version "$BETA_VERSION" \
+            --validation-run "$VALIDATION_RUN_ID" --output release-notes.md
+      - name: Create GitHub preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" release-assets/* \
+            --repo '${{ github.repository }}' \
+            --title "Preview $TAG" --prerelease --notes-file release-notes.md
