@@ -21,17 +21,17 @@ export const TIMER_END_SOUND_PRESETS: readonly TimerEndSoundPreset[] = [
   {
     id: 'ring-10',
     label: 'Ring 10',
-    url: new URL('../../assets/sounds/timer-end/timer-end-ring-10.wav', import.meta.url).toString(),
+    url: new URL('../../assets/sounds/timer-end/timer-end-ring-10.ogg', import.meta.url).toString(),
   },
   {
     id: 'cow-mooing',
     label: 'Cow mooing',
-    url: new URL('../../assets/sounds/timer-end/timer-end-cow-mooing.wav', import.meta.url).toString(),
+    url: new URL('../../assets/sounds/timer-end/timer-end-cow-mooing.ogg', import.meta.url).toString(),
   },
   {
     id: 'pass-round',
     label: 'Pass round',
-    url: new URL('../../assets/sounds/timer-end/timer-end-pass-round.wav', import.meta.url).toString(),
+    url: new URL('../../assets/sounds/timer-end/timer-end-pass-round.ogg', import.meta.url).toString(),
   },
   {
     id: 'level-up',
