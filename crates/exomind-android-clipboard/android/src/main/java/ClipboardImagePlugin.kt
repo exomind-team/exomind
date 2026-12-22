@@ -61,7 +61,7 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
             activity.packageManager.resolveActivity(photoPicker, 0) != null) {
             photoPicker
         } else {
-            Intent(Intent.ACTION_OPEN_DOCUMENT)
+            Intent(Intent.ACTION_GET_CONTENT)
         }.apply {
             type = "image/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
