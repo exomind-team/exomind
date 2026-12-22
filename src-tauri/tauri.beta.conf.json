@@ -1,25 +1,34 @@
 {
-  "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Exomind 0.6 beta",
-  "version": "0.6.0-beta47",
-  "identifier": "com.exomind.app.v06.beta",
-  "build": {
-    "beforeBuildCommand": "bun run build:web",
-    "devUrl": "http://localhost:1420/beta.html"
-  },
-  "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "外心 Beta · v0.6.0-beta47",
-        "url": "beta.html",
-        "width": 1200,
-        "height": 800,
-        "resizable": true,
-        "fullscreen": false
-      }
-    ],
-    "security": { "capabilities": ["beta", "beta-overlay"] }
-  },
-  "bundle": { "android": { "versionCode": 6047 } }
+    "$schema":  "https://schema.tauri.app/config/2",
+    "productName":  "Exomind 0.6 beta",
+    "version":  "0.6.0-beta48",
+    "identifier":  "com.exomind.app.v06.beta",
+    "build":  {
+                  "beforeBuildCommand":  "bun run build:web",
+                  "devUrl":  "http://localhost:1420/beta.html"
+              },
+    "app":  {
+                "windows":  [
+                                {
+                                    "label":  "main",
+                                    "title":  "外心 Beta · v0.6.0-beta48",
+                                    "url":  "beta.html",
+                                    "width":  1200,
+                                    "height":  800,
+                                    "resizable":  true,
+                                    "fullscreen":  false
+                                }
+                            ],
+                "security":  {
+                                 "capabilities":  [
+                                                      "beta",
+                                                      "beta-overlay"
+                                                  ]
+                             }
+            },
+    "bundle":  {
+                   "android":  {
+                                   "versionCode":  6048
+                               }
+               }
 }

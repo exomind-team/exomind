@@ -56,14 +56,19 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
     fun pickImages(invoke: Invoke) {
         if (pendingImagePicker != null) { invoke.reject("正在选择图片，请稍候"); return }
         pendingImagePicker = invoke
-        val intent = Intent(if (android.os.Build.VERSION.SDK_INT >= 33)
-            "android.provider.action.PICK_IMAGES" else Intent.ACTION_OPEN_DOCUMENT).apply {
+        val photoPicker = Intent("android.provider.action.PICK_IMAGES")
+        val action = if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            activity.packageManager.resolveActivity(photoPicker, 0) != null) {
+            photoPicker
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT)
+        }.apply {
             type = "image/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             addCategory(Intent.CATEGORY_OPENABLE)
         }
         try {
-            imagePickerLauncher?.launch(intent) ?: throw IllegalStateException("Activity Result API unavailable")
+            imagePickerLauncher?.launch(action) ?: throw IllegalStateException("Activity Result API unavailable")
         }
         catch (_: Exception) { pendingImagePicker = null; invoke.reject("系统相册不可用，请改用附件选择") }
     }
