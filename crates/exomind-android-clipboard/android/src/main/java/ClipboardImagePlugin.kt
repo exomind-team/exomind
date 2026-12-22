@@ -11,6 +11,7 @@ import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.ActivityResultLauncher
 import android.util.Base64
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -45,11 +46,11 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
     private val busy = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
     private var pendingImagePicker: Invoke? = null
-    private val imagePickerLauncher = (activity as? ComponentActivity)?.registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        handleImagePickerResult(result.resultCode, result.data)
-    }
+    private val imagePickerLauncher: ActivityResultLauncher<Intent>? =
+        (activity as? ComponentActivity)?.activityResultRegistry?.register(
+            "exomindclipboard.imagePicker",
+            ActivityResultContracts.StartActivityForResult()
+        ) { result -> handleImagePickerResult(result.resultCode, result.data) }
 
     @Command
     fun pickImages(invoke: Invoke) {
@@ -247,6 +248,7 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun onDestroy() {
         destroyed.set(true)
+        imagePickerLauncher?.unregister()
         reader.shutdownNow()
         super.onDestroy()
     }

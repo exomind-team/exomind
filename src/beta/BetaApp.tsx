@@ -1050,11 +1050,12 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const applyingClipboard = useRef(false);
   const clipboardPreSendFlight = useRef<QueuedClipboardPreSend|null>(null);
   const [pasteFeedback, setPasteFeedback] = useState<'idle' | 'success' | 'error'>('idle');
+  const [pasteFeedbackLabel, setPasteFeedbackLabel] = useState('');
   const pasteTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => { clipboardFlight.current = null; clearTimeout(pasteTimer.current); }, []);
-  function reportPaste(result: 'success' | 'error') {
-    setPasteFeedback(result); clearTimeout(pasteTimer.current);
-    pasteTimer.current = setTimeout(() => { if (alive.current) setPasteFeedback('idle'); }, 1500);
+  function reportPaste(result: 'success' | 'error', label = '') {
+    setPasteFeedback(result); setPasteFeedbackLabel(label); clearTimeout(pasteTimer.current);
+    pasteTimer.current = setTimeout(() => { if (alive.current) { setPasteFeedback('idle'); setPasteFeedbackLabel(''); } }, result === 'error' ? 6000 : 1500);
   }
   function insertComposerText(text: string) {
     if (!text) return;
@@ -1096,7 +1097,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       }
     } catch (failure) {
       if (alive.current && clipboardFlight.current === flight) {
-        setError(errorMessage(failure)); reportPaste('error');
+        const detail = errorMessage(failure);
+        setError(detail); reportPaste('error', detail);
         if(clipboardPreSendFlight.current?.flight===flight){
           clipboardPreSendFlight.current=null;
           setPreparingPreSend(current=>current?.clipboardAttempt===flight?null:current);
@@ -1475,7 +1477,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
           }),
         }), selection);
       }}
-      pasteFeedback={pasteFeedback}
+      pasteFeedback={pasteFeedback} pasteFeedbackLabel={pasteFeedbackLabel}
       onSend={submitAndRestoreComposerFocus}
       onAttachmentClick={client.originals ? () => {void chooseFiles();} : undefined}
       onAlbumClick={client.originals && isTauri() ? () => { void pickNativeImages().then(files => { if (files.length) return controller.addFiles(profileId, files); }).catch(failure => setError(errorMessage(failure))); } : undefined}

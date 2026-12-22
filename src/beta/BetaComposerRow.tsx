@@ -11,7 +11,7 @@ import { canRequestCameraCapture, useBetaComposerShortcut } from './preferences'
 
 /** The Beta-specific body editor shares the existing controller and attachment controls. */
 export function BetaComposerRow({ editor, voiceControl, beforeControls, inputStatus, onSend, onPasteClick,
-  onAttachmentClick, onAlbumClick, onImages, onDictate, onStartAudio, audioController, dictating = false, pasteFeedback, sendLabel, sendDisabled, hasContent, tags, showTags, variant = 'default', onCaptureEditorSelection }: {
+  onAttachmentClick, onAlbumClick, onImages, onDictate, onStartAudio, audioController, dictating = false, pasteFeedback, pasteFeedbackLabel, sendLabel, sendDisabled, hasContent, tags, showTags, variant = 'default', onCaptureEditorSelection }: {
   tags: ReactNode; showTags: boolean; editor: ReactNode; voiceControl: ReactNode; beforeControls: ReactNode; inputStatus: ReactNode;
   onSend: () => void; onPasteClick: (command: PasteCommand) => void; onAttachmentClick?: () => void; onAlbumClick?: () => void;
   onImages?: (images: File[]) => void;
@@ -20,7 +20,7 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
   audioController?: BetaAudioRecordingController;
   onCaptureEditorSelection?: () => void;
   dictating?: boolean;
-  pasteFeedback: 'idle' | 'success' | 'error'; sendLabel: string; sendDisabled: boolean; hasContent: boolean;
+  pasteFeedback: 'idle' | 'success' | 'error'; pasteFeedbackLabel?: string; sendLabel: string; sendDisabled: boolean; hasContent: boolean;
   variant?: 'default' | 'journal';
 }) {
   const audioSnapshot = useSyncExternalStore<BetaAudioRecordingSnapshot>(audioController?.subscribe ?? (() => () => {}), audioController?.snapshot ?? (() => ({ phase: 'idle' } as BetaAudioRecordingSnapshot)));
@@ -124,7 +124,12 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
           onPointerCancel={() => { if (voiceHold.current !== null) clearTimeout(voiceHold.current); }}
           onPointerUp={() => { if (voiceHold.current !== null) clearTimeout(voiceHold.current); }}
           onPointerLeave={() => { if (voiceHold.current !== null) clearTimeout(voiceHold.current); }}
-          onContextMenu={event => { event.preventDefault(); voiceHeld.current = true; setVoiceOptions(true); }}
+          onContextMenu={event => {
+            event.preventDefault();
+            voiceHeld.current = true;
+            setTools(false); setPasteOptions(false); setVoiceOptions(false);
+            if (!dictating && audioPhase !== 'recording') startVoice('recording');
+          }}
           onClick={() => {
             if (voiceHeld.current) { voiceHeld.current = false; return; }
             setTools(false); setPasteOptions(false);
@@ -179,7 +184,7 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
     </div>
     {imageError && <div role="alert" className="mt-1 text-xs text-destructive">{imageError}
       <Button type="button" size="sm" variant="ghost" onClick={() => setImageError('')}>知道了</Button></div>}
-    {pasteFeedback !== 'idle' && <span role="status" className="text-xs text-muted">{pasteFeedback === 'success' ? '已粘贴' : '未粘贴'}</span>}
+    {pasteFeedback !== 'idle' && <span role={pasteFeedback === 'error' ? 'alert' : 'status'} title={pasteFeedback === 'error' ? pasteFeedbackLabel : undefined} className={`text-xs ${pasteFeedback === 'error' ? 'text-destructive' : 'text-muted'}`}>{pasteFeedback === 'success' ? '已粘贴' : (pasteFeedbackLabel || '未粘贴')}</span>}
     {inputStatus ? <div className={journal ? 'beta-now-hint' : undefined}>{inputStatus}</div> : null}
   </section>;
 }
