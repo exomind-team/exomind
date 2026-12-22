@@ -70,7 +70,9 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
   useEffect(()=>{
     if(!visible)return;
     const onKeyDown=(event:globalThis.KeyboardEvent)=>{
-      if(event.defaultPrevented||event.repeat||isComposingKey(event))return;
+      // This handler runs in capture phase so the browser's Alt/Ctrl defaults
+      // cannot consume an owned app shortcut before the command is matched.
+      if(event.repeat||isComposingKey(event))return;
       if(Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]')).some(panel=>!panel.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]')))return;
       const active=controller.snapshot().remote?.active;
       if(!active)return;
