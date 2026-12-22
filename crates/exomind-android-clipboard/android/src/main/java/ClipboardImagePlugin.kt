@@ -8,6 +8,7 @@ import android.content.ClipData
 import android.webkit.MimeTypeMap
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,20 +58,34 @@ class ClipboardImagePlugin(private val activity: Activity) : Plugin(activity) {
         if (pendingImagePicker != null) { invoke.reject("正在选择图片，请稍候"); return }
         pendingImagePicker = invoke
         val photoPicker = Intent("android.provider.action.PICK_IMAGES")
-        val action = if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            activity.packageManager.resolveActivity(photoPicker, 0) != null) {
-            photoPicker
-        } else {
-            Intent(Intent.ACTION_GET_CONTENT)
-        }.apply {
+        val fallback = Intent(Intent.ACTION_GET_CONTENT)
+        val usingPhotoPicker = android.os.Build.VERSION.SDK_INT >= 33 &&
+            activity.packageManager.resolveActivity(photoPicker, 0) != null
+        val action = (if (usingPhotoPicker) photoPicker else fallback).apply {
             type = "image/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             addCategory(Intent.CATEGORY_OPENABLE)
         }
+        if (!usingPhotoPicker) {
+            Toast.makeText(activity, "系统照片选择器不可用，已切换到文件选择器", Toast.LENGTH_LONG).show()
+        }
         try {
             imagePickerLauncher?.launch(action) ?: throw IllegalStateException("Activity Result API unavailable")
         }
-        catch (_: Exception) { pendingImagePicker = null; invoke.reject("系统相册不可用，请改用附件选择") }
+        catch (_: Exception) {
+            if (usingPhotoPicker) {
+                try {
+                    fallback.type = "image/*"
+                    fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    fallback.addCategory(Intent.CATEGORY_OPENABLE)
+                    Toast.makeText(activity, "系统照片选择器未响应，已切换到文件选择器", Toast.LENGTH_LONG).show()
+                    imagePickerLauncher?.launch(fallback)
+                    return
+                } catch (_: Exception) { /* report the original action failure below */ }
+            }
+            pendingImagePicker = null
+            invoke.reject("系统相册不可用，请改用附件选择")
+        }
     }
 
     private fun handleImagePickerResult(resultCode: Int, data: Intent?) {
