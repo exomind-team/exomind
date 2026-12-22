@@ -184,7 +184,7 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
     </div>
     {imageError && <div role="alert" className="mt-1 text-xs text-destructive">{imageError}
       <Button type="button" size="sm" variant="ghost" onClick={() => setImageError('')}>知道了</Button></div>}
-    {pasteFeedback !== 'idle' && <span role={pasteFeedback === 'error' ? 'alert' : 'status'} title={pasteFeedback === 'error' ? pasteFeedbackLabel : undefined} className={`text-xs ${pasteFeedback === 'error' ? 'text-destructive' : 'text-muted'}`}>{pasteFeedback === 'success' ? '已粘贴' : (pasteFeedbackLabel || '未粘贴')}</span>}
+    {pasteFeedback !== 'idle' && <span role="status" title={pasteFeedback === 'error' ? pasteFeedbackLabel : undefined} className={`text-xs ${pasteFeedback === 'error' ? 'text-destructive' : 'text-muted'}`}>{pasteFeedback === 'success' ? '已粘贴' : (pasteFeedbackLabel || '未粘贴')}</span>}
     {inputStatus ? <div className={journal ? 'beta-now-hint' : undefined}>{inputStatus}</div> : null}
   </section>;
 }

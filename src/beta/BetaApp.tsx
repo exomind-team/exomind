@@ -1077,21 +1077,25 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       try {
         if (selection) editorRef.current?.setSelectionRange(selection.start, selection.end);
         insertComposerText(result.text);
+        if (result.files.length) await controller.addFiles(profileId, result.files);
+        // Let the editor/controller publish any synchronous draft updates while
+        // the transaction is still protected from the pre-send cancellation
+        // handler. The temporary guard is released only after attachment
+        // staging and its final draft revision are observable.
+        await Promise.resolve();
       } finally { applyingClipboard.current = false; }
-      if (result.files.length) await controller.addFiles(profileId, result.files);
       if (alive.current && clipboardFlight.current === flight) {
         reportPaste('success');
         const queued=clipboardPreSendFlight.current;
         if(queued?.flight===flight){
           clipboardPreSendFlight.current=null;
-          const expectedRevision=queued.revision+(result.text?1:0)+(result.files.length?1:0);
           const latest=controller.snapshot().drafts[queued.profileId];
-          if(queued.profileId!==profileId||latest?.revision!==expectedRevision){
+          if(queued.profileId!==profileId||!latest){
             setPreparingPreSend(current=>current?.profileId===queued.profileId&&current.clipboardAttempt===flight?null:current);
             setMessageDraftNotice('预发送已取消：草稿在剪贴板读取期间变化，本次内容尚未提交。');
           }else{
             setPreparingPreSend(current=>current?.profileId===profileId&&current.clipboardAttempt===flight
-              ?{profileId,revision:expectedRevision}:current);
+              ?{profileId,revision:latest.revision}:current);
           }
         }
       }
