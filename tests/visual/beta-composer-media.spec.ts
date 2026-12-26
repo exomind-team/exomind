@@ -34,7 +34,7 @@ test('200ms input cadence preserves focus and rejects stale clipboard reads', as
   try {
     await expect(page.locator('html')).toHaveAttribute('data-read-count', '2');
     await release();
-    const inserted = draft + 'abcd\n\n```\ncode sample\n```\n\n';
+    const inserted = draft + 'abcd\n```\ncode sample\n```\n\n';
     await expect.poll(text).toBe(inserted);
     await new Promise(resolve => setTimeout(resolve, 200));
     await page.keyboard.down('v');
@@ -45,6 +45,27 @@ test('200ms input cadence preserves focus and rejects stale clipboard reads', as
   }
   await page.keyboard.press('Control+z');
   await expect.poll(text).toBe(draft + 'abcd');
+});
+
+test('formatted paste uses the selection start, preserves surrounding text and undoes the whole edit', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { readText: async () => '外部评论' },
+  }));
+  await page.goto('/beta.html?mock=1');
+  const editor = page.getByRole('textbox', { name: '记录当下' });
+  for (const before of ['前文', '前文\n']) {
+    const original = before + '替换\n后文';
+    await editor.fill(original);
+    await editor.press('Control+Home');
+    for (let i = 0; i < before.length; i++) await editor.press('ArrowRight');
+    await editor.press('Shift+ArrowRight');
+    await editor.press('Shift+ArrowRight');
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe('替换');
+    await editor.press('Control+Alt+v');
+    await expect.poll(() => editor.textContent()).toBe('前文\n> 外部评论\n\n后文');
+    await editor.press('Control+z');
+    await expect.poll(() => editor.textContent()).toBe(original);
+  }
 });
 
 for (const touch of [false, true]) {
@@ -62,9 +83,11 @@ for (const touch of [false, true]) {
       await editor.fill(original);
       await editor.press('Control+End');
       if (touch) {
-        const trigger = page.getByRole('button', { name: '更多输入工具' });
+        await page.getByRole('button', { name: '更多输入工具' }).tap();
+        const trigger = page.getByRole('button', { name: '剪贴板', exact: true });
+        await expect(trigger).toBeInViewport();
         const rect = await trigger.boundingBox();
-        if (!rect) throw new Error('更多输入工具不在当前页面');
+        if (!rect) throw new Error('剪贴板不在当前页面');
         const session = await page.context().newCDPSession(page);
         try {
           await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }] });
@@ -75,7 +98,7 @@ for (const touch of [false, true]) {
       } else {
         await editor.press('Control+Alt+v');
       }
-      const pasted = original + '\n\n> 外部第一行\n> 外部第二行\n\n';
+      const pasted = original + '\n> 外部第一行\n> 外部第二行\n\n';
       await expect.poll(() => editor.textContent().then(value => value?.replace(/\u200b/g, ''))).toBe(pasted);
       await editor.focus();
       const started = await page.evaluate(() => performance.now());

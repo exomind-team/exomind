@@ -63,7 +63,11 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
 
   function selection(): DraftSelection {
     if (preview.current) return preview.current.anchor;
-    return (root.current && readDraftSelection(root.current)) ?? lastSelection.current;
+    // Reprojecting a blurred editor can collapse a live browser range to zero.
+    // Only a focused editor can supersede the selection saved at blur.
+    const el = root.current;
+    if (!el || el.ownerDocument.activeElement !== el) return lastSelection.current;
+    return readDraftSelection(el) ?? lastSelection.current;
   }
 
   function select(next: DraftSelection) {
@@ -234,11 +238,7 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
   useEffect(() => {
     const el = root.current!;
     const doc = el.ownerDocument;
-    const track = () => {
-      if (preview.current) return;
-      const current = readDraftSelection(el);
-      if (current) lastSelection.current = current;
-    };
+    const track = () => { lastSelection.current = selection(); };
     // React's synthetic beforeinput is keypress-based in some WebViews. Use
     // native inputType for mobile line breaks, IME and system undo/redo.
     function beforeInput(event: InputEvent) {
@@ -311,7 +311,10 @@ export const BetaCitationEditor = forwardRef<BetaCitationEditorHandle, Props>(fu
     data-testid="new-now-input-textarea" data-beta-citation-editor="" aria-multiline="true" aria-disabled={!!props.disabled}
     aria-placeholder="记录此刻…" data-placeholder="记录此刻…" data-empty={props.value.length === 0}
     contentEditable={!props.disabled} suppressContentEditableWarning tabIndex={props.disabled ? -1 : 0}
-    onFocus={props.onFocus} onBlur={() => { lastSelection.current = selection(); props.onBlur?.(); }}
+    onFocus={props.onFocus} onBlur={event => {
+      lastSelection.current = preview.current?.anchor ?? readDraftSelection(event.currentTarget) ?? lastSelection.current;
+      props.onBlur?.();
+    }}
     onInput={nativeInput} onKeyDown={keyDown}
     onCompositionStart={() => { composition.current = { text: model.current, selection: selection() }; }}
     onCompositionEnd={() => {

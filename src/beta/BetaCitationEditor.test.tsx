@@ -55,6 +55,29 @@ it('keeps dictation previews transient, replaces hypotheses and undoes the final
   expect(editor.text()).toBe('前后');
 });
 
+it('keeps the dictation anchor when the finish button owns focus and the preview DOM is replaced', () => {
+  const editor = setup('前后');
+  editor.place(1);
+  const button = screen.getByRole('button', { name: '已发送，清空草稿' });
+  act(() => button.focus());
+  // Chromium retains a live editor range even when a toolbar button has focus.
+  document.getSelection()!.collapse(editor.el.firstChild!, 1);
+  act(() => editor.ref.current!.previewDictation('临时'));
+  expect(editor.el.textContent).toBe('前临时后');
+  expect(editor.text()).toBe('前后');
+  act(() => editor.ref.current!.previewDictation(''));
+  expect(button).toHaveFocus();
+  fireEvent(document, new Event('selectionchange'));
+  act(() => { editor.ref.current!.insertAtCaret('文字'); });
+  expect(editor.text()).toBe('前文字后');
+  editor.key('z', { ctrlKey: true });
+  expect(editor.text()).toBe('前后');
+  expect(editor.ref.current!.getSelection()).toEqual({ start: 1, end: 1 });
+  editor.key('z', { ctrlKey: true, shiftKey: true });
+  expect(editor.text()).toBe('前文字后');
+  expect(editor.submit).not.toHaveBeenCalled();
+});
+
 describe('BetaCitationEditor', () => {
   it('preserves a long multiline paste through IME completion and a single undo', () => {
     const editor = setup('前后');

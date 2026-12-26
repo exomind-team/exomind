@@ -10,6 +10,7 @@
 | 改字后会发哪一稿，主窗和浮窗谁执行命令 | UI 各自管理焦点和选区。草稿 revision、固定命令和在途回执保护用户新的输入。Native 工作区让两个窗口各自作为客户端。[Native 工作区](../development/beta-native-workspace.md) |
 | 连到哪一个 RT、谁有权读或复制 | 稳定 `device_id` 和本次 `runtime_id` 表达不同生命期。Host 分别核验设备成员与档案级 Agent grant。保存的连接配置、实际拨号路径和当前会话分别可查。[B1a 接线边界](../plans/2026-11-22-beta26-b1a-connection-store.md) · [档案授权](../development/beta-agent-grants.md) |
 | 另一台能否接手 | Core 保留各来源的事实和证明，Host 按授权补齐。用户需分别知道指定事件、时间块父链和原件字节的情况。打开与系统分享由宿主给出其可观察的结果。[复制合同](../development/beta-multiorigin-sync.md) · [原件生命周期](../development/beta-original-lifecycle.md) |
+| 提前提醒、时间块到点和持续响铃分别由谁处理 | [现有前台与原生路径](../development/beta55-reminders-and-startup.md) · [共享策略与平台适配的后续设计](beta-reminder-boundaries.md) |
 | 新设备能从哪些材料恢复 | 单档案往返包保留可携带事实、来源证明和能读到的原件；选取内容导出提供 Markdown、manifest 及所选附件。接收端保有自己的运行身份和授权。[备份、选取导出与恢复](../development/beta-user-exports.md) |
 
 产品边界、实际代码位置和验证层级可沿以下三处继续阅读。[架构原则](principles.md) · [Beta 模块维护入口](../../src/beta/README.md) · [版本状态与工作队列](../AI-CONTEXT.md)

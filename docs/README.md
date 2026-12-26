@@ -21,6 +21,7 @@
 | 记录、搜索、引用、更正和标签 | [Beta 前端维护入口](../src/beta/README.md) · [引用与定位](development/beta-message-references.md) · [记录组织](development/beta-record-organization.md) · [范围历史与回顾](development/beta-core11-history-and-review.md) |
 | 主窗口与浮窗接续、切换档案 | [Native 工作区与草稿](development/beta-native-workspace.md) · [档案切换就绪条件](development/beta-profile-switch-readiness.md) |
 | 找到设备、加入档案、恢复配对与补齐资料 | [同步路线与重启检查](plans/2026-12-13-beta-sync-roadmap.md) · [发现与配对恢复](development/beta-nearby-discovery.md) · [返拨路径](development/beta-peer-return-routes.md) · [多端复制与回归](development/beta-multiorigin-sync.md) |
+| 配置提前与定时提醒、排查首次进入或引用粘贴 | [β55 日用交接与验收边界](development/beta55-reminders-and-startup.md) · [后续跨平台提醒设计](architecture/beta-reminder-boundaries.md) |
 | 核对多端负载、空闲 CPU 与安卓功耗 | [重档案压测与遥测](development/beta-heavy-profile-performance.md) · [β43 实测边界](plans/2026-12-13-beta43-idle.md#安装及复测) |
 | 读取、取回、打开或释放附件 | [媒体预览](development/beta-media-preview.md) · [原件状态与诊断](development/beta-original-diagnostics.md) · [原件生命周期](development/beta-original-lifecycle.md) · [系统文件交付的恢复](development/beta-original-export-recovery.md) |
 | 备份一个档案、导出选中的内容 | [用户导出入口](development/beta-user-exports.md) · [档案往返格式和接纳规则](development/beta-profile-archives.md) |

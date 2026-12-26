@@ -10,7 +10,8 @@ for (const width of [360, 1100]) {
       await page.keyboard.press('Enter');
       await expect(editor).toBeFocused();
       await page.keyboard.insertText('日用草稿');
-      const entry = page.getByRole('button', { name: '打开身份管理' });
+      const original = await editor.elementHandle();
+      const entry = page.getByRole('button', { name: '打开我的身份' });
       if (width === 360) await entry.tap();
       else await entry.click();
       const management = page.getByRole('region', { name: '当前身份与档案' });
@@ -21,8 +22,18 @@ for (const width of [360, 1100]) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath('management.png') });
       await management.getByRole('button', { name: '成员与来源' }).click();
-      await expect(page.getByRole('dialog')).toContainText('总结助手');
+      const members = page.getByRole('region', { name: /身份与提及/ });
+      await expect(members).toContainText('总结助手');
+      await expect(members.getByRole('button', { name: /署名|登录/ })).toHaveCount(0);
+      await members.getByRole('button', { name: '返回管理' }).click();
+      await page.getByRole('button', { name: '当下', exact: true }).click();
+      await page.getByTestId('beta-now-more').click();
+      await page.getByRole('button', { name: '提到我' }).click();
+      await expect(page.getByRole('dialog', { name: /身份与提及/ })).toBeVisible();
       await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(editor).toBeVisible();
+      expect(await editor.evaluate((node, first) => node === first, original)).toBe(true);
       await expect(editor).toHaveText('日用草稿');
     } finally { await page.close(); }
   });
@@ -45,9 +56,15 @@ for (const width of [360, 1100]) {
       await expect(editor).toHaveText('');
       const row = page.getByTestId('new-mobile-user-message-row').filter({ hasText: '请看本条' });
       await row.getByRole('button', { name: '@本机成员', exact: true }).click();
-      const dialog = page.getByRole('dialog');
+      const member = page.getByRole('region', { name: /身份与提及/ });
+      await expect(member.getByRole('heading', { level: 3 })).toContainText('本机成员');
+      await expect(member).not.toContainText('总结助手');
+      await page.getByRole('button', { name: '当下', exact: true }).click();
+      await page.getByTestId('beta-now-more').click();
+      await page.getByRole('button', { name: '提到我' }).click();
+      const dialog = page.getByRole('dialog', { name: /身份与提及/ });
       await expect(dialog).toContainText('本档案');
-      await dialog.getByRole('button', { name: '提到我' }).click();
+      await expect(dialog.getByRole('button', { name: '提到我' })).toHaveAttribute('aria-pressed', 'true');
       await expect(dialog.getByRole('button').filter({ hasText: '请看本条' })).toHaveCount(1);
       await dialog.getByRole('button').filter({ hasText: '请看本条' }).click();
       await expect(page.locator('[data-message-located="true"]')).toContainText('请看本条');

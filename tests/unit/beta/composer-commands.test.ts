@@ -6,6 +6,17 @@ describe('formatted paste commands', () => {
     expect(formatClipboardBlock('quote', 'first\r\n\r\nlast', { caretAtEnd: true, spacing: 'cursor' }))
       .toBe('> first\n> \n> last\n\n');
   });
+  it.each(['quote', 'code'] as const)('starts a %s on its own line without inserting a blank line before it', command => {
+    const block = command === 'quote' ? '> text' : '```\ntext\n```';
+    for (const previousChar of ['', '\n', '\r', '字']) {
+      const prefix = previousChar === '字' ? '\n' : '';
+      expect(formatClipboardBlock(command, 'text', { previousChar, caretAtEnd: true, spacing: 'cursor' })).toBe(prefix + block + '\n\n');
+      expect(formatClipboardBlock(command, 'text', { previousChar, caretAtEnd: false, spacing: 'cursor' })).toBe(prefix + block + '\n');
+      expect(formatClipboardBlock(command, 'text', { previousChar, caretAtEnd: true, spacing: 'none' })).toBe(prefix + block + '\n');
+      expect(formatClipboardBlock(command, 'text', { previousChar, caretAtEnd: false, spacing: 'always' })).toBe(prefix + block + '\n\n');
+    }
+    expect(formatClipboardBlock(command, '', { previousChar: '字', caretAtEnd: true, spacing: 'always' })).toBe('');
+  });
   it('keeps only the structural line break after a quote inserted before existing text', () => {
     expect(formatClipboardBlock('quote', 'text', { caretAtEnd: false, spacing: 'cursor' })).toBe('> text\n');
   });

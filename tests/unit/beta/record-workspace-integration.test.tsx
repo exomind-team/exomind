@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
+import { BetaCaptureMarkdown } from '@/beta/BetaCaptureMarkdown';
 import { BetaRecordCorrectionDialog } from '@/beta/BetaRecordOrganization';
 import type { BetaRecordCorrectionOwner, BetaCorrectionOwnerSnapshot } from '@/beta/record-correction-owner';
 import { BetaApiError, type BetaClient, type BetaEvent, type BetaQuery, type BetaReceipt } from '@/beta/client';
@@ -270,9 +271,17 @@ describe('Beta record workspace organization', () => {
     render(<BetaApp intentJournal={memoryIntentJournal()} client={client} />);
     const editor = await screen.findByRole('textbox', { name: '记录当下' });
     editComposer(editor, '我自己的半句话');
-    fireEvent.contextMenu(screen.getByRole('button', { name: '更多输入工具' }));
+    await user.click(screen.getByRole('button', { name: '更多输入工具' }));
+    fireEvent.contextMenu(screen.getByRole('button', { name: '剪贴板' }));
     await user.click(screen.getByRole('button', { name: '粘贴引用' }));
-    await waitFor(() => expect(readComposer(editor)).toContain('我自己的半句话\n\n> 外部第一行\n> 外部第二行'));
+    await waitFor(() => expect(readComposer(editor)).toContain('外部第二行'));
+    const pasted = readComposer(editor);
+    const preview = render(<BetaCaptureMarkdown content={pasted}/>);
+    const quote = preview.container.querySelector('blockquote');
+    expect(quote).toHaveTextContent('外部第一行');
+    expect(quote).toHaveTextContent('外部第二行');
+    expect(quote).not.toHaveTextContent('我自己的半句话');
+    expect(pasted).toBe('我自己的半句话\n> 外部第一行\n> 外部第二行\n\n');
     act(() => editor.focus());
     fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
     expect(readComposer(editor)).toBe('我自己的半句话');

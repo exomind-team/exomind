@@ -1,10 +1,10 @@
 # ExoMind 0.6 · 版本与维护入口
 
-多端同步与候选核对日期为 2026-12-23，公开分发记录以 GitHub Releases 实际状态为准。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
+候选核对日期为 2026-12-26。公开分发记录以 GitHub Releases 实际状态为准。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
 
 ## 当前阶段
 
-**β54 快捷键与尺寸修订候选已出**。应用源码 `c437a6eb0f3de66970bc3bf2351a3e6ff98286f3`，候选锁提交 `b68fdf3fc17ffa358ede7f09261b20ec1266f4f3`，版本 `0.6.0-beta54`，Android versionCode `6054`。Beta Build Validation [run 51174067532](https://github.com/exomind-team/exomind/actions/runs/51174067532) 的四个平台全部通过。β54 允许 Alt/Shift 组合、把时间块快捷键移到工作区常驻 capture-phase 监听，并压缩提醒音频而保持 preset ID 不变。PC EXE 已真实启动并通过 monitor doctor；Android 实机验收仍等待 ADB 设备。[β54 快捷键与尺寸交接](development/beta54-shortcuts-and-size-handoff.md) · [β53 Android 相册与剪贴板交接](development/beta53-android-picker-and-clipboard-queue.md)。
+**β55 是当前锁定候选**。应用源码 `f6edb5787d9a6a2b4e1174dc40447deaeda9d742`，候选锁提交 `bef2e07fde17c81c0d1f41b73be87ad4143b4346`，版本 `0.6.0-beta55`，Android versionCode `6055`。[四平台构建](https://github.com/exomind-team/exomind/actions/runs/51897552673)通过，[该提交的源码合同](https://github.com/exomind-team/exomind/actions/runs/51897552708)失败，不能混算。Android 同签升级后实测了前台定时静音横幅；后台闹钟、物理声音和后续启动、粘贴、听写修订均不在这次验收中。[β55 交接与复测](development/beta55-reminders-and-startup.md) · [β54 快捷键与尺寸](development/beta54-shortcuts-and-size-handoff.md) · [β53 Android 相册与剪贴板](development/beta53-android-picker-and-clipboard-queue.md)。
 
 β45 及 β44 的交接、身份、语音和同步材料保留为历史验收证据，不再作为当前候选入口。新候选优先以候选锁、源码 SHA、对应 Actions run 和设备回读为真值。
 

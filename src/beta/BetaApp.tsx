@@ -1505,6 +1505,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
         const caretAtEnd = !!selection && selection.start === selection.end && selection.end === draftText.length;
         void pasteClipboard(command === 'plain' ? readBetaClipboard : async () => ({
           files: [], text: formatClipboardBlock(command, await readBetaMessageClipboard(), {
+            previousChar: selection ? draftText[selection.start - 1] : undefined,
             caretAtEnd, spacing: getBetaPasteBlockSpacing(),
           }),
         }), selection);
