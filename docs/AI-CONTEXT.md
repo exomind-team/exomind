@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**β55 是当前锁定候选**。应用源码 `f6edb5787d9a6a2b4e1174dc40447deaeda9d742`，候选锁提交 `bef2e07fde17c81c0d1f41b73be87ad4143b4346`，版本 `0.6.0-beta55`，Android versionCode `6055`。[四平台构建](https://github.com/exomind-team/exomind/actions/runs/51897552673)通过，[该提交的源码合同](https://github.com/exomind-team/exomind/actions/runs/51897552708)失败，不能混算。Android 同签升级后实测了前台定时静音横幅；后台闹钟、物理声音和后续启动、粘贴、听写修订均不在这次验收中。[β55 交接与复测](development/beta55-reminders-and-startup.md) · [β54 快捷键与尺寸](development/beta54-shortcuts-and-size-handoff.md) · [β53 Android 相册与剪贴板](development/beta53-android-picker-and-clipboard-queue.md)。
+**β55 仍是当前锁定候选**。候选锁仍指向应用源码 `f6edb5787d9a6a2b4e1174dc40447deaeda9d742`、锁提交 `bef2e07fde17c81c0d1f41b73be87ad4143b4346`、版本 `0.6.0-beta55`、Android versionCode `6055`；历史构建与源码合同结果不变。其后已推送的最新源码为 `8530134e8c6acd9c3af81cdae0f39a88d7737467`，通过[显式最新源码验证构建](https://github.com/exomind-team/exomind/actions/runs/51942323000)取得同一 β55 身份的内部 EXE/APK，不能把它写成 β56 或公开发行。该构建的[源码合同](https://github.com/exomind-team/exomind/actions/runs/51940952011)中 `source-contracts` 成功，但 macOS peer-recovery 被取消，整体 run 仍为 failure。最新修订、制品哈希和现场测试边界见[β55 交接与复测](development/beta55-reminders-and-startup.md) · [后续跨平台提醒设计](architecture/beta-reminder-boundaries.md)。
 
 β45 及 β44 的交接、身份、语音和同步材料保留为历史验收证据，不再作为当前候选入口。新候选优先以候选锁、源码 SHA、对应 Actions run 和设备回读为真值。
 

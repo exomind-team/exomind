@@ -2,14 +2,30 @@
 
 ## 先确认装的是哪份程序
 
-2026-12-26。`0.6.0-beta55` 的应用源码是 `f6edb5787d9a6a2b4e1174dc40447deaeda9d742`，构建请求是 `bef2e07fde17c81c0d1f41b73be87ad4143b4346`。[四平台构建](https://github.com/exomind-team/exomind/actions/runs/51897552673)通过。[同一请求的源码合同](https://github.com/exomind-team/exomind/actions/runs/51897552708)未通过。两份结果独立保留，后续修复不改变历史 run。
+2026-12-26。这里分开记录两种来源：**锁定候选**和**最新源码内部验证构建**。两者都保留 β55 身份，不能混写成 β56，也不能写成公开发行。
+
+### 锁定候选 β55
+
+应用源码是 `f6edb5787d9a6a2b4e1174dc40447deaeda9d742`，构建请求是 `bef2e07fde17c81c0d1f41b73be87ad4143b4346`。[四平台构建](https://github.com/exomind-team/exomind/actions/runs/51897552673)通过；[同一请求的源码合同](https://github.com/exomind-team/exomind/actions/runs/51897552708)未通过。历史结果保持不变，后续修复不改写历史 run。
 
 | CI 产物 | 字节 | SHA-256 |
 |---|---:|---|
 | Windows x64 debug EXE | 54,756,864 | `ea07b69aed33dacaeaf5eac1807a4a5f76de81501f777f1384dadd715ca6a38d` |
 | Android arm64-v8a debug APK | 63,166,585 | `323031addbd6060fb26e3435eddddc56f9e57e1613a6875e5f0af3a45251c4af` |
 
-Android 稳定包 `com.exomind.app`，版本码 `6055`。实机由 β53 同签保数据升级，安装后包摘要与上表一致；UID、首次安装时间与通知授权保留。相同包名、版本与 ABI 不能替代证书核对。普通本地 debug 包与仓库签名包不同，不能靠卸载、清数据或降级解决。候选构建不等于公开发行。
+### 最新源码内部验证构建
+
+最新源码是 `8530134e8c6acd9c3af81cdae0f39a88d7737467`，通过[显式 immutable dispatch 的 Beta Build Validation](https://github.com/exomind-team/exomind/actions/runs/51942323000)构建；没有修改候选锁。`build-info.json`、文件哈希和用户测试说明保存在本机交付目录，不进入仓库。该构建的版本仍为 `0.6.0-beta55`，Android 稳定包 `com.exomind.app`、versionCode `6055`，因此它是“最新源码的 β55 内部验证包”，不是 β56。
+
+| 平台 | 文件 | 字节 | SHA-256 |
+|---|---|---:|---|
+| Windows x64 debug EXE | `ExoMind-0.6.0-beta55-windows-x64.exe` | 54,756,864 | `04bce23ca838d209497f87012cf48596506d8aaf1a1a365b618b024ec87c067a` |
+| Android arm64-v8a debug APK | `ExoMind-0.6.0-beta55-debug-arm64-v8a-8530134e8c6a.apk` | 63,170,681 | `a56c921b9304ca9217933353272a1318e25aa767afa45e8ec51b4f0d31e56613` |
+| Android x86_64 debug APK | `ExoMind-0.6.0-beta55-debug-x86_64-8530134e8c6a.apk` | 72,497,270 | `51afa86d5559e0857b4e4180dd4049bf498a42b500799e4566d0c53dc2589fb0` |
+
+两个 APK 的签名指纹均为 `c5bcdb845b672b53ec4067f2541b17876e7f180a21d9db05cb8d9c97dbb9f210`。CI 已核对包名、ABI、versionCode 和签名；这批制品的 `runtime_tested=false`、`upgrade_tested=false`、`published=false`，不能代替真机安装和保数据升级验收。源码合同 [#51940952011](https://github.com/exomind-team/exomind/actions/runs/51940952011) 的 `source-contracts` job 成功，但 macOS peer-recovery 被取消，整体 run 为 failure。
+
+Android 稳定包 `com.exomind.app`。相同包名、版本和 ABI 不能替代证书核对；普通本地 debug 包与仓库签名包不同，不能靠卸载、清数据或降级解决。候选构建和内部验证构建都不等于公开发行。
 
 ## 提醒：实际触发与试算分开
 
@@ -32,13 +48,25 @@ Android 稳定包 `com.exomind.app`，版本码 `6055`。实机由 β53 同签�
 - [快速启动](../../tests/unit/beta/quick-start-focus.test.tsx)：固定时长和正计时共用名称、最后有效分钟数和到点策略。切换和普通 Enter 不启动；已有活动块时不重复提交。
 - [引用和批注](../../tests/unit/beta/message-integration.test.tsx)：定位到同一档案的目标事件不代表所引文字与原选区吻合；仅含附件时分别核实附件信息。长串换行必须在[真实消息列](../../tests/visual/beta-citation-layout.spec.ts)检查几何，不能只看页面根宽度。
 
-## β55 之后的源码，不在上述包中
+## 最新源码修订与内部验证包（仍为 β55 身份）
+
+以下四项修订已进入源码 `8530134e8c6acd9c3af81cdae0f39a88d7737467` 和内部验证构建 `51942323000`；它们不在早先锁定候选 `f6edb578` 的 β55 包中。
 
 - [启动检查](../../src/beta/BetaNativeStartup.tsx)：Native 未注册可返回 `false`；[窗口来源检查](../../src-tauri/src/beta_native.rs)还可能拒绝请求。只对只读的 `beta_native_ready` 自动重查，只认本轮可见时返回的布尔 `true`。前台累计 30 秒，调用 3 秒无响应时允许一次替代检查；窗口来源拒绝只复核一次。手动停止、后台、旧轮迟到及超时后均不得提前读档或写系统栏。开发模式 StrictMode 的额外挂载曾掩盖首包问题，须另在生产 Web 资源上只替换 IPC。首次失败后点重查能进入是现场现象，未锁定唯一原因。
 - [格式化粘贴](../../src/beta/composer-commands.ts)：点“更多输入工具”，在“剪贴板”上右键或长按；快捷键默认 Ctrl+Alt+V，加 Shift 为代码。测试不能只替换旧选择器。用真实 Markdown 渲染核对自己的前文在引文外，外部第一行和后续行都在引用中。非行首只补必要结构换行，避免无条件前置空白段落。末尾偏好、选区、一次撤销、读取期间有新稿时拒绝覆盖分别验证。
 - [听写落稿](../../src/beta/BetaCitationEditor.tsx)：预览是临时节点。按钮持有焦点时，清掉预览并重建正文，会使浏览器仍留在编辑器内的选区缩到开头。不能用这个位置覆盖失焦时保存的草稿偏移。用[保留实时选区的单测](../../src/beta/BetaCitationEditor.test.tsx)和[浏览器实际输入](../../tests/visual/beta-daily-handoff.spec.ts)核对预览、最终位置、一次撤销、重做与直接续写，不要用 `End` 掩盖光标问题。
 
 **本机复现与复测**：用生产 Web 资源模拟 Android 入口的首包异常、无回应、临时来源拒绝、未注册和持续拒绝，五组均未提前读档或设置系统栏。日用浏览器回归先发现身份、提及、听写在两种宽度下的六处失败。修正路径后，真实键入再听写仍会打乱文字顺序。修复编辑器后，开头、中间、末尾与整段填充四个光标样本及六个原失败场景均通过。浏览器使用合成档案和本机识别替身，不证明真实麦克风、识别服务或移动端输入法行为。
+
+**最新源码回归证据**：全量 Beta UI 为 156 个文件、1,401/1,401；CI feature 集合为 16 个文件、136/136；配置中的 5 个浏览器文件为 44/44；生产 Web `tsc` 与 Vite build 通过。两轮旗舰 DeepSeek 独立静态盲审均 PASS。上述均是源码/合成环境证据，不等于真实 EXE 运行、APK 安装、真机升级、后台唤醒或物理声音通过。
+
+## 最新源码制品的用户实测入口
+
+[最新源码 Build Validation #51942323000](https://github.com/exomind-team/exomind/actions/runs/51942323000)提供 Windows x64 raw debug EXE、Android `arm64-v8a` APK 和模拟器 `x86_64` APK。下载时以同一 run 的 `build-info.json` 和 SHA-256 为准；不要把历史 β55 构建的哈希套到新源码。
+
+Windows 首次实测先创建新的绝对数据根，再在同一进程环境设置 `EXOMIND_BETA_DATA_DIR` 后启动 EXE。隔离冒烟通过前不要使用日用根；测试结束移除该环境变量。Android 使用 `arm64-v8a` 真机包或 `x86_64` 模拟器包，包名仍是 `com.exomind.app`、versionCode `6055`。安装前核对目标设备空闲、没有未保存草稿或在途时间块；遇签名、包名、版本或 ABI 不符立即停止，不卸载、不清数据、不降级。该批制品尚未做真实安装和升级验收。
+
+建议按“冷启动 → 听写开头/中间/末尾 → 引用/代码粘贴 → 未发送草稿下的身份/提及 → 可删除的前台提醒规则 → 已知快捷键穿透反例”顺序记录。真实麦克风、Android 输入法、系统通知、后台/锁屏/Doze、进程重启、物理声音和保数据升级分别取证，不能合并为一个“通过”。
 
 ## 仍需现场验收和后续工作
 
