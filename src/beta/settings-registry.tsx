@@ -24,7 +24,7 @@ import { BetaInputPreferencesSettings } from './BetaInputPreferencesSettings';
 /** Stable custom slots preserve the model editor's component lifetime while
  * registry values change. They contain existing multi-field stateful editors,
  * not alternate renderers for ordinary boolean/enum/string settings. */
-export const BetaSettingsPanels = createContext<{ model: HTMLElement | null; alerts: ReactNode; location: ReactNode; diagnostics?: HTMLElement | null; onDiagnosticsMount?: (active: boolean) => void; agentGrants?: HTMLElement | null; onAgentGrantsMount?: (active: boolean) => void; reminderRules?: { profileId: string; deviceId: string } | null; reminderRulesVisible?: boolean; voiceVisible?: boolean }>({ model: null, alerts: null, location: null });
+export const BetaSettingsPanels = createContext<{ model: HTMLElement | null; alerts: ReactNode; location: ReactNode; diagnostics?: HTMLElement | null; onDiagnosticsMount?: (active: boolean) => void; agentGrants?: HTMLElement | null; onAgentGrantsMount?: (active: boolean) => void; reminderRules?: { profileId: string; deviceId: string; profileName?: string; androidPermission?: string } | null; reminderRulesVisible?: boolean; voiceVisible?: boolean }>({ model: null, alerts: null, location: null });
 function PanelMount({host,onActive}:{host:HTMLElement|null;onActive?:(active:boolean)=>void}) {
   const mount = useCallback((node: HTMLDivElement | null) => { if (node && host) node.append(host); }, [host]);
   useEffect(()=>{if(!host)return;onActive?.(true);return()=>onActive?.(false);},[host,onActive]);
@@ -170,7 +170,7 @@ function ReminderRulesPanel() {
   const panels = useContext(BetaSettingsPanels);
   if (panels.reminderRulesVisible === false) return <div className="p-4 text-sm text-secondary">打开设置后加载提醒规则。</div>;
   const scope = panels.reminderRules;
-  return scope ? <BetaReminderRulesSettings profileId={scope.profileId} deviceId={scope.deviceId}/> : <div className="p-4 text-sm text-secondary">请先选择并加载本机档案，再配置提醒规则。</div>;
+  return scope ? <BetaReminderRulesSettings key={`${scope.deviceId}:${scope.profileId}`} {...scope}/> : <div className="p-4 text-sm text-secondary">请先选择并加载本机档案，再配置提醒规则。</div>;
 }
 
 export interface BetaSettingsBindings {
@@ -359,7 +359,7 @@ export function createBetaSettingsRegistry(bindings: BetaSettingsBindings): Sett
     description: '管理身份、成员、署名、登录、实例和设备同步', onAction: bindings.onManageIdentity,
   });
   if (bindings.android) items.push({ id: 'beta-deadline-alert-settings', label: '安卓系统提醒', category: 'timer', type: 'custom', component: AlertsPanel });
-  items.push({ id: 'beta-reminder-rules', label: '提醒规则', description: '时间块到点、提前、延后与每日空闲提醒；支持列表、时间轴、按事件分组与固定时钟试跑', category: 'timer', icon: Bell, type: 'custom', component: ReminderRulesPanel });
+  items.push({ id: 'beta-reminder-rules', label: '提醒规则', description: '前台提前提醒、每日或每周定时；到点另由系统处理，延后和空闲仅供试跑', category: 'timer', icon: Bell, type: 'custom', component: ReminderRulesPanel });
   items.push({ id: 'beta-input-preferences', label: '粘贴与语音输入', description: '格式块末尾空行策略与默认语音操作', category: 'input', icon: AudioLines, type: 'custom', component: BetaInputPreferencesSettings });
   items.push({ id: 'beta-keyboard-shortcuts', label: '输入快捷键', description: '粘贴引用、粘贴代码块、快速打开时间块和空闲 Enter 聚焦', category: 'input', icon: Keyboard, type: 'custom', component: BetaKeyboardShortcutsSettings });
   items.push({ id: 'beta-summary-model-settings', label: '回顾模型', category: 'ai', type: 'custom', component: ModelPanel }, {

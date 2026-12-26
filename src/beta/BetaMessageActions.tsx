@@ -453,7 +453,7 @@ export function BetaMessageReferenceLinks({
 
 export type BetaMessageLocationNotice =
   | { kind: 'loading' }
-  | { kind: 'found'; pagesRead: number; source: 'loaded' | 'event-id' | 'pages'; highwater: number | null }
+  | { kind: 'found'; pagesRead: number; source: 'loaded' | 'event-id' | 'pages'; highwater: number | null; excerpt?: string }
   | { kind: 'profile-mismatch' }
   | { kind: 'not-found'; pagesRead: number; highwater: number; limitReached: boolean }
   | { kind: 'failed'; message: string }
@@ -504,7 +504,7 @@ export function BetaMessageLocationBoundary({
         aria-label="外心档案内引用定位结果"
         data-testid="beta-message-location-boundary"
       >
-        <p className="text-sm font-medium text-strong">已在当前外心档案内找到引用原文</p>
+        <p className="text-sm font-medium text-strong">{state.excerpt ? `已定位来源记录。${state.excerpt}` : '已在当前外心档案内找到引用原文'}</p>
         <p className="text-xs text-secondary">原来的阅读位置仍可恢复。</p>
         <OnDemandExplanation label="查看查找范围">{range}</OnDemandExplanation>
         {children ? <div className="rounded-xl border border-card p-3">{children}</div> : null}

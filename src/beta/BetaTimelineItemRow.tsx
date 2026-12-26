@@ -19,7 +19,7 @@ import { betaTimeblockLabel } from './timeblock-label';
 import { OriginalDownloads } from './OriginalDownloads';
 import { BetaMessageActions, BetaMessageReferenceLinks } from './BetaMessageActions';
 import { stripBetaMessageReferencesForDisplay, type BetaMessageReferenceSource, type BetaMessageReferenceIdentity, type BetaMessageReference } from './message-references';
-import type { CitationSource, CitationSelection } from './citation-selection';
+import { attachmentCitationMetadata, type CitationSource, type CitationSelection } from './citation-selection';
 import type { CitationDisplayMode } from './citation-display';
 import type { HandoffEntry } from './BetaHandoffPanel';
 import { handoffLabels, parseHandoff } from './handoff';
@@ -137,7 +137,6 @@ export function BetaTimelineItemRow({
         ? item.record.output.narrative
         : item.record.narrative;
   const attachmentOnly = !!capture && !capture.text.trim() && !!capture.originals?.length;
-  const attachmentNames = capture?.originals?.map(original => original.file_name.trim()).filter(Boolean) ?? [];
   const referenceLabel = attachmentOnly
     ? '附件记录'
     : timeblock
@@ -147,11 +146,7 @@ export function BetaTimelineItemRow({
         : item.kind === 'agent_summary/1'
           ? '外部 Agent 回顾'
           : undefined;
-  const referenceMetadata = attachmentOnly
-    ? attachmentNames.length
-      ? `附件名：${attachmentNames.join('、')}`
-      : `附件数：${capture?.originals?.length ?? 0}`
-    : undefined;
+  const referenceMetadata = attachmentOnly ? attachmentCitationMetadata(capture.originals!) : undefined;
   const exportChoices: TimelineExportChoice[] = !rangeExport ? [] : capture
     ? [{ selection: { kind: 'event', event_id: capture.event_id }, label: '此消息' }]
     : timeblock ? timeblockExportChoices(timeblock) : [];

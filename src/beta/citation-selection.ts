@@ -12,6 +12,11 @@ export interface CitationSource extends BetaMessageReferenceIdentity {
   body: string;
 }
 
+export function attachmentCitationMetadata(originals: readonly { file_name: string }[]): string {
+  const names = originals.map(original => original.file_name.trim()).filter(Boolean);
+  return names.length ? `附件名：${names.join('、')}` : `附件数：${originals.length}`;
+}
+
 export function replyCitation({ profileId, eventId, text, label, metadata }: BetaMessageReferenceSource): BetaCitation {
   const excluded = extractBetaMessageReferences(text).map(reference => reference.isQuoteLine
     ? { start: reference.lineStart, end: reference.lineEnd }

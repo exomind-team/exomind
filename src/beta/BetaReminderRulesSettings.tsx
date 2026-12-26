@@ -6,9 +6,11 @@ import { Input } from '@/components/ui/input';
 import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import {
   BUILTIN_RULE_IDS, PRESET_IDS, cloneRule, defaultReminderRules, describeConditions, describeSound, describeTrigger,
-  nextTrialMoment, readReminderRules, runReminderTrial, validateRule, writeReminderRules, isDeadlineRule, isIdleRule,
-  type IdleReminderRule, type ReminderPresetId, type ReminderRule, type ReminderSound, type TrialInput,
+  clockText, nextTrialMoment, readReminderRules, runReminderTrial, trialNow, trialPosition, validateRule, writeReminderRules,
+  isDeadlineRule, isIdleRule, isWeeklyRule, WEEKDAYS,
+  type IdleReminderRule, type ReminderPresetId, type ReminderRule, type ReminderSound, type TrialInput, type WeeklyReminderRule,
 } from './reminder-rules';
+import { useReminderReport } from './foreground-reminders';
 
 type ViewMode = 'list' | 'timeline' | 'group';
 const DEFAULTS_KEY = 'exomind:timerReminderDefaults:v1';
@@ -59,7 +61,14 @@ function newRule(profileId: string, deviceId: string, defaults: Defaults): Remin
   };
 }
 
-export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: string; deviceId: string }) {
+function weeklyRule(rule: ReminderRule, atLocalTime: string): WeeklyReminderRule {
+  return { ...rule, trigger: { kind: 'weekly', atLocalTime }, conditions: { weekdays: WEEKDAYS.map((_, index) => index + 1) } };
+}
+
+export function BetaReminderRulesSettings({ profileId, deviceId, profileName, androidPermission }: {
+  profileId: string; deviceId: string; profileName?: string; androidPermission?: string;
+}) {
+  const live = useReminderReport(profileId, deviceId);
   const initial = useMemo(() => readReminderRules(profileId, deviceId), [profileId, deviceId]);
   const [rules, setRules] = useState<ReminderRule[]>(initial.rules);
   const [revision, setRevision] = useState(initial.revision);
@@ -71,7 +80,12 @@ export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: 
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [defaults, setDefaults] = useState<Defaults>(() => readDefaults());
-  const [trial, setTrial] = useState<TrialInput>({ startLocalTime: '09:30', durationMinutes: 30, mode: 'soft', nowLocalTime: '10:05', idleHistory: 'none' });
+  const [trial, setTrial] = useState<TrialInput>({ startLocalTime: '09:30', durationMinutes: defaults.minutes, mode: defaults.mode, nowLocalTime: '09:30', idleHistory: 'none' });
+  const createRule = (weekly: boolean) => {
+    const rule = newRule(profileId, deviceId, defaults);
+    setEditing(weekly ? weeklyRule(rule, defaults.idleAt) : rule);
+    setEditingNew(true); setNotice(''); setError('');
+  };
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -104,8 +118,9 @@ export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: 
     if (invalid) { setError(`${invalid.rule.id}：${invalid.reason}`); return; }
     try {
       const nextRevision = writeReminderRules(profileId, deviceId, next, revision);
-      setRules(next); setRevision(nextRevision); setEditing(null); setError(''); setNotice(message);
-    } catch { setError('规则未能保存；本机存储不可用，请重试。'); }
+      setRules(next); setRevision(nextRevision); setEditing(null); setError('');
+      setNotice(`${message} · 已存本机${live ? '，请查看下次前台提醒' : '，未排程'}`);
+    } catch { setError('规则未能保存；请检查本机存储，或重新打开设置核对最新规则。'); }
   };
   const update = (id: string, patch: (rule: ReminderRule) => ReminderRule) => {
     save(rules.map(rule => rule.id === id ? patch(cloneRule(rule)) : rule), '已保存');
@@ -119,7 +134,9 @@ export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
     if (!term) return rules;
-    return rules.filter(rule => [rule.id, describeTrigger(rule), describeConditions(rule), describeSound(rule), rule.trigger.kind].join(' ').toLowerCase().includes(term));
+    return rules.filter(rule => [rule.id, describeTrigger(rule), describeConditions(rule), describeSound(rule), rule.trigger.kind,
+      isDeadlineRule(rule) ? rule.conditions.blockMode : isWeeklyRule(rule) ? '定时 重复 闹钟' : '空闲',
+    ].join(' ').toLowerCase().replace(/\s/g, '').includes(term.replace(/\s/g, '')));
   }, [rules, search]);
   const startEdit = (rule: ReminderRule) => { setEditing(cloneRule(rule)); setEditingNew(false); setError(''); };
   const saveDefaults = (patch: Partial<Defaults>) => {
@@ -136,9 +153,16 @@ export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: 
     <div className="flex flex-wrap items-center gap-2">
       <div className="min-w-0 flex-1">
         <h2 className="text-base font-semibold">提醒规则</h2>
-        <p className="text-xs text-muted">设备级规则，按档案隔离。当前保存与试跑在本机完成；尚未接入 Host 调度，试跑不会创建真实时间块。</p>
+        <p className="break-words text-xs text-secondary">{profileName || profileId.slice(0, 8)} · 本机 {deviceId.slice(0, 8)}</p>
       </div>
-      <Button size="sm" onClick={() => { setEditing(newRule(profileId, deviceId, defaults)); setEditingNew(true); setNotice(''); setError(''); }}><Plus size={14} aria-hidden="true"/>新建规则</Button>
+      <Button size="sm" onClick={() => createRule(false)}><Plus size={14} aria-hidden="true"/>新建规则</Button>
+      <Button size="sm" variant="outline" onClick={() => createRule(true)}>新建定时提醒</Button>
+    </div>
+    <div className="space-y-1 rounded-xl bg-secondary/40 p-3 text-xs">
+      <p className="font-medium">{live?.text ?? '尚未连接前台提醒'}</p>
+      <p>提前提醒适用于本机运行的倒计时；定时提醒按本地星期重复。只在此档案打开、应用可见且状态连续时显示横幅。后台或错过不补发，不能替代系统闹钟。</p>
+      <p>到点仍走原提醒，不受这里的开关影响。延后、空闲检查仅供试跑。</p>
+      {androidPermission && <p>安卓通知权限：{androidPermission}。前台横幅不请求系统通知；到点通知请在「安卓系统提醒」刷新资格。</p>}
     </div>
 
     <div className="flex flex-wrap items-center gap-1">
@@ -188,7 +212,7 @@ export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: 
     {notice && <p role="status" className="text-xs text-muted">{notice}</p>}
     {error && !editing && <p role="alert" className="text-xs text-destructive">{error}</p>}
 
-    {view === 'list' && <div className="space-y-2">{filtered.map(rule => <RuleRow key={rule.id} rule={rule} deletePending={deleteId === rule.id}
+    {view === 'list' && <div className="space-y-2">{filtered.map(rule => <RuleRow key={rule.id} rule={rule} next={live?.next[rule.id]} deletePending={deleteId === rule.id}
       onToggle={() => update(rule.id, value => ({ ...value, enabled: !value.enabled }))}
       onEdit={() => { setEditing(cloneRule(rule)); setEditingNew(false); setError(''); }}
       onReset={BUILTIN_RULE_IDS.has(rule.id) ? () => reset(rule.id) : undefined}
@@ -201,22 +225,20 @@ export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: 
     {view === 'group' && <GroupView rules={filtered} onEdit={startEdit}/>}
 
     <div className="rounded-xl border border-border-page bg-card p-3">
-      <div className="flex flex-wrap items-center gap-2"><Bell size={14} className="text-muted" aria-hidden="true"/><h3 className="text-sm font-semibold">固定时钟试跑</h3><span className="text-[11px] text-muted">不创建真实时间块</span></div>
+      <div className="flex flex-wrap items-center gap-2"><Bell size={14} className="text-muted" aria-hidden="true"/><h3 className="text-sm font-semibold">固定时钟试跑</h3><span className="text-[11px] text-muted">从周一开始，不创建时间块、不响铃</span></div>
+      <p className="mt-1 text-xs">下一次试算：{nextMoment === null ? '无' : clockText(nextMoment)}</p>
       <div className="mt-2 grid gap-2 sm:grid-cols-4">
         <label className="text-xs text-secondary">示例开始<input type="time" className="mt-1 h-9 w-full rounded-md border border-border-page bg-card px-2 text-sm" value={trial.startLocalTime} onChange={event => setTrial({ ...trial, startLocalTime: event.target.value || '09:30' })}/></label>
         <label className="text-xs text-secondary">时长（分钟）<Input type="number" min={1} max={720} value={trial.durationMinutes} onChange={event => setTrial({ ...trial, durationMinutes: Math.min(720, Math.max(1, Number(event.target.value) || 1)) })}/></label>
         <label className="text-xs text-secondary">示例模式
           <FieldSelect label="示例模式" value={trial.mode} onValueChange={value => setTrial({ ...trial, mode: value as TrialInput['mode'] })} options={[{ value: 'soft', label: 'soft' }, { value: 'hard', label: 'hard' }, { value: 'count_up', label: 'count_up' }]} className="mt-1 w-full"/>
         </label>
-        <label className="text-xs text-secondary">当前时刻<input type="time" className="mt-1 h-9 w-full rounded-md border border-border-page bg-card px-2 text-sm" value={trial.nowLocalTime ?? '10:05'} onChange={event => setTrial({ ...trial, nowLocalTime: event.target.value || '10:05' })}/></label>
+        <label className="text-xs text-secondary">当前时刻{trial.nowDay ? `（+${trial.nowDay} 天）` : ''}<input type="time" step={1} className="mt-1 h-9 w-full rounded-md border border-border-page bg-card px-2 text-sm" value={trial.nowLocalTime} onChange={event => setTrial({ ...trial, nowLocalTime: event.target.value || '09:30' })}/></label>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={() => {
-          const [hour, minute] = (trial.nowLocalTime ?? '10:05').split(':').map(Number);
-          const next = Math.min(23 * 60 + 59, hour * 60 + minute + 5);
-          setTrial({ ...trial, nowLocalTime: `${String(Math.floor(next / 60)).padStart(2, '0')}:${String(next % 60).padStart(2, '0')}` });
-        }}>快进 5 分钟</Button>
-        <Button size="sm" variant="outline" disabled={!nextMoment} onClick={() => { if (nextMoment) setTrial({ ...trial, nowLocalTime: nextMoment.replace('+1 天 ', '') }); }}>跳到下一时刻{nextMoment ? ` · ${nextMoment}` : ''}</Button>
+        <Button size="sm" variant="outline" onClick={() => setTrial({ ...trial, nowDay: 0, nowLocalTime: trial.startLocalTime })}>回到开始</Button>
+        <Button size="sm" variant="outline" onClick={() => setTrial({ ...trial, ...trialPosition(trialNow(trial) + 5) })}>快进 5 分钟</Button>
+        <Button size="sm" variant="outline" disabled={nextMoment === null} onClick={() => { if (nextMoment !== null) setTrial({ ...trial, ...trialPosition(nextMoment) }); }}>跳到下一时刻</Button>
         <label className="ml-auto flex items-center gap-2 text-xs text-secondary">空闲历史
           <FieldSelect label="空闲历史" value={trial.idleHistory ?? 'none'} onValueChange={value => setTrial({ ...trial, idleHistory: value as TrialInput['idleHistory'] })} options={[{ value: 'none', label: '当天无活动' }, { value: 'active', label: '有活动块' }, { value: 'unknown', label: '历史不可用' }]} className="w-32"/>
         </label>
@@ -224,15 +246,15 @@ export function BetaReminderRulesSettings({ profileId, deviceId }: { profileId: 
       <div className="mt-2 overflow-x-auto">
         <table className="w-full min-w-[34rem] text-left text-xs">
           <thead><tr className="border-b border-border-page text-muted"><th className="py-1 pr-2">规则</th><th className="py-1 pr-2">触发</th><th className="py-1 pr-2">结果</th><th className="py-1">原因</th></tr></thead>
-          <tbody>{trialResults.map(result => <tr key={result.id} className="border-b border-border-page/60"><td className="py-1 pr-2 font-medium">{result.id}</td><td className="py-1 pr-2 tabular-nums">{result.fireAt ?? '—'}</td><td className="py-1 pr-2"><span className={result.status === 'fire' ? 'text-emerald-600 dark:text-emerald-400' : result.status === 'wait' ? 'text-sky-600 dark:text-sky-400' : result.status === 'check' ? 'text-amber-600 dark:text-amber-400' : 'text-muted'}>{result.status === 'fire' ? '已触发' : result.status === 'wait' ? '待触发' : result.status === 'check' ? '待判断' : '跳过'}</span></td><td className="py-1 text-muted">{result.reason}</td></tr>)}</tbody>
+          <tbody>{trialResults.map(result => <tr key={result.id} className="border-b border-border-page/60"><td className="py-1 pr-2 font-medium">{result.id}</td><td className="py-1 pr-2 tabular-nums">{result.fireAt ?? '—'}</td><td className="py-1 pr-2"><span className={result.status === 'fire' ? 'text-emerald-600 dark:text-emerald-400' : result.status === 'wait' ? 'text-sky-600 dark:text-sky-400' : result.status === 'check' ? 'text-amber-600 dark:text-amber-400' : 'text-muted'}>{result.status === 'fire' ? '模拟命中' : result.status === 'wait' ? '模拟等待' : result.status === 'check' ? '待判断' : '跳过'}</span></td><td className="py-1 text-muted">{result.reason}</td></tr>)}</tbody>
         </table>
       </div>
-      <p className="mt-2 text-[11px] text-muted">CountUp 无截止；soft/hard 由示例选择；hard 的零/正偏移由原路径处理，仅负偏移新增通知。同刻规则合并为一次普通通知。这里只计算通知意图，真实送达仍受系统渠道、权限与后台策略影响。</p>
+      <p className="mt-2 text-[11px] text-muted">试跑只计算规则，不会触发实际提醒。正计时无截止；倒计时到点继续或结束由时间块决定。同刻命中的前台规则只提示一次。</p>
     </div>
   </section>;
 }
 
-function RuleRow({ rule, deletePending, onToggle, onEdit, onReset, onDelete, onConfirmDelete, onCancelDelete }: { rule: ReminderRule; deletePending: boolean; onToggle: () => void; onEdit: () => void; onReset?: () => void; onDelete?: () => void; onConfirmDelete: () => void; onCancelDelete: () => void }) {
+function RuleRow({ rule, next, deletePending, onToggle, onEdit, onReset, onDelete, onConfirmDelete, onCancelDelete }: { rule: ReminderRule; next?: string; deletePending: boolean; onToggle: () => void; onEdit: () => void; onReset?: () => void; onDelete?: () => void; onConfirmDelete: () => void; onCancelDelete: () => void }) {
   return <article className="rounded-xl border border-border-page bg-card px-3 py-2">
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" role="switch" aria-label={`${rule.enabled ? '停用' : '启用'} ${rule.id}`} aria-checked={rule.enabled} onClick={onToggle} className={`h-5 w-9 rounded-full p-0.5 transition-colors ${rule.enabled ? 'bg-brand-accent' : 'bg-muted/40'}`}><span className={`block h-4 w-4 rounded-full bg-white transition-transform ${rule.enabled ? 'translate-x-4' : ''}`}/></button>
@@ -246,7 +268,9 @@ function RuleRow({ rule, deletePending, onToggle, onEdit, onReset, onDelete, onC
       </span>
     </div>
     <p className="mt-1 text-xs text-secondary">{describeTrigger(rule)} · {describeConditions(rule)} · {describeSound(rule)}</p>
-    <p className="text-[11px] text-muted">{rule.enabled ? '已启用' : '已停用'}{rule.action.kind === 'none' ? ' · 覆盖同 ID 提醒' : ''}</p>
+    <p className="text-xs text-muted">{!rule.enabled || rule.action.kind === 'none' ? '规则已停用'
+      : next ? `前台 · ${next}` : isWeeklyRule(rule) || (isDeadlineRule(rule) && rule.trigger.offsetSeconds < 0)
+        ? '等待符合条件的前台时刻' : '仅试跑 · 未接入自定义调度'}</p>
   </article>;
 }
 
@@ -262,10 +286,10 @@ function TimelineView({ rules, onEdit }: { rules: ReminderRule[]; onEdit: (rule:
 function GroupView({ rules, onEdit }: { rules: ReminderRule[]; onEdit: (rule: ReminderRule) => void }) {
   const groups = new Map<string, ReminderRule[]>();
   for (const rule of rules) {
-    const key = isIdleRule(rule) ? '空闲' : rule.trigger.offsetSeconds === 0 ? '到点' : '提前 / 延后';
+    const key = isWeeklyRule(rule) ? '定时' : isIdleRule(rule) ? '空闲' : rule.trigger.offsetSeconds === 0 ? '到点' : '提前 / 延后';
     groups.set(key, [...(groups.get(key) ?? []), rule]);
   }
-  const order = ['到点', '提前 / 延后', '空闲'];
+  const order = ['到点', '提前 / 延后', '定时', '空闲'];
   const entries = [...groups.entries()].sort((left, right) => order.indexOf(left[0]) - order.indexOf(right[0]));
   return <div className="space-y-3">{entries.map(([key, items]) => <section key={key} className="rounded-xl border border-border-page bg-card px-3 py-2">
     <h3 className="text-xs font-semibold text-secondary">{key} · {items.length} 条</h3>
@@ -277,7 +301,7 @@ function GroupView({ rules, onEdit }: { rules: ReminderRule[]; onEdit: (rule: Re
 }
 
 function sortKey(rule: ReminderRule): number {
-  if (rule.trigger.kind === 'idle_day') { const [h, m] = rule.trigger.atLocalTime.split(':').map(Number); return h * 60 + m; }
+  if (rule.trigger.kind !== 'deadline') { const [h, m] = rule.trigger.atLocalTime.split(':').map(Number); return h * 60 + m; }
   return 12 * 60 + rule.trigger.offsetSeconds / 60;
 }
 
@@ -296,11 +320,27 @@ function RuleEditor({ rule, isNew, defaults, onChange, onCancel, onSave, onReset
       </label>
       <label className="text-xs text-secondary">触发类型
         <FieldSelect label="触发类型" value={rule.trigger.kind} onValueChange={value => {
-          if (value === 'idle_day') onChange({ ...rule, trigger: { kind: 'idle_day', atLocalTime: defaults.idleAt }, conditions: { minIdleSeconds: defaults.minIdleSeconds } } as IdleReminderRule);
+          if (value === 'weekly') onChange(weeklyRule(rule, defaults.idleAt));
+          else if (value === 'idle_day') onChange({ ...rule, trigger: { kind: 'idle_day', atLocalTime: defaults.idleAt }, conditions: { minIdleSeconds: defaults.minIdleSeconds } } as IdleReminderRule);
           else onChange({ ...rule, trigger: { kind: 'deadline', offsetSeconds: defaults.offsetSeconds }, conditions: { blockMode: defaults.mode } } as ReminderRule);
-        }} options={[{ value: 'deadline', label: '截止提醒' }, { value: 'idle_day', label: '每日空闲检查' }]} className="mt-1 w-full"/>
+        }} options={[{ value: 'deadline', label: '截止提醒' }, { value: 'weekly', label: '定时重复' }, { value: 'idle_day', label: '每日空闲检查 · 试跑' }]} className="mt-1 w-full"/>
       </label>
+      {isWeeklyRule(rule) && <>
+        <label className="text-xs text-secondary">定时时刻<Input type="time" required value={rule.trigger.atLocalTime}
+          onChange={event => onChange({ ...rule, trigger: { kind: 'weekly', atLocalTime: event.target.value } })}/></label>
+        <fieldset className="min-w-0 sm:col-span-2">
+          <legend className="text-xs text-secondary">按本地时间重复 · {describeTrigger(rule)}</legend>
+          <div className="mt-1 flex flex-wrap gap-1">{WEEKDAYS.map((label, index) => {
+            const day = index + 1;
+            const days = rule.conditions.weekdays;
+            const selected = days.includes(day);
+            return <Button key={day} type="button" size="sm" variant={selected ? 'default' : 'outline'} aria-pressed={selected}
+              onClick={() => onChange({ ...rule, conditions: { weekdays: selected ? days.filter(d => d !== day) : [...days, day] } })}>周{label}</Button>;
+          })}</div>
+        </fieldset>
+      </>}
       {deadline ? <>
+        <Button type="button" size="sm" variant="outline" onClick={() => set({ trigger: { kind: 'deadline', offsetSeconds: -300 } })}>提前 5 分钟</Button>
         <label className="text-xs text-secondary">偏移秒数（负数为提前）<Input type="number" min={-86400} max={86400} value={deadline.trigger.offsetSeconds} onChange={event => set({ trigger: { kind: 'deadline', offsetSeconds: Number(event.target.value) || 0 } })}/></label>
         <label className="text-xs text-secondary">块模式
           <FieldSelect label="块模式" value={deadline.conditions.blockMode} onValueChange={value => set({ conditions: { ...deadline.conditions, blockMode: value as 'soft' | 'hard' | 'any' } })} options={[{ value: 'soft', label: 'soft' }, { value: 'hard', label: 'hard' }, { value: 'any', label: 'any' }]} className="mt-1 w-full"/>
@@ -311,7 +351,7 @@ function RuleEditor({ rule, isNew, defaults, onChange, onCancel, onSave, onReset
         <label className="text-xs text-secondary">最短空闲秒数<Input type="number" min={0} max={86400} value={idle.conditions.minIdleSeconds} onChange={event => set({ conditions: { minIdleSeconds: Number(event.target.value) || 0 } })}/></label>
       </> : null}
       <label className="text-xs text-secondary">动作
-        <FieldSelect label="动作" value={rule.action.kind} onValueChange={value => set({ action: value === 'none' ? { kind: 'none' } : { kind: 'notify', sound: { kind: 'timer_preference' } } })} options={[{ value: 'notify', label: '普通通知' }, { value: 'none', label: '停用同 ID 提醒' }]} className="mt-1 w-full"/>
+        <FieldSelect label="动作" value={rule.action.kind} onValueChange={value => set({ action: value === 'none' ? { kind: 'none' } : { kind: 'notify', sound: { kind: 'timer_preference' } } })} options={[{ value: 'notify', label: '提醒' }, { value: 'none', label: '停用同 ID 提醒' }]} className="mt-1 w-full"/>
       </label>
       {sound && <label className="text-xs text-secondary">声音
         <FieldSelect label="声音" value={sound.kind} onValueChange={value => {
@@ -323,7 +363,9 @@ function RuleEditor({ rule, isNew, defaults, onChange, onCancel, onSave, onReset
         <FieldSelect label="预设" value={sound.presetId} onValueChange={value => set({ action: { kind: 'notify', sound: { kind: 'preset', presetId: value as ReminderPresetId } } })} options={PRESET_IDS.map(id => ({ value: id, label: id }))} className="mt-1 w-full"/>
       </label>}
     </div>
-    <p className="text-[11px] text-muted">规则只表达普通通知意图；不会改变 soft/hard 生命周期。设备级保存：{rule.scope.profileId.slice(0, 8)} · {rule.scope.deviceId.slice(0, 8)}</p>
+    <p className="text-xs text-secondary">{isWeeklyRule(rule) || (deadline && deadline.trigger.offsetSeconds < 0)
+      ? '保存并启用后只在前台提示。提前量须小于倒计时总时长。系统默认声仅显示横幅，预设声受应用提示音开关控制。'
+      : '仅保存用于试跑，不改变原有到点提醒及结束方式。'}</p>
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     <div className="flex flex-wrap gap-2"><Button type="submit" size="sm">保存</Button><Button type="button" size="sm" variant="ghost" onClick={onCancel}>取消</Button>
       {onReset && <Button type="button" size="sm" variant="outline" onClick={onReset}><RotateCcw size={13} aria-hidden="true"/>恢复内建默认</Button>}

@@ -199,7 +199,11 @@ export function insertBetaMessageReference(
   };
 }
 
+const MESSAGE_SCHEME = /exomind(?:-beta)?:\/\/event\//i;
+
 function locateReferencesOnLine(line: TextLine): LocatedReference[] {
+  // Unmatched '[' runs can make Markdown matching quadratic on every keystroke.
+  if (!MESSAGE_SCHEME.test(line.text)) return [];
   const references: LocatedReference[] = [];
   const matchedUris = new Set<string>();
   const isQuoteLine = line.text.startsWith('> 引用：');
@@ -271,7 +275,7 @@ function locateReferencesOnLine(line: TextLine): LocatedReference[] {
 }
 
 function scanReferences(value: string): LocatedReference[] {
-  return textLines(value).flatMap(locateReferencesOnLine);
+  return MESSAGE_SCHEME.test(value) ? textLines(value).flatMap(locateReferencesOnLine) : [];
 }
 
 export function extractBetaMessageReferences(value: string): BetaMessageReference[] {

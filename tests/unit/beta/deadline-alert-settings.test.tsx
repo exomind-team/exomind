@@ -38,6 +38,26 @@ describe('Beta reminder qualification settings use Alpha rows', () => {
     await screen.findByText('通知权限已允许'); await screen.findByText('具备'); expect(client.status).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole('button', { name: '请求通知权限' })).not.toBeInTheDocument();
   });
+  it('finds custom rules by alarm habit and separates Android permission from rule activation', async () => {
+    const client = fixture();
+    render(<BetaSettingsPage profileName="实验档案" profileId="11111111-1111-4111-8111-111111111111" deviceId="22222222-2222-4222-8222-222222222222" deadlineAlerts={client}/>);
+    const search = screen.getByRole('searchbox', { name: '搜索设置' });
+    for (const term of ['闹钟', '提前5分钟', '定时 重复', '自定义提醒']) {
+      fireEvent.change(search, { target: { value: term } });
+      expect(screen.getByRole('button', { name: '定位到提醒规则' })).toBeVisible();
+    }
+    fireEvent.click(screen.getByRole('button', { name: '定位到提醒规则' }));
+    const rules = screen.getByRole('region', { name: '提醒规则' });
+    await waitFor(() => expect(rules).toHaveTextContent('安卓通知权限：未允许'));
+    expect(rules).toHaveTextContent('尚未连接前台提醒');
+    client.status.mockResolvedValue({ ...ready, notification_permission: 'granted', scheduled_count: 1 });
+    fireEvent.click(screen.getByRole('button', { name: '刷新提醒资格' }));
+    await waitFor(() => expect(rules).toHaveTextContent('安卓通知权限：已允许'));
+    expect(rules).toHaveTextContent('尚未连接前台提醒');
+    expect(client.status).toHaveBeenCalledTimes(2);
+    expect(client.requestPermission).not.toHaveBeenCalled();
+  });
+
   it('reports Web/unavailable without presenting reminder enablement or a permission button', async () => {
     host.native = false;
     const ui = render(<BetaSettingsPage profileName="P" deadlineAlerts={null}/>);

@@ -155,7 +155,7 @@ interface BetaCaptureMarkdownProps {
   objectReferences?: ObjectReference[];
   onObjectReference?: (reference: ObjectReference) => void;
   citationMode?: BetaCitationMode;
-  onLocateCitation?: (source: BetaMessageReferenceIdentity) => void;
+  onLocateCitation?: (source: BetaCitation) => void;
   citationSourceLabel?: (source: BetaMessageReferenceIdentity) => string | undefined;
   belowTarget?: HTMLElement | null;
 }
@@ -255,11 +255,11 @@ function CitationCard({ citation, view }: { citation: BetaCitation; view: Citati
   }
   return (
     <button type="button" aria-label={label + ' · ' + source}
-      className={'mx-0.5 my-0.5 inline-flex max-w-full flex-col items-start rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-left align-middle text-xs text-stone-700 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 ' + (compact ? 'max-w-64' : '')}
+      className={'my-0.5 inline-flex min-w-0 flex-col items-start rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-left align-middle text-xs text-stone-700 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 ' + (compact ? 'max-w-[min(16rem,100%)]' : 'max-w-full')}
       onClick={event => {
         event.stopPropagation();
         if (consumed.current) { consumed.current = false; return; }
-        if (view.onLocateCitation) view.onLocateCitation({ profileId: citation.profileId, eventId: citation.eventId });
+        if (view.onLocateCitation) view.onLocateCitation(citation);
         else openOriginal(event.currentTarget);
       }}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation(); openOriginal(event.currentTarget); }}
@@ -281,8 +281,8 @@ function CitationCard({ citation, view }: { citation: BetaCitation; view: Citati
       <span className="flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap font-medium">
         <Icon className="shrink-0" size={13} aria-hidden="true" />{label}<span className="min-w-0 truncate font-normal text-muted">{source}</span>
       </span>
-      <span className={compact ? 'line-clamp-1 break-words' : 'line-clamp-3 whitespace-pre-wrap break-words'}>{citation.text}</span>
-      {citation.kind === 'annotation' && <span className={'mt-0.5 border-l-2 border-[#C75B3A] pl-1.5 ' + (compact ? 'line-clamp-1' : 'whitespace-pre-wrap')}>{citation.comment}</span>}
+      <span className={'max-w-full [overflow-wrap:anywhere] ' + (compact ? 'line-clamp-1' : 'line-clamp-3 whitespace-pre-wrap')}>{citation.text}</span>
+      {citation.kind === 'annotation' && <span className={'mt-0.5 max-w-full border-l-2 border-[#C75B3A] pl-1.5 [overflow-wrap:anywhere] ' + (compact ? 'line-clamp-1' : 'whitespace-pre-wrap')}>{citation.comment}</span>}
     </button>
   );
 }
@@ -296,7 +296,7 @@ const markdownComponents = {
     const offset = props['data-beta-citation'];
     const occurrence = offset === undefined ? undefined : view?.projection.occurrences.get(Number(offset));
     return view && occurrence
-      ? <span data-citation-offset={offset}><CitationCard citation={occurrence.citation} view={view} /></span>
+      ? <span data-citation-offset={offset} className="min-w-0 max-w-full"><CitationCard citation={occurrence.citation} view={view} /></span>
       : <span {...props}>{children}</span>;
   },
   div: ({ node: _node, children, ...props }: HTMLAttributes<HTMLDivElement> & { node?: unknown; 'data-beta-citation-group'?: string }) => {

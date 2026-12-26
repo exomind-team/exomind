@@ -323,6 +323,30 @@ describe('Beta message actions in the record workspace', () => {
     expect(readComposer(editor)).not.toMatch(/exomind-beta|exomind-citation%3A/);
   });
 
+  it.each([
+    ['🙂正文', '正文', '引用片段与当前正文一致'],
+    ['🙂别处', '正文', '原选区与当前正文不一致'],
+    ['', '附件名：receipt.pdf', '该记录只有附件，引用的是附件信息'],
+    ['', '另一条消息的内容', '该记录只有附件，无法核实所引文字'],
+  ])('distinguishes the saved excerpt from the actual attachment source: %s', async (body, text, outcome) => {
+    const client = profileClient();
+    const start = body ? 2 : 0;
+    const marker = serializeBetaCitation({ profileId: PROFILE, eventId: TARGET, kind: 'reply', text,
+      start, end: start + text.length, prefix: '', suffix: '' });
+    const attachment = { original_id: BLOCK, sha256: DIGEST, byte_length: 12, file_name: 'receipt.pdf', media_type: 'application/pdf' };
+    client.eventsPage.mockResolvedValue({ items: [eventRecord(PROFILE, EVENT, marker, 3), eventRecord(PROFILE, BLOCK, '🙂正文', 2),
+      { ...eventRecord(PROFILE, TARGET, body), originals: [attachment] }], next_before: null, highwater: 3 });
+    render(<BetaApp intentJournal={memoryIntentJournal()} client={client as BetaClient}/>);
+    const editor = await screen.findByRole('textbox', { name: '记录当下' });
+    editComposer(editor, '未发送的原稿');
+    fireEvent.click(await screen.findByRole('button', { name: /^回复 ·/ }));
+    const result = await screen.findByRole('region', { name: '外心档案内引用定位结果' });
+    expect(result).toHaveTextContent(outcome);
+    expect(document.querySelector('[data-message-located="true"]')).toHaveAttribute('data-event-id', TARGET);
+    fireEvent.click(within(result).getByRole('button', { name: '回到原阅读位置' }));
+    expect(readComposer(editor)).toBe('未发送的原稿');
+  });
+
   it('renders reference links inside the synthetic source message bubble', async () => {
     const quoted = buildBetaMessageReferenceLine({ profileId: PROFILE, eventId: TARGET, text: '合成来源摘要\n合成尾文本' });
     const client = profileClient();

@@ -47,7 +47,7 @@ export function BetaNowQuickStart({ controller, onClose, onDetails }: {
 
   // Details, quick start and retries must use the same revision. Incomplete
   // numeric input stays in the field until it is a usable duration.
-  function edit(patch: Partial<Pick<typeof draft, 'name' | 'minutes'>>) {
+  function edit(patch: Partial<Pick<typeof draft, 'name' | 'minutes' | 'mode'>>) {
     try { controller.setStartDraft(patch); setError(''); }
     catch (failure) { setError(errorMessage(failure)); }
   }
@@ -71,12 +71,17 @@ export function BetaNowQuickStart({ controller, onClose, onDetails }: {
     </div>
     <Input ref={nameInput} name="name" aria-label="时间块名称" placeholder="时间块名称" value={draft.name}
       onChange={event => edit({ name: event.target.value })} required maxLength={200} />
+    <div role="group" aria-label="计时模式" className="grid grid-cols-2 gap-1 rounded-lg bg-secondary/40 p-1">
+      {([['countdown', '固定时长'], ['countup', '正计时']] as const).map(([mode, label]) =>
+        <Button key={mode} type="button" size="sm" className="min-h-10" aria-pressed={draft.mode === mode}
+          variant={draft.mode === mode ? 'default' : 'ghost'} onClick={() => { if (mode !== draft.mode) edit({ mode }); }}>{label}</Button>)}
+    </div>
     <div className="flex flex-wrap items-center gap-2">
-      {draft.mode === 'countdown' ? <label className="flex items-center gap-1 text-xs text-secondary">
+      {draft.mode === 'countdown' && <label className="flex items-center gap-1 text-xs text-secondary">
         <Input name="minutes" type="number" aria-label="倒计时分钟" min={1} max={720} step={1} required defaultValue={draft.minutes}
           onChange={event => { if (event.target.validity.valid) edit({ minutes: event.target.valueAsNumber }); }} className="w-20" /> 分钟
         <span>· {draft.endMode === 'soft' ? '到点继续' : '到点结束'}</span>
-      </label> : <span className="text-xs text-secondary">正计时</span>}
+      </label>}
       <Button type="button" size="sm" variant="ghost" onClick={onDetails}>时间块详情</Button>
       <Button size="sm" className="ml-auto min-h-10" disabled={blocked || busy}><Play size={14} aria-hidden="true"/>{busy ? '正在确认…' : '开始计时'}</Button>
     </div>

@@ -57,6 +57,11 @@ test('starts an idle timeblock without opening the history drawer', async ({ pag
   const name = panel.getByRole('textbox', { name: '时间块名称' });
   await expect(name).toBeFocused();
   await name.fill('手机快速专注');
+  await panel.getByLabel('倒计时分钟').fill('37');
+  await panel.getByRole('button', { name: '正计时' }).click();
+  await expect(panel.getByLabel('倒计时分钟')).toHaveCount(0);
+  await panel.getByRole('button', { name: '固定时长' }).click();
+  await expect(panel.getByLabel('倒计时分钟')).toHaveValue('37');
   await name.press('Enter');
   await expect(panel).toBeVisible();
   await panel.getByRole('button', { name: '关闭快速启动' }).click();

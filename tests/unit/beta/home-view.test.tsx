@@ -99,6 +99,34 @@ describe('reminder rules settings', () => {
     expect(search).toHaveValue('保留筛选');
   });
 
+  it('shows the scope and next trial, never a scheduled alarm, and saves weekly times independently of idle checks', () => {
+    const view = () => <BetaReminderRulesSettings profileId={PROFILE} deviceId={DEVICE} profileName="实验档案"/>;
+    const ui = render(view());
+    const panel = screen.getByRole('region', { name: '提醒规则' });
+    expect(panel).toHaveTextContent('实验档案 · 本机');
+    expect(panel).toHaveTextContent('尚未连接前台提醒');
+    fireEvent.change(screen.getByLabelText('时长（分钟）'), { target: { value: '30' } });
+    expect(panel).toHaveTextContent('下一次试算：09:55');
+    fireEvent.click(screen.getByLabelText('停用 prepare-five'));
+    expect(panel).toHaveTextContent('下一次试算：10:00');
+    fireEvent.click(screen.getByRole('button', { name: '新建定时提醒' }));
+    fireEvent.change(screen.getByLabelText('规则 ID'), { target: { value: 'weekly' } });
+    fireEvent.change(screen.getByLabelText('定时时刻'), { target: { value: '09:45' } });
+    fireEvent.click(screen.getByRole('button', { name: '周二', pressed: true }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(screen.getByRole('status')).toHaveTextContent('未排程');
+    expect(panel).toHaveTextContent('下一次试算：09:45');
+    fireEvent.click(screen.getByRole('button', { name: /跳到下一时刻/ }));
+    expect(panel).not.toHaveTextContent('已触发');
+    expect(panel).toHaveTextContent('模拟命中');
+    ui.unmount();
+    render(view());
+    expect(screen.getByRole('region', { name: '提醒规则' })).toHaveTextContent('每周一、三、四、五、六、日 09:45');
+    fireEvent.click(screen.getByLabelText('停用 weekly'));
+    expect(screen.getByLabelText('时长（分钟）')).toHaveValue(25);
+    expect(screen.getByRole('region', { name: '提醒规则' })).toHaveTextContent('下一次试算：09:55');
+  });
+
   it('persists an enable toggle to the device-local key', () => {
     render(<BetaReminderRulesSettings profileId={PROFILE} deviceId={DEVICE}/>);
     fireEvent.click(screen.getByLabelText('停用 soft-due'));

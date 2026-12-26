@@ -54,6 +54,8 @@ export function BetaSettingsPage({ profileName, profileId='', deviceId='', summa
   const [agentGrantsMounted,setAgentGrantsMounted] = useState(false);
   const diagnostics = diagnosticsClient === undefined ? nativeDiagnostics : diagnosticsClient;
   const alerts = deadlineAlerts === undefined ? nativeAlerts : deadlineAlerts;
+  const [qualification, setQualification] = useState<{ client: BetaDeadlineAlertsClient | null; status: BetaDeadlineAlertStatus | null }>();
+  const alertStatus = qualification?.client === alerts ? qualification.status : null;
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   function refreshDesktop(): Promise<void> {
     if (desktopFlight.current) return desktopFlight.current;
@@ -98,13 +100,13 @@ export function BetaSettingsPage({ profileName, profileId='', deviceId='', summa
       <BetaSettingsSearch root={settingsRoot} items={items} desktopSound={nativeDesktop}/>
       <BetaSettingsPanels.Provider value={{
         model: modelHost,
-        alerts: <DeadlineAlertSettings client={alerts}/>,
+        alerts: <DeadlineAlertSettings client={alerts} status={alertStatus} setStatus={status => setQualification({ client: alerts, status })}/>,
         location: <BetaRuntimeLocation endpoint={endpoint}/>,
         diagnostics: diagnosticsHost,
         onDiagnosticsMount: setDiagnosticsMounted,
         agentGrants: agentGrantsHost,
         onAgentGrantsMount: setAgentGrantsMounted,
-        reminderRules: { profileId, deviceId },
+        reminderRules: { profileId, deviceId, profileName, androidPermission: android ? deadlineNotificationPermission(alertStatus?.notification_permission ?? '') : undefined },
         reminderRulesVisible: visible,
         voiceVisible: visible,
       }}>
@@ -146,8 +148,11 @@ function ModelEditor({owner,profileId,profileName}:{owner:SummaryModelConfigurat
 }
 
 type AlertLifetime = { active: boolean };
-function DeadlineAlertSettings({ client }: { client: BetaDeadlineAlertsClient | null }) {
-  const [status, setStatus] = useState<BetaDeadlineAlertStatus | null>(null);
+function DeadlineAlertSettings({ client, status, setStatus }: {
+  client: BetaDeadlineAlertsClient | null;
+  status: BetaDeadlineAlertStatus | null;
+  setStatus: (status: BetaDeadlineAlertStatus | null) => void;
+}) {
   const [busy, setBusy] = useState<'status' | 'permission' | null>(client ? 'status' : null);
   const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const lifetime = useRef<AlertLifetime>({ active: false });

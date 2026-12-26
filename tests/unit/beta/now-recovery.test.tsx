@@ -71,7 +71,9 @@ it('focuses the actual editor with idle Enter and opens a quick block without su
   fireEvent.keyDown(document.body, { key: 'Enter' });
   expect(editor).toHaveFocus();
   editor.blur();
-  fireEvent.keyDown(document.body, { key: 't', ctrlKey: true, shiftKey: true });
+  fireEvent.keyDown(document.body, { key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true, isComposing: true });
+  expect(screen.queryByRole('group', { name: '快速启动时间块' })).toBeNull();
+  fireEvent.keyDown(document.body, { key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true });
   const name = await screen.findByRole('textbox', { name: '时间块名称' });
   await waitFor(() => expect(name).toHaveFocus());
   fireEvent.keyDown(name, { key: 'Enter' });

@@ -12,7 +12,7 @@ const aliases: Record<string, string> = {
   'beta-citation-display': '输入 引用 消息',
   'beta-runtime-diagnostics': 'CPU 内存 存储 性能',
   'beta-runtime-location': '服务 连接 地址',
-  'beta-reminder-rules': '时间块 到点 每日',
+  'beta-reminder-rules': '自定义提醒 时间块 到点 提前5分钟 提前 5 分钟 延后 每日 空闲 闹钟 定时 重复 星期',
   'beta-agent-grants': '权限',
 };
 

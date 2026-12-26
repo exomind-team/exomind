@@ -35,6 +35,16 @@ describe('reminder rule schema v2', () => {
     expect(loaded.rules).toHaveLength(4);
   });
 
+  it('does not replace unreadable or cross-profile rules with active defaults, or accept a stale writer', () => {
+    const defaults = defaultReminderRules(PROFILE, DEVICE);
+    writeReminderRules(PROFILE, DEVICE, [], 1);
+    expect(() => writeReminderRules(PROFILE, DEVICE, defaults, 1)).toThrow();
+    expect(() => writeReminderRules(DEVICE, PROFILE, defaults, 1)).toThrow();
+    localStorage.setItem(`exomind:timerReminderRules:v2:${PROFILE}:${DEVICE}`, '{');
+    expect(readReminderRules(PROFILE, DEVICE)).toMatchObject({ source: 'invalid', rules: [] });
+    expect(() => writeReminderRules(PROFILE, DEVICE, defaults, 1)).toThrow();
+  });
+
   it('trials soft deadline rules against a fixed clock', () => {
     const results = runReminderTrial(defaultReminderRules(PROFILE, DEVICE), { startLocalTime: '09:30', durationMinutes: 30, mode: 'soft' });
     const byId = Object.fromEntries(results.map(result => [result.id, result]));
@@ -60,6 +70,34 @@ describe('reminder rule schema v2', () => {
     };
     const withHard = runReminderTrial([...rules, hardPrepare], { startLocalTime: '09:30', durationMinutes: 30, mode: 'hard' });
     expect(withHard.find(result => result.id === 'hard-prepare')?.status).toBe('fire');
+  });
+
+  it('previews the next selected local weekday independently of activity, and recomputes after edits and disable', () => {
+    const clock: ReminderRule = {
+      ...defaultReminderRules(PROFILE, DEVICE)[1], id: 'morning',
+      trigger: { kind: 'weekly', atLocalTime: '08:10' }, conditions: { weekdays: [1, 3] },
+    };
+    const input = { startLocalTime: '07:30', nowLocalTime: '08:05', durationMinutes: 40, mode: 'count_up', idleHistory: 'active' } as const;
+    const trial = (rule: ReminderRule) => runReminderTrial([rule], input)[0];
+    expect(trial(clock)).toMatchObject({ status: 'wait', fireAt: '08:10' });
+    expect(trial({ ...clock, trigger: { kind: 'weekly', atLocalTime: '08:00' } })).toMatchObject({ status: 'wait', fireAt: '+2 天 08:00' });
+    expect(trial({ ...clock, enabled: false })).toMatchObject({ status: 'skip', fireAt: null });
+    expect(validateRule({ ...clock, conditions: { weekdays: [] } })).toContain('星期');
+    writeReminderRules(PROFILE, DEVICE, [clock], 1);
+    expect(readReminderRules(PROFILE, DEVICE).rules).toEqual([clock]);
+  });
+
+  it('keeps seconds and the day when jumping past midnight; groups a fixed time with a five-minute warning only once', () => {
+    const advance = defaultReminderRules(PROFILE, DEVICE)[1];
+    const clock: ReminderRule = { ...advance, id: 'midnight', trigger: { kind: 'weekly', atLocalTime: '00:05' }, conditions: { weekdays: [2] } };
+    const input = { startLocalTime: '23:40', durationMinutes: 30, mode: 'soft', nowLocalTime: '23:55' } as const;
+    const results = runReminderTrial([advance, clock], input);
+    expect(results[0]).toMatchObject({ status: 'wait', fireAt: '+1 天 00:05', mergedInto: 'midnight' });
+    expect(results[1]).toMatchObject({ status: 'wait', fireAt: '+1 天 00:05' });
+    const at = runReminderTrial([advance, clock], { ...input, nowDay: 1, nowLocalTime: '00:05' });
+    expect(at.filter(row => row.status === 'fire' && !row.mergedInto)).toHaveLength(1);
+    const early: ReminderRule = { ...advance, trigger: { kind: 'deadline', offsetSeconds: -301 }, conditions: { blockMode: 'soft' } };
+    expect(runReminderTrial([early], input)[0].fireAt).toBe('+1 天 00:04:59');
   });
 
   it('merges rules that fire at the same instant and names the sound owner', () => {

@@ -20,7 +20,16 @@ export type IdleReminderRule = RuleBase & {
   trigger: { kind: 'idle_day'; atLocalTime: string };
   conditions: { minIdleSeconds: number };
 };
-export type ReminderRule = DeadlineReminderRule | IdleReminderRule;
+export type WeeklyReminderRule = RuleBase & {
+  trigger: { kind: 'weekly'; atLocalTime: string };
+  conditions: { weekdays: number[] };
+};
+export const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'] as const;
+export type ReminderRule = DeadlineReminderRule | IdleReminderRule | WeeklyReminderRule;
+
+export function isWeeklyRule(rule: ReminderRule): rule is WeeklyReminderRule {
+  return rule.trigger.kind === 'weekly';
+}
 
 export function isDeadlineRule(rule: ReminderRule): rule is DeadlineReminderRule {
   return rule.trigger.kind === 'deadline';
@@ -62,37 +71,68 @@ export function validateRule(rule: ReminderRule): string | null {
     if (!Number.isInteger(rule.trigger.offsetSeconds) || rule.trigger.offsetSeconds < -86400 || rule.trigger.offsetSeconds > 86400) return '偏移需在 -86400 到 86400 秒之间。';
     if (!['soft', 'hard', 'any'].includes(rule.conditions.blockMode)) return '请选择 soft / hard / any。';
     if (rule.conditions.minPlannedSeconds !== undefined && (!Number.isInteger(rule.conditions.minPlannedSeconds) || rule.conditions.minPlannedSeconds < 0 || rule.conditions.minPlannedSeconds > 604800)) return '最短计划时长需在 0 到 604800 秒之间。';
-  } else {
-    if (!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(rule.trigger.atLocalTime)) return '空闲时刻需为 HH:MM。';
-    if (!Number.isInteger(rule.conditions.minIdleSeconds) || rule.conditions.minIdleSeconds < 0 || rule.conditions.minIdleSeconds > 86400) return '最短空闲需在 0 到 86400 秒之间。';
-  }
+  } else if (isIdleRule(rule) || isWeeklyRule(rule)) {
+    if (!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(rule.trigger.atLocalTime)) return '时刻需为 HH:MM。';
+    if (isWeeklyRule(rule)) {
+      const days = rule.conditions.weekdays;
+      if (!Array.isArray(days) || !days.length || new Set(days).size !== days.length
+        || days.some(day => !Number.isInteger(day) || day < 1 || day > 7)) return '请选择重复的星期。';
+    } else if (!Number.isInteger(rule.conditions.minIdleSeconds) || rule.conditions.minIdleSeconds < 0 || rule.conditions.minIdleSeconds > 86400) return '最短空闲需在 0 到 86400 秒之间。';
+  } else return '触发类型无效。';
+  if (rule.action.kind !== 'none' && (rule.action.kind !== 'notify' || !['default', 'silent', 'timer_preference', 'preset'].includes(rule.action.sound.kind))) return '提醒动作无效。';
   if (rule.action.kind === 'notify' && rule.action.sound.kind === 'preset' && !PRESET_IDS.includes(rule.action.sound.presetId)) return '声音预设无效。';
   return null;
 }
 
-export function readReminderRules(profileId: string, deviceId: string): { rules: ReminderRule[]; revision: number; source: 'stored' | 'default' } {
+function validRules(rules: ReminderRule[], profileId: string, deviceId: string) {
+  return Array.isArray(rules) && new Set(rules.map(rule => rule.id)).size === rules.length
+    && rules.every(rule => typeof rule.enabled === 'boolean' && rule.scope?.profileId === profileId
+      && rule.scope?.deviceId === deviceId && !validateRule(rule));
+}
+
+export function readReminderRules(profileId: string, deviceId: string): { rules: ReminderRule[]; revision: number; source: 'stored' | 'default' | 'invalid' } {
   if (!profileId || !deviceId) return { rules: [], revision: 0, source: 'default' };
   try {
     const raw = localStorage.getItem(reminderRulesKey(profileId, deviceId));
-    if (!raw) return { rules: defaultReminderRules(profileId, deviceId), revision: 1, source: 'default' };
-    const value = JSON.parse(raw) as { version?: number; revision?: number; rules?: ReminderRule[] };
-    if (value.version !== 2 || !Array.isArray(value.rules)) return { rules: defaultReminderRules(profileId, deviceId), revision: 1, source: 'default' };
-    const rules = value.rules.filter((rule): rule is ReminderRule => !!rule && rule.version === 2 && rule.scope?.profileId === profileId && rule.scope?.deviceId === deviceId && !validateRule(rule));
-    const seen = new Set<string>();
-    return { rules: rules.filter(rule => { if (seen.has(rule.id)) return false; seen.add(rule.id); return true; }), revision: Number.isSafeInteger(value.revision) ? value.revision! : 1, source: 'stored' };
-  } catch {
-    return { rules: defaultReminderRules(profileId, deviceId), revision: 1, source: 'default' };
-  }
+    if (raw === null) return { rules: defaultReminderRules(profileId, deviceId), revision: 1, source: 'default' };
+    const value = JSON.parse(raw);
+    if (value.version === 2 && Number.isSafeInteger(value.revision) && value.revision > 0 && validRules(value.rules, profileId, deviceId)) {
+      return { rules: value.rules, revision: value.revision, source: 'stored' };
+    }
+  } catch { /* Never replace unreadable preferences with enabled defaults. */ }
+  return { rules: [], revision: 0, source: 'invalid' };
+}
+
+const RULES_CHANGED = 'beta:reminder-rules-changed';
+export function subscribeReminderRules(key: string, reload: () => void) {
+  const local = (event: Event) => { if ((event as CustomEvent).detail === key) reload(); };
+  const external = (event: StorageEvent) => { if (!event.key || event.key === key) reload(); };
+  window.addEventListener(RULES_CHANGED, local);
+  window.addEventListener('storage', external);
+  return () => { window.removeEventListener(RULES_CHANGED, local); window.removeEventListener('storage', external); };
 }
 
 export function writeReminderRules(profileId: string, deviceId: string, rules: ReminderRule[], revision: number): number {
+  const saved = readReminderRules(profileId, deviceId);
+  if (saved.source === 'invalid' || saved.revision !== revision || !validRules(rules, profileId, deviceId)) throw new Error('提醒规则已变化或无效');
+  const key = reminderRulesKey(profileId, deviceId);
   const next = revision + 1;
-  localStorage.setItem(reminderRulesKey(profileId, deviceId), JSON.stringify({ version: 2, revision: next, rules }));
+  localStorage.setItem(key, JSON.stringify({ version: 2, revision: next, rules }));
+  window.dispatchEvent(new CustomEvent(RULES_CHANGED, { detail: key }));
   return next;
 }
 
+export function compareReminderPriority(left: { id: string }, right: { id: string }) {
+  const builtin = Number(BUILTIN_RULE_IDS.has(left.id)) - Number(BUILTIN_RULE_IDS.has(right.id));
+  return builtin || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+}
+
 export function describeTrigger(rule: ReminderRule): string {
-  if (rule.trigger.kind === 'idle_day') return `每天 ${rule.trigger.atLocalTime} 空闲检查`;
+  if (isWeeklyRule(rule)) {
+    const days = WEEKDAYS.filter((_, i) => rule.conditions.weekdays.includes(i + 1));
+    return `${days.length === 7 ? '每天' : '每周' + days.join('、')} ${rule.trigger.atLocalTime}`;
+  }
+  if (isIdleRule(rule)) return `每天 ${rule.trigger.atLocalTime} 空闲检查`;
   const offset = rule.trigger.offsetSeconds;
   if (offset === 0) return '到点提醒';
   const seconds = Math.abs(offset);
@@ -101,8 +141,9 @@ export function describeTrigger(rule: ReminderRule): string {
 }
 
 export function describeConditions(rule: ReminderRule): string {
+  if (isWeeklyRule(rule)) return '本地时间 · 不要求计时中';
   if (isIdleRule(rule)) return `空闲至少 ${rule.conditions.minIdleSeconds} 秒`;
-  const mode = rule.conditions.blockMode;
+  const mode = { soft: '到点继续', hard: '到点结束', any: '任一倒计时' }[rule.conditions.blockMode];
   const min = rule.conditions.minPlannedSeconds ? ` · 计划 ≥ ${rule.conditions.minPlannedSeconds} 秒` : '';
   return `${mode}${min}`;
 }
@@ -110,7 +151,7 @@ export function describeConditions(rule: ReminderRule): string {
 export function describeSound(rule: ReminderRule): string {
   if (rule.action.kind === 'none') return '停用同 ID 提醒';
   const sound = rule.action.sound;
-  if (sound.kind === 'default') return '系统默认声';
+  if (sound.kind === 'default') return '系统默认声未接入 · 前台仅横幅';
   if (sound.kind === 'silent') return '静音';
   if (sound.kind === 'timer_preference') return '跟随计时偏好';
   return `预设 ${sound.presetId}`;
@@ -121,6 +162,7 @@ export type TrialInput = {
   durationMinutes: number;
   mode: 'soft' | 'hard' | 'count_up';
   nowLocalTime?: string;
+  nowDay?: number;
   idleHistory?: 'none' | 'active' | 'unknown';
 };
 export type TrialResult = {
@@ -133,28 +175,51 @@ export type TrialResult = {
   mergedInto?: string;
 };
 
+const DAY_MINUTES = 24 * 60;
 function minutesOf(value: string): number {
-  const [hour, minute] = value.split(':').map(Number);
-  return ((hour || 0) * 60 + (minute || 0)) % (24 * 60);
+  const [hour, minute, second = 0] = value.split(':').map(Number);
+  return hour * 60 + minute + second / 60;
 }
 
-function clockText(minutes: number): string {
-  const day = Math.floor(minutes / (24 * 60));
-  const value = ((minutes % (24 * 60)) + 24 * 60) % (24 * 60);
-  return `${day > 0 ? '+1 天 ' : ''}${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`;
+export function trialPosition(minutes: number) {
+  const seconds = Math.round(minutes * 60);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const nowLocalTime = `${pad(Math.floor(seconds / 3600) % 24)}:${pad(Math.floor(seconds / 60) % 60)}${seconds % 60 ? ':' + pad(seconds % 60) : ''}`;
+  const nowDay = Math.floor(seconds / (DAY_MINUTES * 60));
+  return { nowDay, nowLocalTime };
+}
+
+export function clockText(minutes: number): string {
+  const { nowDay, nowLocalTime } = trialPosition(minutes);
+  return (nowDay ? `+${nowDay} 天 ` : '') + nowLocalTime;
+}
+
+export function trialNow(input: TrialInput) {
+  return input.nowLocalTime ? (input.nowDay ?? 0) * DAY_MINUTES + minutesOf(input.nowLocalTime)
+    : minutesOf(input.startLocalTime) + input.durationMinutes + 5;
 }
 
 export function runReminderTrial(rules: ReminderRule[], input: TrialInput): TrialResult[] {
   const start = minutesOf(input.startLocalTime);
   const duration = Math.max(0, input.durationMinutes);
   const deadline = start + duration;
-  const now = input.nowLocalTime ? minutesOf(input.nowLocalTime) : deadline + 5;
+  const now = trialNow(input);
   const idleHistory = input.idleHistory ?? 'none';
   const results: TrialResult[] = rules.map(rule => {
     const title = `${rule.id} · ${describeTrigger(rule)}`;
     const skip = (reason: string): TrialResult => ({ id: rule.id, title, fireAt: null, fireAtMinutes: null, status: 'skip', reason });
     if (!rule.enabled) return skip('规则已停用');
     if (rule.action.kind === 'none') return skip('动作是 none，只覆盖同 ID 提醒');
+    if (isWeeklyRule(rule)) {
+      const today = Math.floor(now / DAY_MINUTES);
+      for (let day = today; day <= today + 7; day++) {
+        const fire = day * DAY_MINUTES + minutesOf(rule.trigger.atLocalTime);
+        if (fire < now || !rule.conditions.weekdays.includes(day % 7 + 1)) continue;
+        return { id: rule.id, title, fireAt: clockText(fire), fireAtMinutes: fire,
+          status: fire === now ? 'fire' : 'wait', reason: `周${WEEKDAYS[day % 7]} · 固定时刻` };
+      }
+      return skip('未选择重复日期');
+    }
     if (isIdleRule(rule)) {
       const fire = minutesOf(rule.trigger.atLocalTime);
       if (fire < start) return skip('触发早于示例开始');
@@ -167,7 +232,7 @@ export function runReminderTrial(rules: ReminderRule[], input: TrialInput): Tria
     if (rule.conditions.minPlannedSeconds && rule.conditions.minPlannedSeconds > duration * 60) return skip(`计划时长短于 ${rule.conditions.minPlannedSeconds} 秒`);
     if (input.mode === 'hard' && rule.trigger.offsetSeconds >= 0) return skip('hard 到点由原路径处理，零或正偏移不新增通知');
     const fire = deadline + rule.trigger.offsetSeconds / 60;
-    if (fire < start) return skip('触发早于示例开始');
+    if (fire <= start) return skip('提前量须小于计划时长');
     return {
       id: rule.id, title, fireAt: clockText(fire), fireAtMinutes: fire,
       status: fire <= now ? 'fire' : 'wait',
@@ -186,10 +251,7 @@ export function runReminderTrial(rules: ReminderRule[], input: TrialInput): Tria
   }
   for (const list of groups.values()) {
     if (list.length < 2) continue;
-    const winner = [...list].sort((left, right) => {
-      const builtin = Number(BUILTIN_RULE_IDS.has(left.id)) - Number(BUILTIN_RULE_IDS.has(right.id));
-      return builtin || left.id.localeCompare(right.id);
-    })[0];
+    const winner = [...list].sort(compareReminderPriority)[0];
     for (const result of list) {
       if (result === winner) {
         result.reason += ` · 同刻合并，由 ${winner.id} 提供声音`;
@@ -202,13 +264,10 @@ export function runReminderTrial(rules: ReminderRule[], input: TrialInput): Tria
   return results;
 }
 
-/** Next instant after `nowLocalTime` that any rule can fire, for fast-forward. */
-export function nextTrialMoment(rules: ReminderRule[], input: TrialInput): string | null {
-  const results = runReminderTrial(rules, input);
-  const now = input.nowLocalTime ? minutesOf(input.nowLocalTime) : minutesOf(input.startLocalTime) + input.durationMinutes + 5;
-  const future = results
-    .filter(result => (result.status === 'wait' || result.status === 'check') && result.fireAtMinutes !== null && result.fireAtMinutes > now)
-    .map(result => result.fireAtMinutes!)
-    .sort((left, right) => left - right);
-  return future.length ? clockText(future[0]) : null;
+/** Advance one simulated second so an exact weekly hit can move to its next occurrence. */
+export function nextTrialMoment(rules: ReminderRule[], input: TrialInput): number | null {
+  const now = trialNow(input);
+  const results = runReminderTrial(rules, { ...input, ...trialPosition(now + 1 / 60) });
+  const future = results.flatMap(result => result.fireAtMinutes !== null && result.fireAtMinutes > now ? [result.fireAtMinutes] : []);
+  return future.length ? Math.min(...future) : null;
 }

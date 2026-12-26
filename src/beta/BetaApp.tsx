@@ -17,7 +17,7 @@ import { BetaDictation, type BetaDictationHandle } from './BetaDictation';
 import { BetaHandoffPanel, type HandoffEntry } from './BetaHandoffPanel';
 import { BetaCitationEditor, type BetaCitationEditorHandle } from './BetaCitationEditor';
 import { BetaCitationAnnotation, type AnnotationTarget } from './BetaCitationAnnotation';
-import { citationFromSource, currentCitationSelection, replyCitation, selectionOffsets, type CitationSelection, type CitationSource } from './citation-selection';
+import { attachmentCitationMetadata, citationFromSource, currentCitationSelection, replyCitation, selectionOffsets, type CitationSelection, type CitationSource } from './citation-selection';
 import { serializeBetaCitation, type BetaCitation } from './citation-markers';
 import { useCitationMode } from './citation-display';
 import { BetaDeliveryFeedback, BetaFeedbackAdapters, type BetaCaptureFeedbackAdapters } from './BetaCaptureFeedback';
@@ -72,6 +72,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { toast } from '@/components/ui/toast-hook';
 import { betaDesktopPreferences } from './desktop-preferences';
 import { observeBetaTimeblockEnd, playBetaTimeblockEndSound } from './timeblock-end-sound';
+import { ForegroundReminderProvider, useForegroundReminders } from './foreground-reminders';
 import { inputSendShortcutLabel, useBetaInputSendMode } from './input-preferences';
 import { BetaCaptureStatus } from './BetaCaptureStatus';
 import { BetaOriginalExportCenter } from './BetaOriginalExportCenter';
@@ -176,7 +177,21 @@ export function BetaApp({ client: injected, sourceStore, intentJournal, intentPr
 type DeadlineLocation={handoffId:string;profileId:string;blockId:string;attempt:number};
 type MessageReadingPosition={top:number;followTail:boolean;layout:BetaWorkspaceLayout};
 type MessageLocationRestore={kind:'reading';position:MessageReadingPosition}|{kind:'latest'};
-type MessageLocationView={reference:BetaMessageReferenceIdentity;state:BetaMessageLocationNotice;item?:BetaTimelinePage['items'][number]};
+type MessageTarget = BetaMessageReferenceIdentity | BetaCitation;
+type MessageLocationView={reference:MessageTarget;state:BetaMessageLocationNotice;item?:BetaTimelinePage['items'][number]};
+
+function citationMatch(reference: MessageTarget, item: BetaTimelineItem) {
+  if (!('kind' in reference) || item.kind !== 'capture') return undefined;
+  const { text, originals } = item.record;
+  if (!text.trim() && originals?.length) {
+    const metadata = attachmentCitationMetadata(originals);
+    const expected = replyCitation({ ...reference, text: '', metadata });
+    return reference.kind === 'reply' && expected.text === reference.text
+      ? '该记录只有附件，引用的是附件信息，不能核对正文选区。' : '该记录只有附件，无法核实所引文字。';
+  }
+  return reference.end <= text.length && text.slice(reference.start, reference.end) === reference.text
+    ? '引用片段与当前正文一致。' : '原选区与当前正文不一致，请对照来源记录核实。';
+}
 type MessageLocationFlight={sequence:number;profileId:string;eventId:string;client:BetaClient;abort:AbortController};
 type BetaTimelineMode = 'all' | BetaTimelinePeriod;
 type BetaTimelinePageOwner = {client:BetaClient;profileId:string;query:string;tag:string;mode:BetaTimelineMode;from_ms:number|null;to_ms:number|null};
@@ -196,10 +211,13 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   const [switching,setSwitching]=useState(false);
   const [section,setSection]=useState<BetaSection>('now');
   const [launch, setLaunch] = useState<ManagementLaunch>();
-  const [managementDraftBusy, setManagementDraftBusy] = useState(false);
+  const [managementDraftBusy, setManagementDraftBusy] = useState(true);
   const management = useMemo(() => client.members ? {
     open: () => setSection('manage'),
-    openIdentity: () => { setLaunch({ profile: profileId, tab: '署名' }); setSection('manage'); },
+    openIdentity: () => {
+      setLaunch(client.members?.manage ? { profile: profileId, tab: '署名' } : undefined);
+      setSection('manage');
+    },
     openMember: (subject?: string) => { setLaunch({ profile: profileId, tab: '成员', subject }); setSection('manage'); },
     launch, consume: () => setLaunch(undefined), draftBusy: managementDraftBusy, setDraftBusy: setManagementDraftBusy,
   } : null, [client.members, launch, profileId, managementDraftBusy]);
@@ -371,6 +389,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     {onDisconnect&&<Button variant="ghost" size="sm" disabled={persistenceBusy} onClick={onDisconnect}>断开</Button>}</>;
   return <>{activityFailed && <p role="alert">本机未确认同步调度偏好，请回到前台或重新调整后台低功耗。</p>}
   <ManagementNavigation.Provider value={management}>
+  <ForegroundReminderProvider>
   <BetaAppShell section={section} onSectionChange={setSection} profileName={profileName} onProfileClick={()=>setProfileDialog(true)}
     management={management && status && <BetaManagement key={profileId} client={client} status={status} profile={profileId}
       name={profileName}
@@ -404,7 +423,8 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     {error && <div role="alert" className="flex items-center gap-2 px-5 py-3 text-sm text-destructive">{error}
       {!status && <Button variant="outline" onClick={() => setReload(value => value + 1)}>重新连接</Button>}</div>}
      {status && <DeviceWorkspace key={`${status.device_id}`} workspace={workspace} tools={workspaceTools} profileControl={profileControl} active={section==='now'} eventRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue.state} refreshShareHandoffs={shareQueue.refresh} deviceId={status.device_id} profileId={profileId} profiles={profiles} status={status} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor} onPersistenceBusy={setPersistenceBusy} prepareSwitch={prepareSwitch} deadlineLocation={deadlineLocation} onDeadlineLocated={(id,hint,attempt)=>{const waiter=locationWaiter.current;if(waiter?.id===id&&waiter.attempt===attempt)waiter.finish(undefined,hint);}} onConfigureSummary={()=>setSection('settings')} onOpenSettings={()=>setSection('settings')} onOpenProfileDialog={()=>setProfileDialog(true)} onOpenSync={()=>setSection('sync')} onReturnToProfile={target=>{void changeProfile(target);}} />}
-  </PageShell></DeviceNameSource.Provider>}/></ManagementNavigation.Provider><BetaProfileDialog open={profileDialog} onOpenChange={setProfileDialog} profiles={profiles} profileId={profileId} loading={loading} disabled={persistenceBusy||switching||!switchGuardReady} creating={creating} name={name} onNameChange={setName} onCreate={create} onSelect={changeProfile} error={error} archiveActions={<BetaProfileArchiveEntry client={client.profileArchives} profileId={profileId} profileName={profileName} onProfilesChanged={refreshArchiveProfiles} />}/></>;
+  </PageShell></DeviceNameSource.Provider>}/>
+  </ForegroundReminderProvider></ManagementNavigation.Provider><BetaProfileDialog open={profileDialog} onOpenChange={setProfileDialog} profiles={profiles} profileId={profileId} loading={loading} disabled={persistenceBusy||switching||!switchGuardReady} creating={creating} name={name} onNameChange={setName} onCreate={create} onSelect={changeProfile} error={error} archiveActions={<BetaProfileArchiveEntry client={client.profileArchives} profileId={profileId} profileName={profileName} onProfilesChanged={refreshArchiveProfiles} />}/></>;
 }
 
 function DeviceWorkspace({ workspace, tools, profileControl, client, deviceId, profileId, profiles, status, sourceStore, intentJournal, intentPredecessor, onPersistenceBusy, prepareSwitch, active, eventRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onOpenSettings,onOpenProfileDialog,onReturnToProfile,shareHandoffs,shareQueue,refreshShareHandoffs }: { workspace: BetaWorkspacePresentation; tools?: ReactNode; profileControl?: ReactNode; client: BetaClient; deviceId: string; profileId: string; profiles:BetaProfile[]; status:BetaStatus; sourceStore?: FileSourceStore; intentJournal?:LocalIntentJournal; intentPredecessor?:IntentPredecessor; onPersistenceBusy:(busy:boolean)=>void; prepareSwitch:ProfileSwitchGuardGate; active:boolean;eventRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync:()=>void;onOpenSettings:()=>void;onOpenProfileDialog:()=>void;onReturnToProfile:(profileId:string)=>void;shareHandoffs:BetaShareHandoffsClient|null;shareQueue:BetaShareHandoffQueueSnapshot;refreshShareHandoffs:()=>Promise<void> }) {
@@ -414,6 +434,7 @@ function DeviceWorkspace({ workspace, tools, profileControl, client, deviceId, p
   const profileName=profileNameFor(profileId);
   type Owners={capture:BetaDraftController;focus:BetaTimeblockController|null;profileId:string};
   const [owners, setOwners] = useState<Owners | null>(null);
+  useForegroundReminders(owners?.profileId === profileId ? owners.focus : null, profileId, deviceId);
   const [correctionOwner, setCorrectionOwner] = useState<BetaRecordCorrectionOwner | null>(null);
   const [correctionOwnerError, setCorrectionOwnerError] = useState('');
   const [audioRecorder] = useState(() => new BetaAudioRecordingController());
@@ -936,7 +957,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     return name + ' · ' + new Date(item.record.occurred_at_ms).toLocaleString();
   }
   useLayoutEffect(() => { if (visible && editorRef.current) window.dispatchEvent(new Event('beta:capture-input-ready')); }, [visible]);
-  async function openMessageReference(reference:BetaMessageReferenceIdentity){
+  async function openMessageReference(reference:MessageTarget){
     messageLocationFlight.current?.abort.abort();
     const sequence=++messageLocationSequence.current;
     if(!messageLocationOrigin.current){
@@ -969,7 +990,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       const result=await locateBetaMessageReference({
         client,
         currentProfileId:profileId,
-        reference,
+        reference:{profileId:reference.profileId,eventId:reference.eventId},
         ...(currentPage?{highwater:currentPage.highwater,loadedItems:currentPage.items}:{}),
         signal:abort.signal,
         isCurrent,
@@ -977,7 +998,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       if(!isCurrent())return;
       messageLocationFlight.current=null;
       if(result.kind==='found'){
-        setMessageLocation({reference,state:{kind:'found',pagesRead:result.pagesRead,source:result.source,highwater:result.highwater},item:result.item});
+        setMessageLocation({reference,state:{kind:'found',pagesRead:result.pagesRead,source:result.source,highwater:result.highwater,
+          excerpt:citationMatch(reference,result.item)},item:result.item});
       }else if(result.kind==='profile-mismatch'){
         setMessageLocation({reference,state:{kind:'profile-mismatch'}});
       }else if(result.kind==='not-found'){
@@ -1177,6 +1199,12 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   }
   const currentCommitted = draft?.text === '' && drafts.confirmed.some(item => item.receipt.profile_id === profileId && item.draft_revision + 1 === draft.revision);
   const hasDraftContent = !!draft?.text.trim() || !!draft?.files?.length || !!draft?.tags?.length;
+  const identitySwitchBlocked = hasDraftContent || busy || !!pending.length || !!preparingPreSendCurrent || dictating || clipboardBusy;
+  const setDraftBusy = navigation?.setDraftBusy;
+  useLayoutEffect(() => {
+    setDraftBusy?.(identitySwitchBlocked);
+    return () => setDraftBusy?.(true);
+  }, [setDraftBusy, identitySwitchBlocked]);
   const canQueueClipboardPreSend=!!clipboardFlight.current&&!busy&&!preparingPreSendCurrent&&!drafts.persistenceError;
   const captureStatus = drafts.persistenceState === 'failed' || pending.some(item => item.state !== 'pending') ? 'error' : clipboardBusy || drafts.persistenceState === 'pending' || pending.length || preparingPreSendCurrent ? 'pending' : currentCommitted ? 'committed' : hasDraftContent ? 'draft' : 'idle';
   const journalIdleHint = captureStatus === 'idle' && !latestConfirmation && !pending.length
@@ -1415,7 +1443,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       showMentions={memberTab === '提到我'}
       api={client.members} device={deviceId} directory={membership.directory} error={membership.error}
       selected={memberPanel || undefined} deviceLabel={deviceNames.label} onClose={() => setMemberPanel(null)}
-      busyDraft={hasDraftContent || busy || !!pending.length || !!preparingPreSendCurrent || dictating || clipboardBusy}
+      busyDraft={identitySwitchBlocked}
       onRefresh={() => { membership.refresh(); setRevision(value => value + 1); }}
       onLocate={eventId => { setMemberPanel(null); void openMessageReference({ profileId, eventId }); }}/>}
     {handoffEntry && visible && <BetaHandoffPanel client={client} profile={profileId} entry={handoffEntry}

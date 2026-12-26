@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildBetaMessageReferenceLine,
   buildBetaMessageReferenceUri,
@@ -14,6 +14,18 @@ const EVENT = '22222222-2222-4222-8222-222222222222';
 const OTHER_EVENT = '33333333-3333-4333-8333-333333333333';
 
 describe('Beta message reference protocol', () => {
+  it('skips Markdown link matching for long draft lines without a message scheme, even beside a real link', () => {
+    const plain = '['.repeat(32000) + '未闭合';
+    const uri = `EXOMIND://event/${PROFILE}/${EVENT}`;
+    const matches = vi.spyOn(String.prototype, 'matchAll');
+    try {
+      const references = extractBetaMessageReferences(`${plain}\n[来源](${uri})`);
+      const scanned = matches.mock.contexts.map(value => String(value));
+      expect(references).toMatchObject([{ eventId: EVENT, start: plain.length + 1 }]);
+      expect(scanned).not.toContain(plain);
+    } finally { matches.mockRestore(); }
+  });
+
   it('recognizes the public scheme with the same strict navigation-only identity', () => {
     const uri = `exomind://event/${PROFILE}/${EVENT}`;
     expect(parseBetaMessageReferenceUri(uri)).toEqual({ profileId: PROFILE, eventId: EVENT });

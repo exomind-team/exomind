@@ -14,10 +14,12 @@ test('plays the configured advance alert and then the countdown end sound', asyn
   await page.getByRole('button', { name: '配置提前 10 秒提醒' }).click();
   await page.getByRole('button', { name: '开始 15 秒有声演示' }).click();
   await page.clock.runFor(6_000);
+  await expect(page.getByRole('alert', { name: '前台提醒' })).toContainText('提前 10 秒');
   await expect(page.locator('html')).toHaveAttribute('data-played', /space-center-alert/);
   await expect(page.locator('html')).not.toHaveAttribute('data-played', /timer-end-dang/);
   await page.clock.runFor(10_000);
   await expect(page.locator('html')).toHaveAttribute('data-played', /space-center-alert.*timer-end-dang/);
+  expect((await page.locator('html').getAttribute('data-played'))?.match(/space-center-alert/g)).toHaveLength(1);
 });
 
 test('a soft deadline stays active until the user ends it in place', async ({ page }) => {

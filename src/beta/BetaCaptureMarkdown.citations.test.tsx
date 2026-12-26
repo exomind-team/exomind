@@ -28,7 +28,7 @@ describe('BetaCaptureMarkdown citations', () => {
     expect(other.closest('td')).toBeTruthy();
     expect(within(other).queryByText('请核对单价')).toBeNull();
     fireEvent.click(card);
-    expect(locate).toHaveBeenCalledWith({ profileId: 'profile-A', eventId: 'event-A' });
+    expect(locate).toHaveBeenCalledWith({ ...ref, kind: 'annotation', comment: '请核对单价' });
     expect(screen.getByRole('link', { name: '普通链接' }).getAttribute('href')).toBe('https://example.test/guide');
     expect(container.querySelector('.katex')).toBeTruthy();
     expect(container.querySelector('pre code')?.textContent).toContain(note);
