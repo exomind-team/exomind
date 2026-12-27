@@ -12,6 +12,74 @@ import { P,Q,D,R,B,C,snapshot,activeSnapshot,timeblockClient,receipt } from './t
 import type { BetaTimeblockSnapshot,BetaTimeblockCommand } from '@/beta/timeblocks-types';
 
 afterEach(()=>{cleanup();vi.restoreAllMocks();});
+describe('timeblock shortcut ownership', () => {
+  const end = { key: 'E', code: 'KeyE', ctrlKey: true, altKey: true, shiftKey: true };
+  const pause = { key: 'p', code: 'KeyP', ctrlKey: true, altKey: true };
+
+  it.each(['more', 'capture', 'listbox', 'editor'] as const)('routes the chord to the active %s control', async kind => {
+    // happy-dom maps AltGraph to every Alt press. These are ordinary left-Alt chords.
+    const getModifier = KeyboardEvent.prototype.getModifierState;
+    vi.spyOn(KeyboardEvent.prototype, 'getModifierState').mockImplementation(function (this: KeyboardEvent, name) {
+      return name === 'AltGraph' ? false : getModifier.call(this, name);
+    });
+    const client = timeblockClient();
+    client.profiles.mockResolvedValue([{ profile_id: P, display_name: 'P' }]);
+    client.timeblocks.snapshot.mockResolvedValue(activeSnapshot());
+    const locks = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: asyncDraftLocks() });
+    const ui = render(<BetaApp client={client} peers={null} intentJournal={memoryIntentJournal()}/>);
+    const popup = document.createElement('div');
+    try {
+      const editor = await screen.findByRole('textbox', { name: '记录当下' });
+      await waitFor(() => expect(screen.getByTestId('beta-now-status')).toHaveAccessibleName(/old block/));
+      let target = editor;
+      if (kind === 'more') {
+        fireEvent.click(screen.getByTestId('beta-now-more'));
+        target = screen.getByRole('button', { name: '记录选项' });
+      } else if (kind !== 'editor') {
+        fireEvent.click(screen.getByRole('button', { name: '设置' }));
+        if (kind === 'capture') {
+          target = await screen.findByLabelText('设置快捷键：暂停/继续当前时间块');
+          fireEvent.click(target);
+        } else {
+          // Match the portalled Radix popup, distinct from the always-mounted voice choices.
+          popup.setAttribute('role', 'listbox');
+          popup.dataset.state = 'open';
+          target = document.createElement('button');
+          target.setAttribute('role', 'option');
+          popup.append(target);
+          document.body.append(popup);
+        }
+      }
+      await act(async () => { target.focus(); });
+      await act(async () => { fireEvent.keyDown(target, end); });
+      if (kind === 'editor') {
+        await waitFor(() => expect(client.timeblocks.command).toHaveBeenCalledTimes(1));
+        expect(client.timeblocks.command.mock.calls[0][0].action).toMatchObject({ kind: 'end_action', block_id: B });
+        return;
+      }
+      expect(client.timeblocks.command).not.toHaveBeenCalled();
+      if (kind === 'capture') {
+        expect(screen.getByText('这个组合键已分配给其他操作')).toBeVisible();
+        fireEvent.keyDown(target, { key: 'Escape' });
+      } else {
+        await act(async () => { fireEvent.keyDown(target, pause); });
+        expect(client.timeblocks.command).not.toHaveBeenCalled();
+        fireEvent.keyDown(target, { key: 'Escape' });
+      }
+      popup.remove();
+      await act(async () => { fireEvent.keyDown(document, pause); });
+      await waitFor(() => expect(client.timeblocks.command).toHaveBeenCalledTimes(1));
+      expect(client.timeblocks.command.mock.calls[0][0].action.kind).toBe('pause');
+    } finally {
+      popup.remove();
+      ui.unmount();
+      if (locks) Object.defineProperty(navigator, 'locks', locks);
+      else Reflect.deleteProperty(navigator, 'locks');
+    }
+  });
+});
+
 describe('shared Alpha focus presentation with real Beta commands',()=>{
   it('24b0368d: keeps hydrated controls stable during a snapshot read but disables them on a read failure',async()=>{
     const client=timeblockClient();client.timeblocks.snapshot.mockResolvedValue(activeSnapshot());

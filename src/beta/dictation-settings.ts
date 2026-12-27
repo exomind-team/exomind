@@ -10,11 +10,12 @@ export const dictationLanguages = [
   { value: 'zh-TW', label: '中文（台湾）' }, { value: 'ja-JP', label: '日语' },
 ];
 export const dictationDefaults = { pauseForMs: 4000, timeoutMs: 60000 };
+export const DEFAULT_DICTATION_TRANSCRIPT_TEMPLATE = '{text}';
 export const dictationKeys = {
   mode: 'exomind:beta:dictation-mode', language: 'exomind:beta:dictation-language',
   pauseForMs: 'exomind:beta:dictation-pause', minimumMs: 'exomind:beta:dictation-minimum',
-  timeoutMs: 'exomind:beta:dictation-timeout', approval: 'exomind:beta:dictation-approved',
-  history: 'exomind:beta:dictation-consent',
+  timeoutMs: 'exomind:beta:dictation-timeout', transcriptTemplate: 'exomind:beta:dictation-transcript-template',
+  approval: 'exomind:beta:dictation-approved', history: 'exomind:beta:dictation-consent',
 };
 export type DictationSetting = Exclude<keyof typeof dictationKeys, 'history' | 'approval'>;
 export const dictationLabels = { system: '系统服务', device: '仅在本机识别', volcano: '火山引擎' };
@@ -25,20 +26,32 @@ function timing(raw: string | null, fallback: number, min: number, max: number) 
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error('听写时长设置超出范围');
   return value;
 }
+function transcriptTemplate(raw: string | null): string {
+  const value = raw ?? DEFAULT_DICTATION_TRANSCRIPT_TEMPLATE;
+  const bytes = new TextEncoder().encode(value).byteLength;
+  if (bytes > 512 || /[\u0000-\u001f\u007f]/.test(value) || value.split('{text}').length !== 2) {
+    throw new Error('转写文本模板必须包含一个 {text}，且不超过 512 字节');
+  }
+  return value;
+}
+export function formatDictationTranscript(text: string, template: string): string {
+  return template.replace('{text}', () => text);
+}
 
 export function readDictationSettings(replacement?: { name: DictationSetting; value: string | null }) {
   const get = (name: DictationSetting) => replacement?.name === name
     ? replacement.value : localStorage.getItem(dictationKeys[name]);
   const raw = { mode: get('mode'), language: get('language'), pauseForMs: get('pauseForMs'),
-    minimumMs: get('minimumMs'), timeoutMs: get('timeoutMs') };
+    minimumMs: get('minimumMs'), timeoutMs: get('timeoutMs'), transcriptTemplate: get('transcriptTemplate') };
   const mode = dictationModes.find(item => item.value === (raw.mode ?? 'system'))?.value;
   const language = dictationLanguages.find(item => item.value === (raw.language ?? 'zh-CN'))?.value;
   if (!mode || !language) throw new Error('听写服务或语言设置不可用');
   const pauseForMs = timing(raw.pauseForMs, dictationDefaults.pauseForMs, 250, 30000);
   const minimumMs = timing(raw.minimumMs, pauseForMs, 250, 30000);
   const timeoutMs = timing(raw.timeoutMs, dictationDefaults.timeoutMs, 10000, 600000);
+  const template = transcriptTemplate(raw.transcriptTemplate);
   if (Math.max(minimumMs, pauseForMs) > timeoutMs) throw new Error('连续识别时限不能短于停顿或最短听取时长');
-  return { mode, language, pauseForMs, minimumMs, timeoutMs, raw };
+  return { mode, language, pauseForMs, minimumMs, timeoutMs, transcriptTemplate: template, raw };
 }
 export type DictationSettings = ReturnType<typeof readDictationSettings>;
 

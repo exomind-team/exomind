@@ -12,10 +12,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 #[path = "alerts.rs"]
 mod alerts;
-#[path = "timeline_read.rs"]
-mod timeline_read;
 #[path = "timeline_period.rs"]
 pub(super) mod timeline_period;
+#[path = "timeline_read.rs"]
+mod timeline_read;
 
 fn hash(value: &impl Serialize) -> Result<String, CoreError> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
@@ -153,15 +153,15 @@ fn state(connection: &Connection, profile: ProfileId) -> Result<State, CoreError
         if state.revision().0 != revision {
             return Err(CoreError::InvalidTimeblockHistory);
         }
-        if state
-            .blocks
-            .values()
-            .all(|block| block.run_device_id.is_some() && block.run_event_id.is_some())
+        // Identical heads can yield a different active block under the old replay order.
+        if state.effective_order
+            && state
+                .blocks
+                .values()
+                .all(|block| block.run_device_id.is_some() && block.run_event_id.is_some())
         {
             return Ok(state);
         }
-        // Old schema3/schema4 cache JSON had no run attribution. Recover it
-        // from immutable Start/Rotate/Resume facts, never guess a remote owner.
     }
     // It is a rebuildable projection, not another source of business truth.
     let mut state = State::default();

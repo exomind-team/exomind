@@ -1607,7 +1607,7 @@ describe('Nearby network scan',()=>{
     await waitFor(()=>expect(scanButton).toBeEnabled());
     fireEvent.click(scanButton);
     expect(await screen.findByRole('alert')).toHaveTextContent('扫描失败');
-    expect(screen.getByText(/EasyTier 的 10\.137\.0\.0\/24/)).toBeInTheDocument();
+    expect(screen.getByText(/EasyTier 的 10\.114\.0\.0\/24/)).toBeInTheDocument();
     expect(screen.getByLabelText('手动扫描范围')).toBeEnabled();
     expect(screen.getByRole('button',{name:'扫描当前内网'})).toBeEnabled();
     fireEvent.click(screen.getByRole('button',{name:'复制扫描诊断'}));

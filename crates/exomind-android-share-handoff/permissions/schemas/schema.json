@@ -317,6 +317,12 @@
           "type": "string",
           "const": "deny-is-receiving",
           "markdownDescription": "Denies the is_receiving command without any pre-configured scope."
+        },
+        {
+          "description": "Subscribe and unsubscribe to Android share handoff notifications.",
+          "type": "string",
+          "const": "allow-notifications",
+          "markdownDescription": "Subscribe and unsubscribe to Android share handoff notifications."
         }
       ]
     }

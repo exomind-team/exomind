@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 export const BETA_KEYBOARD_SHORTCUTS_STORAGE_KEY = 'exomind:beta:keyboard-shortcuts';
 const CHANGE_EVENT = 'exomind:beta:keyboard-shortcuts-changed';
 
-export type BetaKeyboardShortcutAction = 'pasteQuote' | 'pasteCode' | 'quickTimer' | 'pauseTimer' | 'endTimer';
+export type BetaKeyboardShortcutAction = 'pasteQuote' | 'pasteCode' | 'quickTimer' | 'pauseTimer' | 'endTimer' | 'voiceDictation';
 export interface BetaKeyChord {
   code: string;
   ctrl: boolean;
@@ -17,6 +17,7 @@ export interface BetaKeyboardShortcuts {
   quickTimer: BetaKeyChord;
   pauseTimer: BetaKeyChord;
   endTimer: BetaKeyChord;
+  voiceDictation: BetaKeyChord;
   focusComposerWithEnter: boolean;
 }
 
@@ -26,8 +27,16 @@ export const DEFAULT_BETA_KEYBOARD_SHORTCUTS: Readonly<BetaKeyboardShortcuts> = 
   quickTimer: { code: 'KeyT', ctrl: true, alt: false, shift: true, meta: false },
   pauseTimer: { code: 'KeyP', ctrl: true, alt: true, shift: false, meta: false },
   endTimer: { code: 'KeyE', ctrl: true, alt: true, shift: true, meta: false },
+  voiceDictation: { code: 'KeyM', ctrl: true, alt: true, shift: false, meta: false },
   focusComposerWithEnter: true,
 };
+const VOICE_DICTATION_FALLBACKS: readonly BetaKeyChord[] = [
+  DEFAULT_BETA_KEYBOARD_SHORTCUTS.voiceDictation,
+  { code: 'KeyM', ctrl: true, alt: true, shift: true, meta: false },
+  { code: 'KeyM', ctrl: true, alt: false, shift: true, meta: false },
+  { code: 'Space', ctrl: true, alt: true, shift: false, meta: false },
+  { code: 'F8', ctrl: true, alt: true, shift: false, meta: false },
+];
 let cached: BetaKeyboardShortcuts | undefined;
 let cachedRaw: string | null | undefined;
 
@@ -36,6 +45,19 @@ type ShortcutEvent = Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'shiftK
 
 const supportedCodes = /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|Space|Enter|Tab|Escape|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2]))$/;
 
+/** Capture runs before the focused control. Only expanded popups own the
+ * entire document: the voice settings also have permanent listboxes. */
+export function betaShortcutBlocked(event: KeyboardEvent, options: { ignoreDefaultPrevented?: boolean } = {}): boolean {
+  if ((!options.ignoreDefaultPrevented && event.defaultPrevented) || document.hidden) return true;
+  if (event.target instanceof Element && event.target.closest(
+    '[data-shortcut-capture="true"], [data-quick-exit-capture-active="true"], [role="listbox"]',
+  )) return true;
+  const layers = document.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], [role="menu"], details.beta-now-menu[open], [role="listbox"][data-state="open"]',
+  );
+  return Array.from(layers).some(panel => !panel.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]'));
+}
+
 function defaultCopy(): BetaKeyboardShortcuts {
   return {
     pasteQuote: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.pasteQuote },
@@ -43,6 +65,7 @@ function defaultCopy(): BetaKeyboardShortcuts {
     quickTimer: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.quickTimer },
     pauseTimer: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.pauseTimer },
     endTimer: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.endTimer },
+    voiceDictation: { ...DEFAULT_BETA_KEYBOARD_SHORTCUTS.voiceDictation },
     focusComposerWithEnter: DEFAULT_BETA_KEYBOARD_SHORTCUTS.focusComposerWithEnter,
   };
 }
@@ -56,6 +79,10 @@ function validChord(value: unknown): value is BetaKeyChord {
     && (record.ctrl || record.alt || record.shift || record.meta);
 }
 
+function voiceModifier(chord: BetaKeyChord): boolean {
+  return chord.ctrl || chord.alt || chord.meta;
+}
+
 function sameChord(left: BetaKeyChord, right: BetaKeyChord): boolean {
   return left.code === right.code && left.ctrl === right.ctrl && left.alt === right.alt
     && left.shift === right.shift && left.meta === right.meta;
@@ -65,16 +92,27 @@ function normalize(value: unknown): BetaKeyboardShortcuts {
   const defaults = defaultCopy();
   if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults;
   const record = value as Record<string, unknown>;
-  const next = {
+  const legacy = {
     pasteQuote: validChord(record.pasteQuote) ? record.pasteQuote : defaults.pasteQuote,
     pasteCode: validChord(record.pasteCode) ? record.pasteCode : defaults.pasteCode,
     quickTimer: validChord(record.quickTimer) ? record.quickTimer : defaults.quickTimer,
     pauseTimer: validChord(record.pauseTimer) ? record.pauseTimer : defaults.pauseTimer,
     endTimer: validChord(record.endTimer) ? record.endTimer : defaults.endTimer,
+  };
+  const occupied = Object.values(legacy);
+  const requestedVoice = validChord(record.voiceDictation) && voiceModifier(record.voiceDictation)
+    ? record.voiceDictation : undefined;
+  const voiceDictation = requestedVoice && !occupied.some(chord => sameChord(chord, requestedVoice))
+    ? requestedVoice
+    : VOICE_DICTATION_FALLBACKS.find(candidate => !occupied.some(chord => sameChord(chord, candidate)))
+      ?? defaults.voiceDictation;
+  const next = {
+    ...legacy,
+    voiceDictation,
     focusComposerWithEnter: typeof record.focusComposerWithEnter === 'boolean'
       ? record.focusComposerWithEnter : defaults.focusComposerWithEnter,
   };
-  const chords = [next.pasteQuote, next.pasteCode, next.quickTimer, next.pauseTimer, next.endTimer];
+  const chords = [next.pasteQuote, next.pasteCode, next.quickTimer, next.pauseTimer, next.endTimer, next.voiceDictation];
   if (chords.some((chord, index) => chords.some((other, otherIndex) => index !== otherIndex && sameChord(chord, other)))) return defaults;
   return next;
 }
@@ -113,12 +151,16 @@ export function setBetaKeyboardShortcut(action: BetaKeyboardShortcutAction, chor
   if ((action === 'pasteQuote' || action === 'pasteCode') && !chord.alt && !chord.shift) {
     throw new Error('粘贴格式快捷键还需包含 Alt 或 Shift，以保留普通粘贴');
   }
+  if (action === 'voiceDictation' && !voiceModifier(chord)) {
+    throw new Error('语音转写快捷键还需包含 Ctrl、Alt 或 Command');
+  }
   const next = read();
   if ((action !== 'pasteQuote' && sameChord(next.pasteQuote, chord))
       || (action !== 'pasteCode' && sameChord(next.pasteCode, chord))
       || (action !== 'quickTimer' && sameChord(next.quickTimer, chord))
       || (action !== 'pauseTimer' && sameChord(next.pauseTimer, chord))
-      || (action !== 'endTimer' && sameChord(next.endTimer, chord))) {
+      || (action !== 'endTimer' && sameChord(next.endTimer, chord))
+      || (action !== 'voiceDictation' && sameChord(next.voiceDictation, chord))) {
     throw new Error('这个组合键已分配给其他操作');
   }
   next[action] = { ...chord };

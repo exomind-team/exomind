@@ -66,6 +66,20 @@ function TimingField({ settings, name, title, hint, apply }: {
   </fieldset>;
 }
 
+function TranscriptTemplateField({ settings, apply }: { settings: DictationSettings; apply: Apply }) {
+  const [draft, setDraft] = useState(settings.transcriptTemplate);
+  useEffect(() => setDraft(settings.transcriptTemplate), [settings.transcriptTemplate]);
+  return <fieldset className="voice-field">
+    <legend className="voice-caption">转写文本模板 · {explicitLabel(settings.raw.transcriptTemplate)}</legend>
+    <small>必须包含一次 <code>{'{text}'}</code>。示例：<code>【语音】{'{text}'}</code>；设置为 <code>{'{text}'}</code> 可不加标识。</small>
+    <div className="voice-row">
+      <input aria-label="转写文本模板" value={draft} maxLength={512} onChange={event => setDraft(event.target.value)}/>
+      <Button type="button" variant="outline" size="sm" onClick={() => apply('transcriptTemplate', draft)}>应用模板</Button>
+      <Button type="button" variant="ghost" size="sm" onClick={() => { setDraft(''); apply('transcriptTemplate', null); }} disabled={settings.raw.transcriptTemplate === null}>恢复默认</Button>
+    </div>
+  </fieldset>;
+}
+
 function VolcanoSettings() {
   const [appKey, setAppKey] = useState('');
   const [accessKey, setAccessKey] = useState('');
@@ -156,7 +170,9 @@ export function BetaDictationSettings() {
             {label}{capabilities[value]?.available ? '' : capabilities[value] ? ' · 不可用' : ' · 检查中'}
           </Button>)}
         </div>
-        <small>默认系统服务，沿用系统已有的语言能力。仅本机识别不会自动改用联网服务。</small>
+        <small>{/Windows/i.test(navigator.userAgent)
+          ? 'Windows 默认通过浏览器语音接口识别。接口存在时，服务仍可能无法连接。可在输入框中按 Win + H 使用 Windows 语音键入。'
+          : '默认系统服务，沿用系统已有的语言能力。'}仅本机识别不会自动改用联网服务。</small>
         {dictationModes.map(({ value, label }) => capabilities[value]?.reason &&
           <small key={value}>{label} · {capabilities[value]?.reason}</small>)}
         <div className="voice-row">
@@ -178,6 +194,7 @@ export function BetaDictationSettings() {
       </div>
       <Button type="button" variant="ghost" size="sm" disabled={settings.raw.language === null}
         onClick={() => apply('language', null)}>恢复默认语言</Button>
+      <TranscriptTemplateField settings={settings} apply={apply}/>
       <TimingField settings={settings} name="pauseForMs" title="停顿多久算说完" apply={apply}
         hint="默认 4 秒，给句间留一点思考时间。安卓断句提示可设 250–30000 毫秒，服务可能忽略。断句后继续听写。"/>
       <details>

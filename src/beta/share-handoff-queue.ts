@@ -29,19 +29,15 @@ export function useBetaShareHandoffQueue(client: BetaShareHandoffsClient | null 
   const sequence = useRef(0);
   const onIncomingRef = useRef(onIncoming); onIncomingRef.current = onIncoming;
   const seen = useRef(new Set<string>());
-  const seenProfile = useRef(profileId);
-  const refresh = useCallback(async () => {
-    if (seenProfile.current !== profileId) {
-      seenProfile.current = profileId;
-      seen.current.clear();
-    }
-    if (!client) {
-      seen.current.clear();
-      setState({ handoffs: [], loading: false, error: '', profileId });
-      return;
-    }
+  const activeRefresh = useRef<(() => Promise<void>) | null>(null);
+  const refresh = useCallback(async function refresh() {
+    // An import can finish after the workspace has switched profiles.
+    if (!client || activeRefresh.current !== refresh) return;
     const current = ++sequence.current;
-    setState(previous => ({ ...previous, loading: true, error: '', profileId }));
+    setState(previous => ({
+      handoffs: previous.profileId === profileId ? previous.handoffs : [],
+      loading: true, error: '', profileId,
+    }));
     try {
       // With no selected profile, Native redacts bound rows. Keep those rows
       // and unbound incoming rows so profile selection can reflect pending work.
@@ -64,12 +60,16 @@ export function useBetaShareHandoffQueue(client: BetaShareHandoffsClient | null 
       setState({ handoffs: [], loading: false, error: '', profileId });
       return;
     }
+    activeRefresh.current = refresh;
+    seen.current.clear();
     let active = true;
     let unlisten: (() => void) | undefined;
     const refreshCurrent = () => { if (active) void refresh(); };
     const onVisibility = () => { if (!document.hidden) refreshCurrent(); };
     const onFocus = () => refreshCurrent();
-    void refresh();
+    // Subscribe before the snapshot so an intent arriving during registration
+    // is covered. A slow listener must not prevent reading the persisted inbox.
+    const fallback = setTimeout(refreshCurrent, 500);
     void client.onAvailable(handoffId=>{
       if(!active)return;
       const isNew=!seen.current.has(handoffId);
@@ -77,15 +77,22 @@ export function useBetaShareHandoffQueue(client: BetaShareHandoffsClient | null 
       if(isNew)onIncomingRef.current?.(handoffId);
       refreshCurrent();
     }).then(stop => {
-      if (active) unlisten = stop;
-      else stop();
-    }).catch(failure => {
+      clearTimeout(fallback);
+      if (!active) { stop(); return; }
+      unlisten = stop;
+      refreshCurrent();
+    }).catch(async failure => {
+      clearTimeout(fallback);
+      if (!active) return;
+      await refresh();
       if (active) setState(previous => ({ ...previous, error: `系统分享提醒未接入：${errorMessage(failure)}` }));
     });
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onFocus);
     return () => {
       active = false;
+      activeRefresh.current = null;
+      clearTimeout(fallback);
       ++sequence.current;
       unlisten?.();
       document.removeEventListener('visibilitychange', onVisibility);

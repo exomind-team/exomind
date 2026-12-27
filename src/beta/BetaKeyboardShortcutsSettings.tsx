@@ -10,6 +10,7 @@ const actions: { id: BetaKeyboardShortcutAction; label: string }[] = [
   { id: 'quickTimer', label: '快速打开时间块' },
   { id: 'pauseTimer', label: '暂停/继续当前时间块' },
   { id: 'endTimer', label: '结束时间块并填写反馈' },
+  { id: 'voiceDictation', label: '开始/结束语音转写' },
 ];
 
 export function BetaKeyboardShortcutsSettings() {
@@ -40,7 +41,9 @@ export function BetaKeyboardShortcutsSettings() {
       {actions.map(({ id, label }) => <div key={id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border-page pt-3">
         <span className="text-sm">{label}</span>
         <Button type="button" size="sm" variant={capturing === id ? 'secondary' : 'outline'}
-          aria-label={`设置快捷键：${label}`} onClick={() => { setCapturing(id); setError(''); }}
+          aria-label={`设置快捷键：${label}`} data-shortcut-capture={capturing === id || undefined}
+          onClick={() => { setCapturing(id); setError(''); }}
+          onBlur={() => { if (capturing === id) setCapturing(null); }}
           onKeyDown={event => { if (capturing === id) record(event, id); }}>
           {capturing === id ? '按下组合键；Esc 取消' : formatBetaKeyChord(shortcuts[id])}
         </Button>

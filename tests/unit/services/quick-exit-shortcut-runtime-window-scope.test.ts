@@ -83,6 +83,10 @@ describe('quick exit WebView scope', () => {
     document.body.append(captureRegion);
     dispatchShortcut(captureButton);
     expect(exitRequests()).toHaveLength(1);
+    delete captureRegion.dataset.quickExitCaptureActive;
+    captureButton.dataset.shortcutCapture = 'true';
+    dispatchShortcut(captureButton);
+    expect(exitRequests()).toHaveLength(1);
 
     const nativeChanged = listenMock.mock.calls[0]?.[1] as
       | ((event: { payload: unknown }) => void)

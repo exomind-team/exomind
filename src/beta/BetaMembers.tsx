@@ -21,6 +21,7 @@ interface Props {
   deviceLabel: (deviceId: string) => string;
   selected?: string;
   onClose: () => void;
+  onDismissFocus?: () => void;
   onRefresh: () => void;
   onLocate: (event: string) => void;
   busyDraft: boolean;
@@ -156,6 +157,7 @@ export function BetaMembers(props: Props) {
   const [result, setResult] = useState<MemberResult>();
   const [confirm, setConfirm] = useState<string>();
   const mounted = useRef(true);
+  const dismissed = useRef(false);
   const flight = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const own = ownCard(directory, device);
@@ -244,8 +246,16 @@ export function BetaMembers(props: Props) {
     </header>
     {memberContent}
   </section>;
-  return <Dialog open onOpenChange={open => { if (!open) props.onClose(); }}>
-    <DialogContent className="max-h-[86dvh] min-w-0 overflow-y-auto [scrollbar-width:none]">
+  return <Dialog open onOpenChange={open => {
+    if (!open) { dismissed.current = true; props.onClose(); }
+  }}>
+    <DialogContent className="max-h-[86dvh] min-w-0 overflow-y-auto [scrollbar-width:none]"
+      onCloseAutoFocus={event => {
+        // Locating a record or leaving the workspace has its own focus destination.
+        if (!dismissed.current || !props.onDismissFocus) return;
+        event.preventDefault();
+        props.onDismissFocus();
+      }}>
       <DialogHeader><DialogTitle>身份与提及 · {profileName}</DialogTitle>
         <DialogDescription>提及对本档案的获准读者可见，不是私信，也不会自动执行。</DialogDescription>
       </DialogHeader>

@@ -25,6 +25,19 @@ beforeEach(() => localStorage.clear());
 afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear(); });
 
 describe('explicit dictation in the current draft', () => {
+  it('keeps the literal transcript and applies the template only once when retrying insertion', async () => {
+    localStorage.setItem('exomind:beta:dictation-mode', 'device');
+    localStorage.setItem('exomind:beta:dictation-transcript-template', '【语音】{text}');
+    const flow = fixture();
+    flow.insert.mockRejectedValueOnce(new Error('busy'));
+    render(<BetaDictation {...flow.props}/>);
+    await waitFor(() => expect(flow.start).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: '说完了' }));
+    flow.send({ phase: 'result', text: '原文 $&' });
+    fireEvent.click(await screen.findByRole('button', { name: '加入草稿' }));
+    expect(flow.insert.mock.calls).toEqual([['【语音】原文 $&'], ['【语音】原文 $&']]);
+  });
+
   it('does not initialize the browser speech engine just to render settings', async () => {
     const construct = vi.fn();
     const available = vi.fn(async () => 'available');
@@ -190,6 +203,93 @@ describe('explicit dictation in the current draft', () => {
       view.unmount();
     }
     expect(readDictationHistory()).toHaveLength(5);
+  });
+
+  it('offers Windows voice typing after a Web Speech network failure without restarting or losing partial text', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    const flow = fixture();
+    try {
+      render(<BetaDictation {...flow.props}/>);
+      fireEvent.click(screen.getByRole('button', { name: '开启' }));
+      flow.send({ phase: 'listening', text: '前半段' });
+      const late = flow.start.mock.calls[0][1];
+      flow.send({ phase: 'failed', code: 'network' });
+      expect(screen.getByRole('alert')).toHaveTextContent('Win + H');
+      fireEvent.click(screen.getByRole('button', { name: '改用 Windows 语音键入' }));
+      const input = screen.getByLabelText('听写文字');
+      expect(input).toHaveFocus();
+      expect(input).toHaveValue('前半段');
+      expect((input as HTMLTextAreaElement).selectionStart).toBe(3);
+      act(() => late({ phase: 'result', text: '迟到结果' }));
+      fireEvent.change(input, { target: { value: '前半段后半段' } });
+      expect(flow.start).toHaveBeenCalledOnce();
+      expect(flow.insert).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '加入草稿' }));
+      expect(flow.insert).toHaveBeenCalledExactlyOnceWith('前半段后半段');
+      expect(readDictationSettings().mode).toBe('system');
+      expect(readDictationHistory()[0]).toMatchObject({ provider: 'system', code: 'network' });
+      expect(JSON.stringify(readDictationHistory())).not.toContain('前半段');
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('wraps committed transcription with the configured template without changing the raw preview', async () => {
+    localStorage.setItem('exomind:beta:dictation-mode', 'device');
+    const flow = fixture();
+    localStorage.setItem('exomind:beta:dictation-transcript-template', '【语音】{text}（现场）');
+    render(<BetaDictation {...flow.props}/>);
+    await waitFor(() => expect(flow.start).toHaveBeenCalledOnce());
+    flow.send({ phase: 'listening', text: '原始转写' });
+    expect(flow.preview).toHaveBeenLastCalledWith('原始转写');
+    fireEvent.click(screen.getByRole('button', { name: '说完了' }));
+    flow.send({ phase: 'result', text: '原始转写' });
+    expect(flow.insert).toHaveBeenCalledExactlyOnceWith('【语音】原始转写（现场）');
+    expect(JSON.stringify(readDictationHistory())).not.toContain('原始转写');
+  });
+
+  it('saves and validates the configurable transcript template in voice settings', async () => {
+    render(<BetaDictationSettings/>);
+    const input = await screen.findByRole('textbox', { name: '转写文本模板' });
+    fireEvent.change(input, { target: { value: '【语音】{text}。' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用模板' }));
+    expect(readDictationSettings().transcriptTemplate).toBe('【语音】{text}。');
+    fireEvent.change(input, { target: { value: '缺少占位符' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用模板' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('未能更新听写设置');
+    expect(readDictationSettings().transcriptTemplate).toBe('【语音】{text}。');
+  });
+
+  it('does not suggest Windows online typing for offline recognition or on Android', async () => {
+    const userAgent = vi.spyOn(navigator, 'userAgent', 'get');
+    try {
+      for (const [platform, mode] of [['Windows NT 10.0', 'device'], ['Android 15', 'system']] as const) {
+        userAgent.mockReturnValue(platform);
+        localStorage.setItem('exomind:beta:dictation-mode', mode);
+        const flow = fixture();
+        const view = render(<BetaDictation {...flow.props}/>);
+        if (mode === 'system') fireEvent.click(screen.getByRole('button', { name: '开启' }));
+        await waitFor(() => expect(flow.start).toHaveBeenCalledOnce());
+        flow.send({ phase: 'failed', code: 'network' });
+        expect(screen.getByRole('alert')).not.toHaveTextContent('Win + H');
+        expect(screen.queryByRole('button', { name: '改用 Windows 语音键入' })).toBeNull();
+        expect(flow.start).toHaveBeenCalledOnce();
+        view.unmount();
+      }
+    } finally { userAgent.mockRestore(); }
+  });
+
+  it('keeps the non-focusable Windows overlay read-only on a service failure', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+    const flow = fixture();
+    try {
+      render(<BetaDictation {...flow.props} desktop onCopy={vi.fn()}/>);
+      fireEvent.click(screen.getByRole('button', { name: '开启' }));
+      flow.send({ phase: 'failed', code: 'network', text: '保留' });
+      expect(screen.queryByRole('button', { name: '改用 Windows 语音键入' })).toBeNull();
+      expect(screen.getByRole('alert')).toHaveTextContent('原窗口');
+      fireEvent.click(screen.getByRole('button', { name: '就这样' }));
+      expect(screen.getByLabelText('听写文字')).toHaveAttribute('readonly');
+      expect(flow.insert).not.toHaveBeenCalled();
+    } finally { vi.restoreAllMocks(); }
   });
 
   it('retains partial text on a service timeout without blaming the connection or recording words', async () => {

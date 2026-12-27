@@ -27,7 +27,13 @@ for (const width of [360, 1100]) {
       await expect(members.getByRole('button', { name: /署名|登录/ })).toHaveCount(0);
       await members.getByRole('button', { name: '返回管理' }).click();
       await page.getByRole('button', { name: '当下', exact: true }).click();
-      await page.getByTestId('beta-now-more').click();
+      await editor.focus();
+      await editor.press('Control+Home');
+      await editor.press('ArrowRight');
+      await editor.press('ArrowRight');
+      const more = page.getByTestId('beta-now-more');
+      if (width === 360) await more.tap();
+      else await more.click();
       await page.getByRole('button', { name: '提到我' }).click();
       await expect(page.getByRole('dialog', { name: /身份与提及/ })).toBeVisible();
       await page.keyboard.press('Escape');
@@ -35,6 +41,9 @@ for (const width of [360, 1100]) {
       await expect(editor).toBeVisible();
       expect(await editor.evaluate((node, first) => node === first, original)).toBe(true);
       await expect(editor).toHaveText('日用草稿');
+      await expect(editor).toBeFocused();
+      await page.keyboard.insertText('继续');
+      await expect(editor).toHaveText('日用继续草稿');
     } finally { await page.close(); }
   });
 

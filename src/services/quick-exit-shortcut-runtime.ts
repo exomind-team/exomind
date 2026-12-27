@@ -18,7 +18,7 @@ import { getVoiceShortcutHotkey } from '@/config/voice-shortcut-hotkey';
 import { getResolvedMainWindowShortcutHotkey } from '@/config/main-window-shortcut';
 
 const QUICK_EXIT_BINDING_CHANGED_EVENT = 'quick-exit-shortcut-binding-changed';
-const APP_ONLY_CAPTURE_MARKER = '[data-quick-exit-capture-active="true"]';
+const APP_ONLY_CAPTURE_MARKER = '[data-quick-exit-capture-active="true"], [data-shortcut-capture="true"]';
 
 export type QuickExitRequestCommand = 'app_request_exit' | 'beta_request_exit';
 export type QuickExitBindingSource = 'persisted-settings' | 'native-runtime';

@@ -20,6 +20,74 @@ afterEach(() => {
   else Reflect.deleteProperty(navigator, 'locks');
 });
 describe('Beta React entry', () => {
+  it('toggles dictation from one configurable voice shortcut without sending a Capture', async () => {
+    localStorage.setItem('exomind:beta:dictation-mode', 'device');
+    const instances: unknown[] = [];
+    const stops = vi.fn();
+    class Recognition {
+      processLocally = false;
+      onstart?: () => void;
+      onresult?: (value: unknown) => void;
+      onend?: () => void;
+      constructor() { instances.push(this); }
+      start() { this.onstart?.(); }
+      stop() { stops(); }
+      abort() {}
+    }
+    const getModifier = KeyboardEvent.prototype.getModifierState;
+    const altGraph = vi.spyOn(KeyboardEvent.prototype, 'getModifierState').mockImplementation(function (this: KeyboardEvent, name) {
+      return name === 'AltGraph' ? false : getModifier.call(this, name);
+    });
+    vi.stubGlobal('SpeechRecognition', Recognition);
+    try {
+      const client = fakeClient();
+      render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
+      await screen.findByRole('textbox', { name: '记录当下' });
+      const shortcut = { key: 'm', code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false,
+        repeat: false, isComposing: false, getModifierState: () => false };
+      fireEvent.keyDown(document, shortcut);
+      expect(await screen.findByRole('region', { name: '语音转文字' })).toBeVisible();
+      await waitFor(() => expect(instances).toHaveLength(1));
+      fireEvent.keyDown(document, { ...shortcut, repeat: true });
+      expect(stops).not.toHaveBeenCalled();
+      fireEvent.keyDown(document, shortcut);
+      await waitFor(() => expect(stops).toHaveBeenCalledOnce());
+      expect(client.capture).not.toHaveBeenCalled();
+    } finally { altGraph.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
+  it('does not start dictation from ordinary, shifted, or composing key input', async () => {
+    localStorage.setItem('exomind:beta:dictation-mode', 'device');
+    const instances: unknown[] = [];
+    class Recognition {
+      processLocally = false;
+      onstart?: () => void;
+      onresult?: (value: unknown) => void;
+      onend?: () => void;
+      constructor() { instances.push(this); }
+      start() { this.onstart?.(); }
+      stop() {}
+      abort() {}
+    }
+    vi.stubGlobal('SpeechRecognition', Recognition);
+    try {
+      const client = fakeClient();
+      render(<BetaApp intentJournal={memoryIntentJournal()} client={client}/>);
+      await screen.findByRole('textbox', { name: '记录当下' });
+      const events = [
+        { key: 'm', code: 'KeyM', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false },
+        { key: 'M', code: 'KeyM', ctrlKey: false, altKey: false, shiftKey: true, metaKey: false },
+        { key: 'm', code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false, repeat: true },
+        { key: 'm', code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false, isComposing: true },
+        { key: 'm', code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false, keyCode: 229 },
+      ];
+      for (const event of events) fireEvent.keyDown(document, { ...event, getModifierState: () => false });
+      expect(instances).toHaveLength(0);
+      expect(screen.queryByRole('region', { name: '语音转文字' })).not.toBeInTheDocument();
+      expect(client.capture).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('adds a system-shared link to the local draft and waits for the existing Send action to create the Capture',async()=>{
     const client=fakeClient();let consumed=false;
     const summary:BetaShareHandoffSummary={handoff_id:'share-link-1',received_at_ms:1234,state:'ready',bound_profile_id:null,profile_match:true,error_code:null,recovery_instruction:null,text_state:'ready',text_preview:'https://example.test/article',items:[]};

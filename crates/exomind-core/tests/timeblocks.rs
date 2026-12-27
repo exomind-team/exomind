@@ -191,7 +191,7 @@ fn wall_clock_rollback_does_not_reverse_work_or_rewrite_the_original_node() {
 }
 
 #[test]
-fn concurrent_node_arrival_order_and_local_sequence_never_choose_the_timeline_winner() {
+fn concurrent_node_arrival_order_does_not_override_the_latest_effective_time() {
     use exomind_core::{ProjectionQuery, project_timeblocks};
     let root_a = tempfile::tempdir().unwrap();
     let root_b = tempfile::tempdir().unwrap();
@@ -216,13 +216,7 @@ fn concurrent_node_arrival_order_and_local_sequence_never_choose_the_timeline_wi
         .unwrap()
         .items
         .remove(0);
-    let expected = if (na.device_id.to_string(), na.event_id.to_string())
-        > (nb.device_id.to_string(), nb.event_id.to_string())
-    {
-        ba
-    } else {
-        bb
-    };
+    let expected = ba;
     let query = ProjectionQuery {
         from_ms: 0,
         to_ms: 6000,
@@ -236,6 +230,320 @@ fn concurrent_node_arrival_order_and_local_sequence_never_choose_the_timeline_wi
     assert_eq!(left.active_block_id, Some(expected));
     assert_eq!(left.retained_event_ids.len(), 2);
     assert!(!left.conflicts.is_empty());
+}
+
+#[test]
+fn concurrent_starts_choose_the_latest_effective_time_not_the_lexical_device_winner() {
+    use exomind_core::{ProjectionQuery, project_timeblocks};
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let a = Core::open(root_a.path()).unwrap();
+    let b = Core::open(root_b.path()).unwrap();
+    let p = ProfileId::new();
+    a.provision_profile(p, "P").unwrap();
+    b.provision_profile(p, "P").unwrap();
+    let ca = a.local_human(p).unwrap();
+    let cb = b.local_human(p).unwrap();
+    let (older, older_context, older_block, newer, newer_context, newer_block) =
+        if a.device_id().to_string() > b.device_id().to_string() {
+            (&a, &ca, TimeblockId::new(), &b, &cb, TimeblockId::new())
+        } else {
+            (&b, &cb, TimeblockId::new(), &a, &ca, TimeblockId::new())
+        };
+    apply(
+        older,
+        older_context,
+        p,
+        1000,
+        start(older_block, "stale desktop block"),
+    );
+    apply(
+        newer,
+        newer_context,
+        p,
+        5000,
+        start(newer_block, "current phone block"),
+    );
+    let older_node = older
+        .timeblock_nodes(older_context, p, &EventQuery::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let newer_node = newer
+        .timeblock_nodes(newer_context, p, &EventQuery::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let projection = project_timeblocks(
+        p,
+        &[newer_node, older_node],
+        &ProjectionQuery {
+            from_ms: 0,
+            to_ms: 6000,
+        },
+    )
+    .unwrap();
+    assert_eq!(projection.active_block_id, Some(newer_block));
+    assert_eq!(projection.intervals[1].block_id, Some(older_block));
+    assert_eq!(projection.intervals[1].from_ms, 1000);
+    assert_eq!(projection.intervals[1].to_ms, 5000);
+    assert!(
+        projection
+            .conflicts
+            .iter()
+            .any(|value| value.contains("concurrent start"))
+    );
+}
+
+#[test]
+fn concurrent_start_arbitration_uses_effective_time_not_the_last_clock_wall_time() {
+    use exomind_core::{ProjectionQuery, project_timeblocks};
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let a = Core::open(root_a.path()).unwrap();
+    let b = Core::open(root_b.path()).unwrap();
+    let p = ProfileId::new();
+    a.provision_profile(p, "P").unwrap();
+    b.provision_profile(p, "P").unwrap();
+    let ca = a.local_human(p).unwrap();
+    let cb = b.local_human(p).unwrap();
+    let a_block = TimeblockId::new();
+    let b_block = TimeblockId::new();
+    apply(&a, &ca, p, 1000, start(a_block, "effective five"));
+    apply(&b, &cb, p, 2000, start(b_block, "effective four"));
+    let mut a_node = a
+        .timeblock_nodes(&ca, p, &EventQuery::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let mut b_node = b
+        .timeblock_nodes(&cb, p, &EventQuery::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let (first, second, expected_block) =
+        if (a_node.device_id.to_string(), a_node.event_id.to_string())
+            < (b_node.device_id.to_string(), b_node.event_id.to_string())
+        {
+            (&mut a_node, &mut b_node, a_block)
+        } else {
+            (&mut b_node, &mut a_node, b_block)
+        };
+    first.effective_at_ms = 5000;
+    second.effective_at_ms = 4000;
+    first.digest = first.computed_digest().unwrap();
+    second.digest = second.computed_digest().unwrap();
+    let projection = project_timeblocks(
+        p,
+        &[second.clone(), first.clone()],
+        &ProjectionQuery {
+            from_ms: 0,
+            to_ms: 6000,
+        },
+    )
+    .unwrap();
+    assert_eq!(projection.active_block_id, Some(expected_block));
+}
+
+#[test]
+fn concurrent_starts_at_same_effective_time_use_stable_identity_tie_break_and_retain_both_facts() {
+    use exomind_core::{ProjectionQuery, project_timeblocks};
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let a = Core::open(root_a.path()).unwrap();
+    let b = Core::open(root_b.path()).unwrap();
+    let p = ProfileId::new();
+    a.provision_profile(p, "same-time A").unwrap();
+    b.provision_profile(p, "same-time B").unwrap();
+    let ca = a.local_human(p).unwrap();
+    let cb = b.local_human(p).unwrap();
+    let a_block = TimeblockId::new();
+    let b_block = TimeblockId::new();
+    apply(&a, &ca, p, 4000, start(a_block, "A"));
+    apply(&b, &cb, p, 4000, start(b_block, "B"));
+    let a_node = a
+        .timeblock_nodes(&ca, p, &EventQuery::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let b_node = b
+        .timeblock_nodes(&cb, p, &EventQuery::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let expected = if (a_node.device_id.to_string(), a_node.event_id.to_string())
+        > (b_node.device_id.to_string(), b_node.event_id.to_string())
+    {
+        a_block
+    } else {
+        b_block
+    };
+    let query = ProjectionQuery {
+        from_ms: 0,
+        to_ms: 6000,
+    };
+    let left = project_timeblocks(p, &[a_node.clone(), b_node.clone()], &query).unwrap();
+    let right = project_timeblocks(p, &[b_node, a_node], &query).unwrap();
+    assert_eq!(
+        serde_json::to_value(&left).unwrap(),
+        serde_json::to_value(&right).unwrap()
+    );
+    assert_eq!(left.active_block_id, Some(expected));
+    assert_eq!(left.retained_event_ids.len(), 2);
+    assert!(
+        left.conflicts
+            .iter()
+            .any(|value| value.contains("concurrent start"))
+    );
+}
+
+#[test]
+fn serial_pause_resume_end_and_feedback_keep_the_block_and_feedback_owner() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::open(root.path()).unwrap();
+    let p = core.create_profile("serial lifecycle").unwrap();
+    let human = core.local_human(p).unwrap();
+    let block = TimeblockId::new();
+    apply(&core, &human, p, 1000, start(block, "serial"));
+    apply(
+        &core,
+        &human,
+        p,
+        2000,
+        TimeblockAction::Pause { block_id: block },
+    );
+    apply(
+        &core,
+        &human,
+        p,
+        3000,
+        TimeblockAction::Resume { block_id: block },
+    );
+    apply(
+        &core,
+        &human,
+        p,
+        4000,
+        TimeblockAction::EndAction { block_id: block },
+    );
+    let pending = core
+        .timeblock_snapshot(&human, p, &stamp(&core, 5000))
+        .unwrap();
+    assert_eq!(
+        pending.active.as_ref().map(|active| active.block_id),
+        Some(block)
+    );
+    assert_eq!(
+        pending.active.as_ref().map(|active| active.phase),
+        Some(TimeblockPhase::FeedbackPending)
+    );
+    assert_eq!(pending.pending_feedback, vec![block]);
+    apply(
+        &core,
+        &human,
+        p,
+        5000,
+        TimeblockAction::SubmitFeedback {
+            block_id: block,
+            feedback: FeedbackInput::Text {
+                text: "done".into(),
+            },
+        },
+    );
+    let completed = core
+        .timeblock_snapshot(&human, p, &stamp(&core, 6000))
+        .unwrap();
+    assert!(completed.active.is_none());
+    assert!(completed.pending_feedback.is_empty());
+    assert_eq!(
+        core.timeblock_nodes(&human, p, &EventQuery::default())
+            .unwrap()
+            .items
+            .len(),
+        5
+    );
+}
+
+#[test]
+fn serial_start_after_feedback_at_the_same_effective_time_beats_its_ancestor() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::open(root.path()).unwrap();
+    let p = core.create_profile("same tick").unwrap();
+    let human = core.local_human(p).unwrap();
+    let old = TimeblockId::new();
+    let next = TimeblockId::new();
+    let mut first = command(&core, &human, p, 1000, start(old, "earlier"));
+    first.event_id = "ffffffff-ffff-4fff-8fff-ffffffffffff".parse().unwrap();
+    core.apply_timeblock(&human, &first, &stamp(&core, 1000))
+        .unwrap();
+    apply(
+        &core,
+        &human,
+        p,
+        1000,
+        TimeblockAction::EndAction { block_id: old },
+    );
+    apply(
+        &core,
+        &human,
+        p,
+        1000,
+        TimeblockAction::SubmitFeedback {
+            block_id: old,
+            feedback: FeedbackInput::Skipped,
+        },
+    );
+    let mut second = command(&core, &human, p, 1000, start(next, "later"));
+    second.event_id = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    core.apply_timeblock(&human, &second, &stamp(&core, 1000))
+        .unwrap();
+    let snapshot = core
+        .timeblock_snapshot(&human, p, &stamp(&core, 1100))
+        .unwrap();
+    assert_eq!(snapshot.active.map(|block| block.block_id), Some(next));
+}
+
+#[test]
+fn reopening_a_legacy_projection_cache_rebuilds_latest_activity_from_immutable_nodes() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::open(root.path()).unwrap();
+    let profile = core.create_profile("legacy projection cache").unwrap();
+    let human = core.local_human(profile).unwrap();
+    let block = TimeblockId::new();
+    apply(&core, &human, profile, 1000, start(block, "rebuild me"));
+    drop(core);
+    let database = rusqlite::Connection::open(root.path().join("beta-core.sqlite3")).unwrap();
+    let body: String = database
+        .query_row(
+            "SELECT body FROM timeblock_state WHERE profile_id=?1",
+            [profile.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut state: serde_json::Value = serde_json::from_str(&body).unwrap();
+    state.as_object_mut().unwrap().remove("effective_order");
+    state["active"] = serde_json::Value::Null;
+    database
+        .execute(
+            "UPDATE timeblock_state SET body=?1 WHERE profile_id=?2",
+            rusqlite::params![state.to_string(), profile.to_string()],
+        )
+        .unwrap();
+    drop(database);
+    let reopened = Core::open(root.path()).unwrap();
+    let snapshot = reopened
+        .timeblock_snapshot(
+            &reopened.local_human(profile).unwrap(),
+            profile,
+            &reopened
+                .trusted_clock_stamp(Uuid::from_u128(23), 2000, 2000)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        snapshot.active.as_ref().map(|active| active.block_id),
+        Some(block)
+    );
 }
 
 #[test]

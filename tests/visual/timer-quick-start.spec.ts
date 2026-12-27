@@ -49,6 +49,40 @@ test('retains the actual editor, draft and single navigation path across desktop
   }
 });
 
+test('menu, shortcut recorder and open select own their keys before the timer', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 820 });
+  await page.goto('/beta.html?mock=1&visual=1');
+  const strip = page.getByTestId('beta-now-status');
+  const end = 'Control+Alt+Shift+e';
+  const dialog = page.getByRole('dialog', { name: '结束反馈' });
+  await expect(strip).toContainText('剩余');
+  await page.getByTestId('beta-now-more').click();
+  await page.getByRole('button', { name: '记录选项', exact: true }).focus();
+  await page.keyboard.press(end);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('beta-now-more')).toBeFocused();
+  await page.getByTestId('desktop-sidebar-item-settings').click();
+  const recorder = page.getByRole('button', { name: '设置快捷键：暂停/继续当前时间块' });
+  await recorder.click();
+  await page.keyboard.press(end);
+  await expect(page.getByText('这个组合键已分配给其他操作')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('summary').filter({ hasText: '新块默认值与本机声音' }).click();
+  await page.getByRole('combobox', { name: '新规则默认启用' }).click();
+  const popup = page.locator('[role="listbox"][data-state="open"]');
+  await expect(popup).toBeVisible();
+  await page.keyboard.press(end);
+  await expect(popup).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popup).toHaveCount(0);
+  await page.getByRole('button', { name: '当下', exact: true }).click();
+  await expect(strip).toContainText('剩余');
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('textbox', { name: '记录当下' }).press(end);
+  await expect(dialog).toBeVisible();
+  await expect(strip).toContainText('待反馈');
+});
+
 test('starts an idle timeblock without opening the history drawer', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/beta.html?mock=1');

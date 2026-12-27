@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { addPluginListener, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { BetaApiError } from './api-error';
@@ -224,4 +224,32 @@ export function createBetaShareHandoffsClient(call: Invoke = invoke, subscribe: 
   };
 }
 
-export const nativeBetaShareHandoffsClient = (): BetaShareHandoffsClient => createBetaShareHandoffsClient();
+export function nativeBetaShareHandoffsClient(): BetaShareHandoffsClient {
+  const client = createBetaShareHandoffsClient();
+  if (!/android/i.test(navigator.userAgent)) return client;
+  return {
+    ...client,
+    async onAvailable(handler) {
+      // Kotlin trigger() uses the plugin channel. Rust completion and resume
+      // notifications use the application event bus, even for the same ID.
+      let active = true;
+      const notify = (id: string) => { if (active) handler(id); };
+      const [application, plugin] = await Promise.allSettled([
+        client.onAvailable(notify),
+        addPluginListener<{ handoff_id: string }>(
+          'exomind-android-share-handoff', 'beta-share-handoff-available',
+          payload => { if (safeToken(payload?.handoff_id)) notify(payload.handoff_id); },
+        ),
+      ]);
+      if (application.status === 'rejected' && plugin.status === 'rejected') {
+        active = false;
+        throw application.reason;
+      }
+      return () => {
+        active = false;
+        if (application.status === 'fulfilled') application.value();
+        if (plugin.status === 'fulfilled') void plugin.value.unregister().catch(() => {});
+      };
+    },
+  };
+}

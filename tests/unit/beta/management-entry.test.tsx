@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BetaApp } from '@/beta/BetaApp';
 import type { Member, MemberClient } from '@/beta/members';
@@ -97,6 +97,32 @@ it.each(['提到我', '管理'])('guards both ways to change identity with the s
   fireEvent.click(accept);
   expect(members.manage).not.toHaveBeenCalled();
   expect(editor).toHaveTextContent('保留当前署名');
+});
+
+it('restores the draft selection after dismissing the mentions dialog with Escape', async () => {
+  open([card]);
+  const editor = await screen.findByTestId('new-now-input-textarea');
+  act(() => editor.focus());
+  editor.textContent = '前文后文';
+  fireEvent.input(editor, { inputType: 'insertText' });
+  const range = document.createRange();
+  range.setStart(editor.firstChild!, 1);
+  range.setEnd(editor.firstChild!, 3);
+  const selection = document.getSelection()!;
+  const more = screen.getByTestId('beta-now-more');
+  await act(async () => {
+    selection.removeAllRanges();
+    selection.addRange(range);
+    more.focus();
+  });
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole('button', { name: '提到我' }));
+  const dialog = await screen.findByRole('dialog', { name: /身份与提及/ });
+  await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' }); });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(editor).toHaveFocus());
+  expect(selection.toString()).toBe('文后');
+  expect(editor).toHaveTextContent('前文后文');
 });
 
 it('allows switching again after clearing the draft', async () => {

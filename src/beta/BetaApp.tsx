@@ -7,7 +7,7 @@ import { PageShell } from '@/ui/app/components/PageShell';
 import { isComposingKey } from '@/ui/app/components/dialog-submit-shortcuts';
 import { BetaComposerRow } from './BetaComposerRow';
 import { formatClipboardBlock } from './composer-commands';
-import { matchesBetaKeyChord, useBetaKeyboardShortcuts } from './keyboard-shortcuts';
+import { betaShortcutBlocked, matchesBetaKeyChord, useBetaKeyboardShortcuts } from './keyboard-shortcuts';
 import { readBetaMessageClipboard } from './beta-message-clipboard';
 import { BetaMembers } from './BetaMembers';
 import { BetaReferencePicker, type Trigger } from './BetaReferencePicker';
@@ -875,44 +875,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const pasteSelection = useRef<{ start: number; end: number } | null>(null);
   const captureEditorSelection = () => { pasteSelection.current = editorRef.current?.getSelection() ?? null; };
   const [dictating, setDictating] = useState(false);
-  const keyboardShortcuts = useBetaKeyboardShortcuts();
-  useEffect(() => {
-    if (!visible || !workspaceActive || nowDrawer || memberPanel !== null || dictating || timelineMode !== 'browse') return;
-    function shortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat || isComposingKey(event) || document.hidden
-          || Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]'))
-            .some(panel => !panel.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]'))) return;
-      const editor = editorRef.current;
-      if (!editor || editor.element?.getAttribute('aria-disabled') === 'true') return;
-      if (event.key === 'Escape' && quickStart && event.target instanceof Element
-          && event.target.closest('[aria-label="快速启动时间块"]')) {
-        event.preventDefault();
-        setQuickStart(false);
-        editor.focus({ preventScroll: true });
-        return;
-      }
-      const idle = (event.target === document || event.target === document.body || event.target === window)
-        && (!document.activeElement || document.activeElement === document.body);
-      if ((idle || event.target === editor.element) && matchesBetaKeyChord(event, keyboardShortcuts.quickTimer) && focus) {
-        event.preventDefault();
-        const snapshot = focus.snapshot();
-        if (snapshot.error || !snapshot.remote || snapshot.remote.active) openTimer();
-        else setQuickStart(true);
-        return;
-      }
-      if (quickStart || event.altKey || event.metaKey) return;
-      if (keyboardShortcuts.focusComposerWithEnter && idle && event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
-        event.preventDefault();
-        editor.focus({ preventScroll: true });
-      } else if (idle && !event.ctrlKey && !event.getModifierState('AltGraph')
-          && /^[^\s\p{Cc}\p{Cs}]$/u.test(event.key) && document.getSelection()?.isCollapsed !== false) {
-        if (editor.insertAtCaret(event.key)) event.preventDefault();
-      }
-    }
-    document.addEventListener('keydown', shortcut);
-    return () => document.removeEventListener('keydown', shortcut);
-  }, [visible, workspaceActive, nowDrawer, memberPanel, dictating, timelineMode, quickStart, focus, profileId, keyboardShortcuts]);
   const dictationRef = useRef<BetaDictationHandle>(null);
+  const keyboardShortcuts = useBetaKeyboardShortcuts();
   const [handoffEntry, setHandoffEntry] = useState<HandoffEntry | null>(null);
   useEffect(() => { if (!visible) setDictating(false); }, [visible]);
   const citationMode = useCitationMode();
@@ -1206,6 +1170,66 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     return () => setDraftBusy?.(true);
   }, [setDraftBusy, identitySwitchBlocked]);
   const canQueueClipboardPreSend=!!clipboardFlight.current&&!busy&&!preparingPreSendCurrent&&!drafts.persistenceError;
+  // Keep the current dictating state in this callback: the mic button is also the
+  // stop control, and a stale false closure would leave the recognizer running.
+  const toggleDictation = useCallback(() => {
+    setTrigger(null);
+    if (dictating) { dictationRef.current?.stop(); return; }
+    if (preparingPreSendCurrent || clipboardBusy || busy) {
+      setError('请先处理预发送或正在导入的内容，再启动听写。');
+      return;
+    }
+    const phase = audioRecorder.snapshot().phase;
+    if (phase !== 'idle' && phase !== 'failed') {
+      setError('请先处理当前原声录音，再启动听写。');
+      return;
+    }
+    setDictating(true);
+  }, [audioRecorder, busy, clipboardBusy, dictating, preparingPreSendCurrent]);
+  useEffect(() => {
+    if (!visible || !workspaceActive || nowDrawer || memberPanel !== null || timelineMode !== 'browse') return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.repeat || isComposingKey(event)) return;
+      const editor = editorRef.current;
+      if (!editor || editor.element?.getAttribute('aria-disabled') === 'true') return;
+      const targetIsComposer = event.target === document || event.target === document.body || event.target === window
+        || event.target === editor.element;
+      if (targetIsComposer && matchesBetaKeyChord(event, keyboardShortcuts.voiceDictation)) {
+        if (betaShortcutBlocked(event, { ignoreDefaultPrevented: true })) return;
+        event.preventDefault();
+        event.stopPropagation();
+        toggleDictation();
+        return;
+      }
+      if (dictating || betaShortcutBlocked(event)) return;
+      if (event.key === 'Escape' && quickStart && event.target instanceof Element
+          && event.target.closest('[aria-label="快速启动时间块"]')) {
+        event.preventDefault();
+        setQuickStart(false);
+        editor.focus({ preventScroll: true });
+        return;
+      }
+      const idle = (event.target === document || event.target === document.body || event.target === window)
+        && (!document.activeElement || document.activeElement === document.body);
+      if ((idle || event.target === editor.element) && matchesBetaKeyChord(event, keyboardShortcuts.quickTimer) && focus) {
+        event.preventDefault();
+        const snapshot = focus.snapshot();
+        if (snapshot.error || !snapshot.remote || snapshot.remote.active) openTimer();
+        else setQuickStart(true);
+        return;
+      }
+      if (quickStart || event.altKey || event.metaKey) return;
+      if (keyboardShortcuts.focusComposerWithEnter && idle && event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        editor.focus({ preventScroll: true });
+      } else if (idle && !event.ctrlKey && !event.getModifierState('AltGraph')
+          && /^[^\s\p{Cc}\p{Cs}]$/u.test(event.key) && document.getSelection()?.isCollapsed !== false) {
+        if (editor.insertAtCaret(event.key)) event.preventDefault();
+      }
+    }
+    document.addEventListener('keydown', shortcut);
+    return () => document.removeEventListener('keydown', shortcut);
+  }, [visible, workspaceActive, nowDrawer, memberPanel, dictating, timelineMode, quickStart, focus, keyboardShortcuts, toggleDictation]);
   const captureStatus = drafts.persistenceState === 'failed' || pending.some(item => item.state !== 'pending') ? 'error' : clipboardBusy || drafts.persistenceState === 'pending' || pending.length || preparingPreSendCurrent ? 'pending' : currentCommitted ? 'committed' : hasDraftContent ? 'draft' : 'idle';
   const journalIdleHint = captureStatus === 'idle' && !latestConfirmation && !pending.length
     && !preparingPreSendCurrent && !clipboardBusy && drafts.persistenceState !== 'failed' && !hasDraftContent;
@@ -1443,6 +1467,14 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       showMentions={memberTab === '提到我'}
       api={client.members} device={deviceId} directory={membership.directory} error={membership.error}
       selected={memberPanel || undefined} deviceLabel={deviceNames.label} onClose={() => setMemberPanel(null)}
+      onDismissFocus={memberTab === '提到我' ? () => {
+        const editor = editorRef.current;
+        const element = editor?.element;
+        if (!alive.current || !editor || !element?.isConnected || document.hidden || element.closest('[hidden], [inert]')) return;
+        const active = element.ownerDocument.activeElement;
+        if (active && active !== element.ownerDocument.body && !active.closest('.beta-now-menu')) return;
+        editor.focus({ preventScroll: true });
+      } : undefined}
       busyDraft={identitySwitchBlocked}
       onRefresh={() => { membership.refresh(); setRevision(value => value + 1); }}
       onLocate={eventId => { setMemberPanel(null); void openMessageReference({ profileId, eventId }); }}/>}
@@ -1525,14 +1557,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
         }
       }}
       onCaptureEditorSelection={captureEditorSelection}
-      onDictate={() => {
-        setTrigger(null);
-        if (dictating) { dictationRef.current?.stop(); return; }
-        if (preparingPreSendCurrent || clipboardBusy || busy) { setError('请先处理预发送或正在导入的内容，再启动听写。'); return; }
-        const phase = audioRecorder.snapshot().phase;
-        if (phase !== 'idle' && phase !== 'failed') { setError('请先处理当前原声录音，再启动听写。'); return; }
-        setDictating(true);
-      }}
+      onDictate={toggleDictation}
       sendDisabled={((!draft?.text.trim() && !draft?.files?.length) && !canQueueClipboardPreSend) || busy || (clipboardBusy&&!canQueueClipboardPreSend) || !!preparingPreSendCurrent || !!drafts.persistenceError}
       beforeControls={<>
       {trigger && visible && !dictating && <BetaReferencePicker profile={profileId} device={deviceId} client={client}

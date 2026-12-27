@@ -223,7 +223,7 @@ function AddressLookup({ controller, publicName, sending, onSend }: DiscoveryPro
   return <form className="peer-group" data-testid="beta-greet-address" onSubmit={event => { event.preventDefault(); void lookup(); }}>
     <label className="peer-form-label">
       <span>按地址查找设备</span>
-      <Input value={address} maxLength={64} placeholder="设备 IP:端口，如 10.137.0.2:43344"
+      <Input value={address} maxLength={64} placeholder="设备 IP:端口，如 10.114.0.2:43344"
         onChange={event => {
           revision.current++;
           setAddress(event.target.value);
@@ -308,7 +308,7 @@ function ScanResults({ scan, props }: { scan: BetaNetworkScan; props: DiscoveryP
     </>}
     {complete && !scan.cancelled && scan.discovered === 0 && <p>{scan.attempted === 0 && scan.skipped > 0
       ? `所选范围没有可探测的其他主机（已跳过 ${scan.skipped}）。`
-      : '没有发现开放端口。'}可勾选其他范围或手动填写 CIDR（例如 EasyTier 的 10.137.0.0/24）。</p>}
+      : '没有发现开放端口。'}可勾选其他范围或手动填写 CIDR（例如 EasyTier 的 10.114.0.0/24）。</p>}
   </div>;
 }
 
@@ -355,7 +355,7 @@ export function PeerDiscovery(props: DiscoveryProps) {
         <summary>不可用范围（{unavailable.length}）</summary>
         {unavailable.map(item => <p key={item.scope_id}>{item.interface_name} · {SCOPE_REASON[scopeReason(item.reason)] ?? '未识别的范围限制'}</p>)}
       </details>}
-      <Input aria-label="手动扫描范围" maxLength={64} placeholder="手动 CIDR，如 10.137.0.0/24"
+      <Input aria-label="手动扫描范围" maxLength={64} placeholder="手动 CIDR，如 10.114.0.0/24"
         value={scan.manualCidr} onChange={event => scan.setManualCidr(event.target.value)}/>
       {networkEnabledError && <>
         <p role={networkEnabled === null ? 'alert' : 'status'}>设备同步状态读取失败{networkEnabled === null ? '' : `；以下保留上次确认值：${networkEnabled ? '已开启' : '已关闭'}`}（{networkEnabledError}）。</p>
@@ -374,7 +374,7 @@ export function PeerDiscovery(props: DiscoveryProps) {
       </div>
       {scan.error && <>
         <p role="alert" className="text-destructive">{scan.error}</p>
-        <p>可重新扫描、勾选其他范围或手动填写 CIDR（例如 EasyTier 的 10.137.0.0/24）。</p>
+        <p>可重新扫描、勾选其他范围或手动填写 CIDR（例如 EasyTier 的 10.114.0.0/24）。</p>
       </>}
       {scan.scan && <ScanResults key={`results-${scan.scan.scan_id}`} scan={scan.scan} props={props}/>}
       {(scan.scan || scan.error || scan.scopesError || networkEnabledError) && <BetaDiagnosticCopy key={`diagnostic-${scan.scan?.scan_id ?? 'scope'}`}

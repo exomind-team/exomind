@@ -119,7 +119,8 @@ fn schema_two_to_current_backup_restores_original_bytes_references_identity_and_
     let main = root.path().join("beta-core.sqlite3");
     let database = Connection::open(&main).unwrap();
     database
-        .execute_batch(include_str!("fixtures/schema2-fixed-block.sql"))
+        // Rust source strings use LF. Preserve the original trigger bytes even on CRLF checkouts.
+        .execute_batch(&include_str!("fixtures/schema2-fixed-block.sql").replace("\r\n", "\n"))
         .unwrap();
     database.pragma_update(None, "journal_mode", "WAL").unwrap();
     database

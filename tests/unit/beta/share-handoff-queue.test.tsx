@@ -53,6 +53,85 @@ describe('BetaShareHandoffQueue',()=>{
     expect(onIncoming).toHaveBeenCalledWith(pending.handoff_id);
   });
 
+  it('reconciles an Android receipt committed while the native subscription is opening', async () => {
+    let complete!: (stop: () => void) => void;
+    const opening = new Promise<() => void>(resolve => { complete = resolve; });
+    const list = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([pending]);
+    const client: BetaShareHandoffsClient = {
+      list, get: vi.fn(), bindProfile: vi.fn(), acknowledgeText: vi.fn(), acknowledgeItem: vi.fn(),
+      discard: vi.fn(), cancel: vi.fn(), onAvailable: () => opening,
+    };
+    const incoming = vi.fn(), stop = vi.fn();
+    const view = render(<Probe client={client} onIncoming={incoming}/>);
+    await waitFor(() => expect(list).toHaveBeenCalledOnce());
+    expect(screen.getByText('0')).toBeInTheDocument();
+    await act(async () => { complete(stop); });
+    expect(screen.getByText('1')).toBeInTheDocument();
+    expect(incoming).toHaveBeenCalledExactlyOnceWith(pending.handoff_id);
+    expect(client.acknowledgeText).not.toHaveBeenCalled();
+    view.unmount();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes a receiving card on completion without reopening or consuming a duplicate notification', async () => {
+    let notify!: (id: string) => void;
+    const list = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...pending, state: 'receiving' }])
+      .mockResolvedValue([pending]);
+    const client: BetaShareHandoffsClient = {
+      list, get: vi.fn(), bindProfile: vi.fn(), acknowledgeText: vi.fn(), acknowledgeItem: vi.fn(),
+      discard: vi.fn(), cancel: vi.fn(), onAvailable: async handler => { notify = handler; return vi.fn(); },
+    };
+    const incoming = vi.fn();
+    render(<Probe client={client} onIncoming={incoming}/>);
+    await waitFor(() => expect(list).toHaveBeenCalledOnce());
+    await act(async () => { notify(pending.handoff_id); });
+    expect(screen.getByText('1')).toBeInTheDocument();
+    await act(async () => { notify(pending.handoff_id); });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(incoming).toHaveBeenCalledExactlyOnceWith(pending.handoff_id);
+    expect(client.acknowledgeText).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late refresh requested by an import from the previous profile', async () => {
+    const list = vi.fn(async (id?: string) => id === 'profile-a' ? [pending] : []);
+    const client: BetaShareHandoffsClient = {
+      list, get: vi.fn(), bindProfile: vi.fn(), acknowledgeText: vi.fn(), acknowledgeItem: vi.fn(),
+      discard: vi.fn(), cancel: vi.fn(), onAvailable: async () => vi.fn(),
+    };
+    const incoming = vi.fn();
+    let refreshA!: () => Promise<void>;
+    function Importer({ profileId }: { profileId: string }) {
+      const queue = useBetaShareHandoffQueue(client, profileId, incoming);
+      if (profileId === 'profile-a') refreshA = queue.refresh;
+      return null;
+    }
+    const view = render(<Importer profileId="profile-a"/>);
+    await waitFor(() => expect(incoming).toHaveBeenCalledOnce());
+    view.rerender(<Importer profileId="profile-b"/>);
+    await waitFor(() => expect(list).toHaveBeenCalledWith('profile-b'));
+    await act(async () => { await refreshA(); });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(incoming).toHaveBeenCalledOnce();
+  });
+
+  it('hides the previous profile while the next read is pending or fails', async () => {
+    let fail!: (error: Error) => void;
+    const next = new Promise<never>((_, reject) => { fail = reject; });
+    const list = vi.fn().mockResolvedValueOnce([{ ...pending, bound_profile_id: 'profile-a' }]).mockReturnValueOnce(next);
+    const client: BetaShareHandoffsClient = {
+      list, get: vi.fn(), bindProfile: vi.fn(), acknowledgeText: vi.fn(), acknowledgeItem: vi.fn(),
+      discard: vi.fn(), cancel: vi.fn(), onAvailable: async () => vi.fn(),
+    };
+    const incoming = vi.fn(), view = render(<Probe client={client} onIncoming={incoming}/>);
+    await screen.findByText('1');
+    view.rerender(<Probe client={client} onIncoming={incoming} profileId="profile-b"/>);
+    await waitFor(() => expect(list).toHaveBeenCalledWith('profile-b'));
+    expect(screen.getByText('0')).toBeInTheDocument();
+    await act(async () => { fail(new Error('read failed')); });
+    expect(screen.getByText('0')).toBeInTheDocument();
+    expect(incoming).toHaveBeenCalledOnce();
+  });
+
   it('refreshes within the selected profile scope after a profile change',async()=>{
     const client:BetaShareHandoffsClient={
       list:vi.fn(async(profileId?:string)=>profileId==='profile-a'?[pending]:[{...pending,handoff_id:'foreign-a',bound_profile_id:'profile-a',profile_match:false,text_state:'none' as const,text_preview:null,items:[]}]),

@@ -53,6 +53,9 @@ impl Block {
 pub(super) struct State {
     pub heads: Vec<EventId>,
     pub active: Option<TimeblockId>,
+    // Pre-change caches can have valid heads but a different active branch.
+    #[serde(default)]
+    pub effective_order: bool,
     pub blocks: BTreeMap<String, Block>,
     pub last_boundary: i64,
 }
@@ -61,6 +64,7 @@ impl Default for State {
         Self {
             heads: vec![],
             active: None,
+            effective_order: true,
             blocks: BTreeMap::new(),
             last_boundary: 0,
         }
@@ -392,8 +396,15 @@ pub(super) fn ordered(
         if !identifiers.insert(node.event_id) {
             return Err(CoreError::InvalidTimeblockHistory);
         }
+        // Only ready nodes compete. Replay older concurrent runs before newer ones
+        // so interval boundaries and active state agree, even after feedback.
+        // Parents still win over any tie break (including a clock rollback).
         remaining.insert(
-            (node.device_id.to_string(), node.event_id.to_string()),
+            (
+                node.effective_at_ms,
+                node.device_id.to_string(),
+                node.event_id.to_string(),
+            ),
             node.clone(),
         );
     }

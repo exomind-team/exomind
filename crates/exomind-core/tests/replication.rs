@@ -455,6 +455,331 @@ fn guessed_same_profile_private_stage_cannot_be_published_by_import() {
 }
 
 #[test]
+fn delayed_cross_origin_timeblock_import_converges_after_duplicate_replay_and_reopen() {
+    let a_root = tempfile::tempdir().unwrap();
+    let b_root = tempfile::tempdir().unwrap();
+    let receiver_root = tempfile::tempdir().unwrap();
+    let reverse_root = tempfile::tempdir().unwrap();
+    let a = Core::open(a_root.path()).unwrap();
+    let b = Core::open(b_root.path()).unwrap();
+    let receiver = Core::open(receiver_root.path()).unwrap();
+    let reverse = Core::open(reverse_root.path()).unwrap();
+    let profile = ProfileId::new();
+    for core in [&a, &b, &receiver, &reverse] {
+        core.provision_profile(profile, "synthetic conflict profile")
+            .unwrap();
+    }
+    let a_block = TimeblockId::new();
+    let b_block = TimeblockId::new();
+    for (core, block, at, name) in [
+        (&a, a_block, 1000_i64, "stale desktop block"),
+        (&b, b_block, 5000_i64, "current phone block"),
+    ] {
+        let human = core.local_human(profile).unwrap();
+        let stamp = core
+            .trusted_clock_stamp(Uuid::from_u128(17), at, at as u64)
+            .unwrap();
+        let command = TimeblockCommand {
+            command_id: CommandId::new(),
+            event_id: EventId::new(),
+            profile_id: profile,
+            expected_revision: core
+                .timeblock_snapshot(&human, profile, &stamp)
+                .unwrap()
+                .revision,
+            action: TimeblockAction::Start {
+                block_id: block,
+                name: name.into(),
+                note: String::new(),
+                timer: TimerSpec::CountUp,
+            },
+        };
+        core.apply_timeblock(&human, &command, &stamp).unwrap();
+    }
+    let a_page = page(&a, profile);
+    let b_page = page(&b, profile);
+    let receiver_a = peer(&receiver, profile, &a);
+    let receiver_b = peer(&receiver, profile, &b);
+    receiver.import_origin_page(&receiver_a, &a_page).unwrap();
+    receiver.import_origin_page(&receiver_a, &a_page).unwrap();
+    assert_eq!(
+        receiver
+            .timeblock_nodes(
+                &receiver.local_human(profile).unwrap(),
+                profile,
+                &EventQuery::default()
+            )
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    receiver.import_origin_page(&receiver_b, &b_page).unwrap();
+    let now = receiver
+        .trusted_clock_stamp(Uuid::from_u128(18), 6000, 6000)
+        .unwrap();
+    let snapshot = receiver
+        .timeblock_snapshot(&receiver.local_human(profile).unwrap(), profile, &now)
+        .unwrap();
+    assert_eq!(
+        snapshot.active.as_ref().map(|active| active.block_id),
+        Some(b_block)
+    );
+    let snapshot_value = serde_json::to_value(&snapshot).unwrap();
+    drop(receiver);
+    let reopened = Core::open(receiver_root.path()).unwrap();
+    let reopened_snapshot = reopened
+        .timeblock_snapshot(
+            &reopened.local_human(profile).unwrap(),
+            profile,
+            &reopened
+                .trusted_clock_stamp(Uuid::from_u128(18), 6000, 6000)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&reopened_snapshot).unwrap(),
+        snapshot_value
+    );
+
+    let reverse_a = peer(&reverse, profile, &a);
+    let reverse_b = peer(&reverse, profile, &b);
+    reverse.import_origin_page(&reverse_b, &b_page).unwrap();
+    reverse.import_origin_page(&reverse_a, &a_page).unwrap();
+    let reverse_snapshot = reverse
+        .timeblock_snapshot(
+            &reverse.local_human(profile).unwrap(),
+            profile,
+            &reverse
+                .trusted_clock_stamp(Uuid::from_u128(18), 6000, 6000)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&reverse_snapshot).unwrap(),
+        snapshot_value
+    );
+}
+
+#[test]
+fn late_feedback_from_an_older_concurrent_branch_stays_with_its_block() {
+    let a_root = tempfile::tempdir().unwrap();
+    let b_root = tempfile::tempdir().unwrap();
+    let receiver_root = tempfile::tempdir().unwrap();
+    let a = Core::open(a_root.path()).unwrap();
+    let b = Core::open(b_root.path()).unwrap();
+    let receiver = Core::open(receiver_root.path()).unwrap();
+    let profile = ProfileId::new();
+    for core in [&a, &b, &receiver] {
+        core.provision_profile(profile, "feedback ownership")
+            .unwrap();
+    }
+    let apply = |core: &Core, action: TimeblockAction, at: i64| {
+        let human = core.local_human(profile).unwrap();
+        let stamp = core
+            .trusted_clock_stamp(Uuid::from_u128(19), at, at as u64)
+            .unwrap();
+        let command = TimeblockCommand {
+            command_id: CommandId::new(),
+            event_id: EventId::new(),
+            profile_id: profile,
+            expected_revision: core
+                .timeblock_snapshot(&human, profile, &stamp)
+                .unwrap()
+                .revision,
+            action,
+        };
+        core.apply_timeblock(&human, &command, &stamp).unwrap();
+    };
+    let old_block = TimeblockId::new();
+    let current_block = TimeblockId::new();
+    apply(
+        &a,
+        TimeblockAction::Start {
+            block_id: old_block,
+            name: "old branch".into(),
+            note: String::new(),
+            timer: TimerSpec::CountUp,
+        },
+        1000,
+    );
+    apply(
+        &a,
+        TimeblockAction::EndAction {
+            block_id: old_block,
+        },
+        2000,
+    );
+    apply(
+        &a,
+        TimeblockAction::SubmitFeedback {
+            block_id: old_block,
+            feedback: FeedbackInput::Text {
+                text: "old done".into(),
+            },
+        },
+        2500,
+    );
+    apply(
+        &b,
+        TimeblockAction::Start {
+            block_id: current_block,
+            name: "current branch".into(),
+            note: String::new(),
+            timer: TimerSpec::CountUp,
+        },
+        5000,
+    );
+    let a_page = page(&a, profile);
+    let b_page = page(&b, profile);
+    receiver
+        .import_origin_page(&peer(&receiver, profile, &b), &b_page)
+        .unwrap();
+    receiver
+        .import_origin_page(&peer(&receiver, profile, &a), &a_page)
+        .unwrap();
+    let snapshot = receiver
+        .timeblock_snapshot(
+            &receiver.local_human(profile).unwrap(),
+            profile,
+            &receiver
+                .trusted_clock_stamp(Uuid::from_u128(20), 6000, 6000)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        snapshot.active.as_ref().map(|active| active.block_id),
+        Some(current_block)
+    );
+    assert!(snapshot.pending_feedback.is_empty());
+}
+
+#[test]
+fn delayed_older_start_does_not_resurrect_after_newer_branch_completed() {
+    let a_root = tempfile::tempdir().unwrap();
+    let b_root = tempfile::tempdir().unwrap();
+    let receiver_root = tempfile::tempdir().unwrap();
+    let a = Core::open(a_root.path()).unwrap();
+    let b = Core::open(b_root.path()).unwrap();
+    let receiver = Core::open(receiver_root.path()).unwrap();
+    let profile = ProfileId::new();
+    for core in [&a, &b, &receiver] {
+        core.provision_profile(profile, "completed newer branch")
+            .unwrap();
+    }
+    let (old, newer) = if a.device_id().to_string() > b.device_id().to_string() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let old_block = TimeblockId::new();
+    let newer_block = TimeblockId::new();
+    let apply = |core: &Core, action: TimeblockAction, at: i64| {
+        let human = core.local_human(profile).unwrap();
+        let stamp = core
+            .trusted_clock_stamp(Uuid::from_u128(21), at, at as u64)
+            .unwrap();
+        let command = TimeblockCommand {
+            command_id: CommandId::new(),
+            event_id: EventId::new(),
+            profile_id: profile,
+            expected_revision: core
+                .timeblock_snapshot(&human, profile, &stamp)
+                .unwrap()
+                .revision,
+            action,
+        };
+        core.apply_timeblock(&human, &command, &stamp).unwrap();
+    };
+    apply(
+        &old,
+        TimeblockAction::Start {
+            block_id: old_block,
+            name: "older".into(),
+            note: String::new(),
+            timer: TimerSpec::CountUp,
+        },
+        1000,
+    );
+    apply(
+        &newer,
+        TimeblockAction::Start {
+            block_id: newer_block,
+            name: "newer".into(),
+            note: String::new(),
+            timer: TimerSpec::CountUp,
+        },
+        5000,
+    );
+    apply(
+        &newer,
+        TimeblockAction::EndAction {
+            block_id: newer_block,
+        },
+        6000,
+    );
+    apply(
+        &newer,
+        TimeblockAction::SubmitFeedback {
+            block_id: newer_block,
+            feedback: FeedbackInput::Text {
+                text: "finished".into(),
+            },
+        },
+        6500,
+    );
+    receiver
+        .import_origin_page(&peer(&receiver, profile, &newer), &page(&newer, profile))
+        .unwrap();
+    receiver
+        .import_origin_page(&peer(&receiver, profile, &old), &page(&old, profile))
+        .unwrap();
+    let snapshot = receiver
+        .timeblock_snapshot(
+            &receiver.local_human(profile).unwrap(),
+            profile,
+            &receiver
+                .trusted_clock_stamp(Uuid::from_u128(22), 7000, 7000)
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(snapshot.active.is_none());
+    assert!(snapshot.pending_feedback.is_empty());
+
+    let c_root = tempfile::tempdir().unwrap();
+    let c = Core::open(c_root.path()).unwrap();
+    c.provision_profile(profile, "completed newer branch")
+        .unwrap();
+    let next_block = TimeblockId::new();
+    apply(
+        &c,
+        TimeblockAction::Start {
+            block_id: next_block,
+            name: "newest".into(),
+            note: String::new(),
+            timer: TimerSpec::CountUp,
+        },
+        8000,
+    );
+    receiver
+        .import_origin_page(&peer(&receiver, profile, &c), &page(&c, profile))
+        .unwrap();
+    let next_snapshot = receiver
+        .timeblock_snapshot(
+            &receiver.local_human(profile).unwrap(),
+            profile,
+            &receiver
+                .trusted_clock_stamp(Uuid::from_u128(22), 9000, 9000)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        next_snapshot.active.as_ref().map(|active| active.block_id),
+        Some(next_block)
+    );
+}
+
+#[test]
 fn typed_import_rebuilds_current_but_never_takes_the_remote_scheduler() {
     let (_a, _b, source, destination, p) = pair();
     let human = source.local_human(p).unwrap();

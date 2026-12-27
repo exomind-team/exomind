@@ -11,7 +11,7 @@ import { useFeedbackRequest, type BetaFocusFeedbackRequest } from './feedback-re
 import { BetaFeedbackRecovery, feedbackOperation } from './BetaFeedbackRecovery';
 import { ChevronDown, RefreshCw, Target } from 'lucide-react';
 import { FieldSelect } from '@/components/ui/field-select';
-import { matchesBetaKeyChord, useBetaKeyboardShortcuts } from './keyboard-shortcuts';
+import { betaShortcutBlocked, matchesBetaKeyChord, useBetaKeyboardShortcuts } from './keyboard-shortcuts';
 
 const message=(error:unknown)=>error&&typeof error==='object'&&'message'in error?String(error.message):'时间块操作尚未确认，请查证后重试';
 type Panel={kind:'start'}|{kind:'rotate';from:string;name:string}|null;
@@ -73,14 +73,14 @@ export function BetaFocusTimer({controller,client,profileId,onCommitted,handoffT
       // This handler runs in capture phase so the browser's Alt/Ctrl defaults
       // cannot consume an owned app shortcut before the command is matched.
       if(event.repeat||isComposingKey(event))return;
-      if(Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]')).some(panel=>!panel.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]')))return;
       const active=controller.snapshot().remote?.active;
       if(!active)return;
-      if(matchesBetaKeyChord(event,keyboardShortcuts.pauseTimer)){
-        event.preventDefault();event.stopPropagation();
+      const pause=matchesBetaKeyChord(event,keyboardShortcuts.pauseTimer);
+      if((!pause&&!matchesBetaKeyChord(event,keyboardShortcuts.endTimer))||betaShortcutBlocked(event))return;
+      event.preventDefault();event.stopPropagation();
+      if(pause){
         void run(()=>controller.control(active.phase==='paused'?'resume':'pause',active.block_id));
-      }else if(matchesBetaKeyChord(event,keyboardShortcuts.endTimer)){
-        event.preventDefault();event.stopPropagation();
+      }else{
         if(active.phase==='feedback_pending')setFeedback({id:active.block_id,kind:'submit'});
         else void run(()=>controller.control('end_action',active.block_id),()=>setFeedback({id:active.block_id,kind:'submit'}));
       }

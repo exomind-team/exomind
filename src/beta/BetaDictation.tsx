@@ -4,8 +4,8 @@ import { Button } from '@/components/ui/button';
 import { betaUuid } from './initialization';
 import { providerFor, type DictationAdapter, type DictationSession, type DictationUpdate } from './dictation';
 import {
-  approveDictation, dictationApproved, dictationLabels, dictationProblems, logDictation, observeDictationSettings,
-  readDictationSettings, type DictationMode, type DictationSettings,
+  approveDictation, dictationApproved, dictationLabels, dictationProblems, formatDictationTranscript, logDictation,
+  observeDictationSettings, readDictationSettings, type DictationMode, type DictationSettings,
 } from './dictation-settings';
 import './beta-dictation.css';
 
@@ -53,6 +53,14 @@ export const BetaDictation = forwardRef<BetaDictationHandle, Props>(function Bet
     : { phase: approved ? 'preparing' : 'consent' });
   const [seconds, setSeconds] = useState(0);
   const [edited, setEdited] = useState('');
+  const [windowsTyping, setWindowsTyping] = useState(false);
+  const typingField = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const input = typingField.current;
+    if (!windowsTyping || !input) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, [windowsTyping]);
   const [insertError, setInsertError] = useState(false);
   const [logError, setLogError] = useState(false);
   const [inserting, setInserting] = useState(false);
@@ -85,6 +93,7 @@ export const BetaDictation = forwardRef<BetaDictationHandle, Props>(function Bet
   function insert(text: string) {
     if (inserted.current || !text.trim()) return;
     inserted.current = true;
+    const committed = settings ? formatDictationTranscript(text, settings.transcriptTemplate) : text;
     latest.current.onPreview?.('');
     const recover = () => {
       if (!mounted.current) return;
@@ -95,7 +104,7 @@ export const BetaDictation = forwardRef<BetaDictationHandle, Props>(function Bet
       setView({ phase: 'result', text });
     };
     try {
-      const result = latest.current.onInsert(text);
+      const result = latest.current.onInsert(committed);
       if (result) {
         setInserting(true);
         void result.then(() => { if (mounted.current) close(); }, recover);
@@ -242,6 +251,8 @@ export const BetaDictation = forwardRef<BetaDictationHandle, Props>(function Bet
     return () => clearInterval(interval);
   }, [running, settings]);
 
+  const windowsNetworkError = view.phase === 'failed' && view.code === 'network'
+    && mode === 'system' && /Windows/i.test(navigator.userAgent);
   const level = view.phase === 'listening' && view.level !== undefined ? Math.round(view.level * 100) : null;
   return <section aria-label="语音转文字" className="beta-dictation beta-voice-bar" onKeyDown={event => {
     if (event.key === 'Escape' && !inserting) { event.preventDefault(); event.stopPropagation(); close(); }
@@ -262,12 +273,17 @@ export const BetaDictation = forwardRef<BetaDictationHandle, Props>(function Bet
     </div>}
     {view.phase === 'failed' && <div role="alert">
       {preserved.current && <strong>识别已中断，已保留部分文字。 </strong>}
-      {Object.prototype.hasOwnProperty.call(dictationProblems, view.code) ? dictationProblems[view.code] : dictationProblems.interrupted}
+      {windowsNetworkError
+        ? props.desktop
+          ? '内置语音识别服务报告网络错误。可关闭悬浮窗，在原窗口按 Win + H 使用 Windows 语音键入。'
+          : '内置语音识别服务报告网络错误。可重试，或改用 Windows 语音键入（Win + H）。'
+        : Object.prototype.hasOwnProperty.call(dictationProblems, view.code) ? dictationProblems[view.code] : dictationProblems.interrupted}
     </div>}
     {(props.desktop || !props.onPreview) && view.phase !== 'consent' && view.phase !== 'result'
       && preserved.current && <p className="beta-voice-text">{preserved.current}</p>}
+    {windowsTyping && <p role="status">在下方文本框按 Win + H 开始语音键入。Windows 可能联网处理语音，完成后请核对文字。</p>}
     {view.phase === 'result' && <label className="grid gap-1">听写文字
-      <textarea className="beta-voice-text border" maxLength={8000} rows={2} value={edited}
+      <textarea ref={typingField} className="beta-voice-text border" maxLength={8000} rows={2} value={edited}
         readOnly={props.desktop} onChange={event => setEdited(event.target.value)}/>
     </label>}
     {insertError && <p role="alert">{props.desktop ? '目标窗口已变化或无法插入，请核对原窗口，或复制文字。' : '未能加入草稿，请保留或复制文字，再重试。'}</p>}
@@ -279,6 +295,11 @@ export const BetaDictation = forwardRef<BetaDictationHandle, Props>(function Bet
       {view.phase === 'consent' && <Button type="button" size="sm" onClick={authorize}>开启</Button>}
       {view.phase === 'failed' && (view.code === 'offline_unavailable' || view.code === 'offline_language') && mode === 'device' &&
         <Button type="button" size="sm" variant="outline" onClick={() => retry('system')}>本次改用系统服务</Button>}
+      {windowsNetworkError && !props.desktop && <Button type="button" size="sm" variant="outline" onClick={() => {
+        setEdited(preserved.current);
+        setWindowsTyping(true);
+        setView({ phase: 'result', text: preserved.current });
+      }}>改用 Windows 语音键入</Button>}
       {view.phase === 'failed' && settings &&
         <Button type="button" size="sm" variant="outline" onClick={() => retry(mode)}><RotateCcw size={14}/>重新听写</Button>}
       {view.phase === 'failed' && preserved.current &&

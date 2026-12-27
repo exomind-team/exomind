@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-notifications"
+description = "Subscribe and unsubscribe to Android share handoff notifications."
+commands.allow = ["register_listener", "remove_listener"]

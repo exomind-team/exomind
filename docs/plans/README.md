@@ -6,6 +6,8 @@
 
 [多身份、消息通知与自动化接入路线图](2026-12-25-identity-notification-roadmap.md) · 多身份、创建者、Host 托管自动化身份、事件消息通知与系统通知的分阶段路线。
 
+[0.6 日用问题与设备验收清单](2026-12-24-beta-daily-follow-up.md) · 按编号追踪前台分享、快速启动、回复与引用、编辑体验和 β54 设备验证。
+
 [日用输入、档案位置与空间管理路线图](2026-12-18-beta-daily-input-storage.md) · 记录已确认的产品方向与待验证实验，不改变同步 P0 的顺序。
 
 [β53 Android 相册与剪贴板预发送交接](../development/beta53-android-picker-and-clipboard-queue.md) · 已完成的系统 Intent 根因、事务状态机和分层验证证据。
