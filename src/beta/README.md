@@ -69,8 +69,9 @@ Alpha 组件承担呈现，复用视觉资产不意味着继承旧 Runtime 的�
 | 多端时间块与历史 | Host `peers/`、Core replication | [多来源复制合同](../../docs/development/beta-multiorigin-sync.md)，真实 TLS/来源/ACK/重启案例 |
 | 发现设备与配对恢复 | Host 的候选缓存与成员状态机、Native peers IPC、`PeerPairingWorkspace`、`PeerDiscovery` | [发现与配对操作](../../docs/development/beta-nearby-discovery.md) · [页面回归](../../tests/unit/beta/peers-page.test.tsx) |
 | 同步总览与控制 | `BetaPeersPage`、`usePeerController`、`peer-observation`、`PeerInspector`，Host 的 `sync_control` | [β42 设计与验收](../../docs/plans/2026-12-13-beta42-sync.md) · [界面门禁](../../scripts/dev/beta-peer-design.mjs) |
+| 桌面重复启动与身份交接 | `beta_single_instance.rs`、`beta_window_sessions/`、`window-session.tsx`、`BetaWindowLogin` 和 Host `members/window.rs` | [首窗恢复、等待和替换](../../docs/development/beta-native-workspace.md#桌面窗口登录与交接) · [署名和幂等边界](../../docs/development/beta-member-access.md#桌面选择身份与多处使用) |
 | Android 冷启动 | `BetaNativeStartup` 先等本轮可见状态下的 `beta_native_ready === true`，再挂载工作区与系统栏偏好 | [慢启动、前后台切换与迟到回包](../../tests/unit/beta/native-startup.test.tsx) · [候选与修订区别](../../docs/development/beta55-reminders-and-startup.md) |
-| 提前、定时与到点 | `reminder-rules.ts` 负责规则和试算，`foreground-reminders.tsx` 消费可见工作区快照，`beta_native_deadlines.rs` 另管原生到点 | [工作区级测试](../../tests/unit/beta/foreground-reminders.test.tsx) · [规则与平台边界](../../docs/architecture/beta-reminder-boundaries.md) |
+| 提前、定时与到点 | `reminder-rules.ts` 负责规则与试算，`foreground-reminders.tsx` 观察主工作区，`reminder-history.ts` 和 `reminder-trace.ts` 分存结果与诊断。`beta_native_deadlines.rs` 另管原生到点 | [工作区级测试](../../tests/unit/beta/foreground-reminders.test.tsx) · [前台诊断](../../docs/architecture/beta-reminder-boundaries.md#前台提醒与本机诊断) |
 | 回顾原件与外发同意 | Host summary/material/provider、本机 sidecar、手动压缩及任务确认 UI | [选件与本机外发合同](../../docs/development/beta-summary-originals.md)；源码已接通，旧候选不含此能力 |
 | 浮窗与共享草稿 | `native_workspace.rs`、`beta_overlay.rs`、`overlay/` | Host `tests/native_workspace.rs`、`main-workspace-client`、`presentation-independence` |
 | 原件准备/获取/导出 | `drafts.ts`、Host sources/peers、Native originals/export | 字节/hash、取消/代际、搜索离场、系统打开分别验证 |

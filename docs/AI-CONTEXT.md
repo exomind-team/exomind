@@ -1,10 +1,21 @@
 # ExoMind 0.6 · 版本与维护入口
 
-候选核对日期为 2026-12-26。公开分发记录以 GitHub Releases 实际状态为准。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
+候选核对日期为 2026-12-28。公开分发记录以 GitHub Releases 实际状态为准。首次开发从[快速上手](development/quickstart.md)进入，按功能查资料使用[文档导航](README.md)。
 
 ## 当前阶段
 
-**β55 仍是当前锁定候选**。候选锁仍指向应用源码 `f6edb5787d9a6a2b4e1174dc40447deaeda9d742`、锁提交 `bef2e07fde17c81c0d1f41b73be87ad4143b4346`、版本 `0.6.0-beta55`、Android versionCode `6055`；历史构建与源码合同结果不变。其后已推送的最新源码为 `8530134e8c6acd9c3af81cdae0f39a88d7737467`，通过[显式最新源码验证构建](https://github.com/exomind-team/exomind/actions/runs/51942323000)取得同一 β55 身份的内部 EXE/APK，不能把它写成 β56 或公开发行。该构建的[源码合同](https://github.com/exomind-team/exomind/actions/runs/51940952011)中 `source-contracts` 成功，但 macOS peer-recovery 被取消，整体 run 仍为 failure。最新修订、制品哈希和现场测试边界见[β55 交接与复测](development/beta55-reminders-and-startup.md) · [后续跨平台提醒设计](architecture/beta-reminder-boundaries.md)。
+**锁定候选为 `0.6.0-beta56`。** Windows 多窗口与前台提醒诊断属于后续开发，不包含在原候选中。
+
+### β56 构建与公开预览
+
+| 核对对象 | 可复查的证据 |
+|---|---|
+| β56 应用源码 | [26360c1b](https://github.com/exomind-team/exomind/commit/26360c1bcb1925b2a30b08f4aacbd0c48c023053) 的 [Beta 配置](https://github.com/exomind-team/exomind/blob/26360c1bcb1925b2a30b08f4aacbd0c48c023053/src-tauri/tauri.beta.conf.json)声明 `0.6.0-beta56`、Android `versionCode=6056`。行为与实测范围见[β56 交接](development/beta56-validation-and-handoff.md#从用户操作找到对应版本) |
+| 构建请求 | [af87fcd4](https://github.com/exomind-team/exomind/commit/af87fcd42aa457183822613d7c7a64b9a2e8d3fd) 更新[候选锁](../.github/beta-build-candidate.json)。`source_ref` 与 `expected_sha` 均为 `26360c1bcb1925b2a30b08f4aacbd0c48c023053` |
+| 验证结果 | [Beta Build Validation 52177829751](https://github.com/exomind-team/exomind/actions/runs/52177829751) 的 Windows x64、Linux x64、macOS arm64、Android 构建通过。[Beta Source Contracts 52177829596](https://github.com/exomind-team/exomind/actions/runs/52177829596) 的源码合同及三平台 peer 恢复作业通过 |
+| 公开预览 | [Preview v0.6.2](https://github.com/exomind-team/exomind/releases/tag/v0.6.2) 发布说明标明来源为 β53，提供 Windows、Linux、Android 资产。其它版本以 [Releases](https://github.com/exomind-team/exomind/releases) 中对应标签和实际资产为准 |
+
+历史构建和实测边界见 [β55 交接与复测](development/beta55-reminders-and-startup.md)。
 
 β45 及 β44 的交接、身份、语音和同步材料保留为历史验收证据，不再作为当前候选入口。新候选优先以候选锁、源码 SHA、对应 Actions run 和设备回读为真值。
 
