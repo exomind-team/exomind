@@ -356,6 +356,8 @@ enum Authority {
 pub struct Session {
     runtime_id: Uuid,
     authority: Authority,
+    // Only native window admission may pin an enrolled writer. HTTP grants never inherit it.
+    window_subject: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -558,6 +560,7 @@ impl BetaHost {
         Ok(Session {
             runtime_id: self.runtime_id,
             authority: Authority::Owner,
+            window_subject: None,
         })
     }
 
@@ -591,6 +594,7 @@ impl BetaHost {
         Ok(Session {
             runtime_id: self.runtime_id,
             authority,
+            window_subject: None,
         })
     }
 
@@ -646,6 +650,13 @@ impl BetaHost {
             || (write && !matches!(authority.kind, GrantKind::Human | GrantKind::AgentNote))
         {
             return Err(HostError::Forbidden);
+        }
+        if let Some(subject) = session.window_subject {
+            if authority.kind != GrantKind::Human {
+                return Err(HostError::Forbidden);
+            }
+            members::check_window_subject(resources, profile, self.instance_id, subject)?;
+            return Ok(ProfileAuthority { human_id: Some(subject), ..authority });
         }
         Ok(authority)
     }

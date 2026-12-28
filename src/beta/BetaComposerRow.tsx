@@ -50,7 +50,9 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
     else onDictate?.();
   }
   const keyboard = useBetaKeyboardShortcuts();
-  const voicePrimaryAction = useBetaVoicePrimaryAction();
+  const preferredVoice = useBetaVoicePrimaryAction();
+  const voicePrimaryAction = onStartAudio ? (onDictate ? preferredVoice : 'recording') : 'transcription';
+  const chooseVoice = !!onStartAudio && !!onDictate;
   function pastePointerDown(event: PointerEvent<HTMLButtonElement>) {
     onCaptureEditorSelection?.();
     if (event.pointerType === 'touch') event.preventDefault();
@@ -110,14 +112,14 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
     {onImages && !onAlbumClick && <input type="file" ref={album} hidden aria-label="从相册选择图片" accept="image/*" multiple onChange={selectImages} />}
     <div className={journal ? 'beta-now-composer-row' : 'flex items-end gap-1 rounded-2xl border border-border-card bg-card p-2 shadow-sm focus-within:border-brand-accent'}>
       <div className={journal ? 'beta-now-input min-w-0 flex-1' : 'min-w-0 flex-1'}>{editor}</div>
-      {(onDictate || onStartAudio) && <Tooltip content={dictating ? '结束语音转写' : audioPhase === 'recording' ? '停止并保留原声' : '短按默认语音操作；长按选择语音转写或原声录音'}>
+      {(onDictate || onStartAudio) && <Tooltip content={dictating ? '结束语音转写' : audioPhase === 'recording' ? '停止并保留原声' : chooseVoice ? '短按默认语音操作；长按选择语音转写或原声录音' : onDictate ? '开始语音转写' : '开始原声录音'}>
         <Button type="button" variant="ghost" size="icon" aria-label={dictating ? '结束语音转写' : audioPhase === 'recording' ? '停止原声录音' : voicePrimaryAction === 'transcription' ? '开始语音转写' : '开始原声录音'}
           aria-expanded={voiceOptions} aria-controls={toolPanelId} aria-pressed={dictating || audioPhase === 'recording'}
           disabled={['requesting_permission', 'stopping', 'attaching', 'awaiting_attachment'].includes(audioPhase)}
           className={'beta-now-icon-btn' + (dictating || audioPhase === 'recording' ? ' beta-dictating' : '')}
           onPointerDown={(event: PointerEvent<HTMLButtonElement>) => {
             voiceHeld.current = false;
-            if (event.pointerType !== 'touch' || event.isPrimary === false) return;
+            if (!chooseVoice || event.pointerType !== 'touch' || event.isPrimary === false) return;
             event.preventDefault();
             voiceHold.current = setTimeout(() => { voiceHeld.current = true; setVoiceOptions(true); }, 500);
           }}
@@ -126,6 +128,7 @@ export function BetaComposerRow({ editor, voiceControl, beforeControls, inputSta
           onPointerLeave={() => { if (voiceHold.current !== null) clearTimeout(voiceHold.current); }}
           onContextMenu={event => {
             event.preventDefault();
+            if (!chooseVoice) return;
             voiceHeld.current = true;
             setTools(false); setPasteOptions(false); setVoiceOptions(false);
             if (!dictating && audioPhase !== 'recording') startVoice('recording');

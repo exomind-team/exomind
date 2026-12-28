@@ -20,7 +20,7 @@ const failures = {
   origin: '窗口来源未通过核验。',
   invalid: '本机服务的回应格式异常。',
 };
-type Phase = 'waiting' | 'ready' | 'stopped' | keyof typeof failures;
+type Phase = 'waiting' | 'ready' | 'stopped' | 'occupied' | 'unavailable' | keyof typeof failures;
 
 /** Only the read-only readiness command may be retried. No workspace or display
  * preference is allowed through until the current visible check returns true. */
@@ -96,6 +96,10 @@ function checkStartup(finish: (phase: Phase) => void, progress: (step: keyof typ
       if (!current(id)) return;
       // Native uses the same refusal for an unavailable window URL and an
       // untrusted URL. Recheck once with the same guard; never infer approval.
+      if (error && typeof error === 'object' && 'code' in error) {
+        if (error.code === 'root_in_use') return done('occupied');
+        if (error.code === 'startup_failed') return done('unavailable');
+      }
       if (error && typeof error === 'object' && 'code' in error && error.code === 'forbidden') {
         if (retriedOrigin) return done('origin');
         retriedOrigin = true;
@@ -126,7 +130,7 @@ function checkStartup(finish: (phase: Phase) => void, progress: (step: keyof typ
 
 export function BetaNativeStartup({ children, bypass = false }: { children: ReactNode; bypass?: boolean }) {
   const [phase, setPhase] = useState<Phase>(() =>
-    !bypass && isTauri() && /android/i.test(navigator.userAgent) ? 'waiting' : 'ready');
+    !bypass && isTauri() ? 'waiting' : 'ready');
   const [status, setStatus] = useState(waiting.checking);
 
   useEffect(() => {
@@ -134,7 +138,22 @@ export function BetaNativeStartup({ children, bypass = false }: { children: Reac
     return checkStartup(setPhase, (step, seconds) => setStatus(`${waiting[step]} · ${seconds} 秒`));
   }, [phase]);
 
+  const [restartFailed, setRestartFailed] = useState(false);
   if (phase === 'ready') return <>{children}</>;
+  if (phase === 'occupied' || phase === 'unavailable') {
+    return <main className="grid h-full place-items-center overflow-y-auto bg-page px-6 dark:bg-page-dark">
+      <div className="max-w-sm space-y-4">
+        <img src="/icons/32x32.png" alt="外心" width={32} height={32}/>
+        <h1 role="alert" className="text-xl font-semibold">{phase === 'occupied' ? '已有外心正在使用这份资料' : '暂时无法打开本机资料'}</h1>
+        <p className="text-sm leading-6 text-secondary">{phase === 'occupied'
+          ? '原窗口可能还在启动，或使用了旧版本。可从系统托盘回到原窗口，或在原窗口退出后重新打开。'
+          : '已保留原有资料。请检查资料目录的访问权限，或保留启动日志以便排查。'}</p>
+        <div className="flex gap-2"><Button onClick={() => void invoke('beta_retry_startup').catch(() => setRestartFailed(true))}>重新打开</Button>
+          <Button variant="outline" onClick={() => void invoke('beta_close_startup').catch(() => setRestartFailed(true))}>关闭此窗口</Button></div>
+        {restartFailed && <p role="status">操作未确认，请关闭此窗口后重新打开外心。</p>}
+      </div>
+    </main>;
+  }
   return <main className="flex h-full flex-col items-center justify-center gap-3 bg-page px-6 text-center dark:bg-page-dark">
     {phase === 'waiting' ? <>
       <p role="status">{status}</p>

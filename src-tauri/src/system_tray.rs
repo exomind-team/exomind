@@ -86,7 +86,7 @@ pub(crate) fn restore_main_window(window: &tauri::WebviewWindow) -> tauri::Resul
 }
 
 fn show_main_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = app.get_webview_window(&crate::beta_native::primary_label(app)) else {
         log::warn!("cannot show the main window from the system tray: window is missing");
         return;
     };
@@ -97,7 +97,7 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn hide_main_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = app.get_webview_window(&crate::beta_native::primary_label(app)) else {
         log::warn!("cannot hide the main window from the system tray: window is missing");
         return;
     };

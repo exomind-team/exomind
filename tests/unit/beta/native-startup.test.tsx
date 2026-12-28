@@ -213,11 +213,27 @@ describe('Android Beta startup', () => {
     expect(screen.getByText('档案已打开')).toBeVisible();
   });
 
-  it('does not probe on desktop', () => {
+  it('keeps the desktop shell unmounted while the host is starting or owned elsewhere', async () => {
     vi.stubGlobal('navigator', { ...navigator, userAgent: 'Windows' });
+    native.invoke.mockResolvedValueOnce(false).mockRejectedValueOnce({ code: 'root_in_use', message: 'state not managed' });
+    render(<BetaNativeStartup><StartupConsumer/></BetaNativeStartup>);
+    await advance(1000);
+    expect(screen.queryByText('档案已打开')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('已有外心正在使用这份资料');
+    expect(document.body).not.toHaveTextContent('state not managed');
+    expect(native.invoke.mock.calls).toEqual([['beta_native_ready'], ['beta_native_ready']]);
+    native.invoke.mockResolvedValueOnce(null);
+    fireEvent.click(screen.getByRole('button', { name: '重新打开' }));
+    expect(native.invoke).toHaveBeenCalledWith('beta_retry_startup');
+  });
+
+  it('admits a ready desktop without waiting out the retry budget', async () => {
+    vi.stubGlobal('navigator', { ...navigator, userAgent: 'Windows' });
+    native.invoke.mockResolvedValue(true);
     render(<BetaNativeStartup><p>桌面档案</p></BetaNativeStartup>);
+    await advance(0);
     expect(screen.getByText('桌面档案')).toBeInTheDocument();
-    expect(native.invoke).not.toHaveBeenCalled();
+    expect(probes()).toBe(1);
   });
 
   it('keeps the web demo independent of Native startup', () => {

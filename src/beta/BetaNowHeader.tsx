@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Ellipsis, Moon, Search, Settings, Sun, Waypoints } from 'lucide-react';
 import { setBetaTheme, useBetaTheme, type BetaTheme } from './preferences';
 import { useManagementNavigation } from './BetaManagement';
+import { useWindowSession } from './window-session';
 
 function useResolvedDark(theme: BetaTheme): boolean {
   const [systemDark, setSystemDark] = useState(() => typeof window !== 'undefined'
@@ -41,6 +42,7 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
   const theme = useBetaTheme();
   const dark = useResolvedDark(theme);
   const management = useManagementNavigation();
+  const session = useWindowSession();
   const [themeError, setThemeError] = useState(false);
   const toggleTheme = () => {
     try { setBetaTheme(dark ? 'light' : 'dark'); setThemeError(false); }
@@ -83,6 +85,7 @@ export function BetaNowHeader({ profileName, now, onOpenRecords, onOpenSearch, o
           <Ellipsis size={17} aria-hidden="true" />
         </summary>
         <div className="beta-now-menu-body">
+          {session && <button type="button" className="beta-now-ghost" onClick={() => void session.action({ kind: 'new' })}>新建登录窗口</button>}
           {onMembers && <button type="button" className="beta-now-ghost" onClick={onMembers}>提到我</button>}
           <button type="button" className="beta-now-ghost" onClick={onOpenRecords}>记录选项</button>
           <button type="button" className="beta-now-ghost" onClick={onOpenTimer}>时间块</button>

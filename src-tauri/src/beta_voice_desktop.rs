@@ -109,7 +109,7 @@ impl Shortcut {
                         tauri::async_runtime::spawn_blocking(move || {
                             let voice = app.state::<Arc<VoiceState>>();
                             if voice.desktop.open(&app, target).is_err() {
-                                let _ = app.emit_to("main", "beta-voice-open-failed", ());
+                                let _ = app.emit_to(crate::beta_native::primary_label(&app), "beta-voice-open-failed", ());
                             }
                             voice.desktop.opening.store(false, Ordering::Release);
                         });

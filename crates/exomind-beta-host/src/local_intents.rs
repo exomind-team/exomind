@@ -527,6 +527,49 @@ impl Store {
 }
 
 impl BetaHost {
+    /// Independent logins share facts, never the primary window's recovery stream.
+    /// The scope is derived from the admitted Session, not a renderer prefix.
+    fn window_intent(
+        &self,
+        session: &Session,
+        profile: ProfileId,
+        key: &str,
+        update: Option<(Option<&str>, &str)>,
+    ) -> Result<Option<String>, HostError> {
+        let mut state = self.active_state()?;
+        let store = state.resources.as_mut().ok_or(HostError::Stopped)?;
+        self.profile_authority(store, session, profile, true)?;
+        let subject = session.window_subject.ok_or(HostError::Forbidden)?;
+        validate_key(key, self.device_id, &store.core)?;
+        if !(key.starts_with(CAPTURE_PREFIX) || key.starts_with(CORRECTION_PREFIX)
+            || [TIMEBLOCK_PREFIX, SUMMARY_PREFIX, HANDOFF_PREFIX].iter().any(|prefix| {
+                key == format!("{prefix}[\"{}\",\"{profile}\"]", self.device_id)
+            })) {
+            return Err(HostError::Forbidden);
+        }
+        let key = format!("window:{profile}:{subject}:{}", hash(key));
+        if store.local_intents.is_none() {
+            store.local_intents = Some(Store::open(&store.persistence.root, self.device_id)?);
+        }
+        let journal = store.local_intents.as_mut().ok_or(HostError::IntentCacheUnavailable)?;
+        let current = journal.read(&key)?;
+        if let Some((expected, raw)) = update {
+            if !raw_is_valid(raw) { return Err(HostError::InvalidRequest); }
+            if current.as_deref() != expected { return Err(HostError::IntentCacheConflict); }
+            journal.write(&key, raw)?;
+            return Ok(None);
+        }
+        Ok(current)
+    }
+
+    pub fn read_window_intent(&self, session: &Session, profile: ProfileId, key: &str) -> Result<Option<String>, HostError> {
+        self.window_intent(session, profile, key, None)
+    }
+
+    pub fn compare_window_intent(&self, session: &Session, profile: ProfileId, key: &str, expected: Option<&str>, raw: &str) -> Result<(), HostError> {
+        self.window_intent(session, profile, key, Some((expected, raw))).map(|_| ())
+    }
+
     /// Read private UI intent for this device, from trusted owner embedding.
     /// No HTTP handler exposes this method. Missing data and recovery errors
     /// stay distinct; reads may lazily initialize a never-created cache.

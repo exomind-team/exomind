@@ -231,7 +231,7 @@ export class BetaDraftController {
   /** Production creation: hydrate/validate strict local intent storage before
    * exposing an editor. The sync constructor remains for explicit legacy tests. */
   static async open(client: BetaClient, deviceId: string, options: {
-    journal?: LocalIntentJournal; predecessor?: IntentPredecessor; allowLegacyImport?: boolean; legacy?: DraftStorage; sources?: FileSourceStore; uuid?: () => string; clock?: () => number;
+    journal?: LocalIntentJournal; predecessor?: IntentPredecessor; allowLegacyImport?: boolean; legacy?: Pick<DraftStorage, 'getItem'>; sources?: FileSourceStore; uuid?: () => string; clock?: () => number;
   } = {}): Promise<BetaDraftController> {
     const defaults=options.journal?undefined:productionIntentStorage();
     const storage = await openDurableIntentStorage({ key: `exomind:beta:drafts:${deviceId}`, journal: options.journal??defaults?.journal,

@@ -181,8 +181,10 @@ export function BetaMembers(props: Props) {
         : action.action === 'publish' ? '名片已发布，其他设备同步后仍需核验来源。'
         : action.action === 'local_identity' ? '已切回本机原身份。' : '登录请求已取消。');
       onRefresh();
-    } catch {
-      if (mounted.current) setNotice('未确认变更。请核对本机授权、指纹、一次性请求有效期和当前配对，再刷新查证。');
+    } catch (failure) {
+      if (mounted.current) setNotice(failure && typeof failure === 'object' && 'code' in failure && failure.code === 'already_open'
+        ? '该身份正在另一窗口使用，当前身份没有改变。请先在另一窗口退出登录，再重试。'
+        : '未确认变更。请核对本机授权、指纹、一次性请求有效期和当前配对，再刷新查证。');
     } finally {
       clearTimeout(timer);
       flight.current = false;

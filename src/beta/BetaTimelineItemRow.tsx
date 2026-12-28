@@ -27,6 +27,7 @@ import { readReferences, reservedTag, type Member } from './members';
 interface BetaTimelineItemRowProps {
   delivery?: React.ReactNode;
   author?: Member;
+  viewerSubject?: string;
   authenticated?: boolean;
   onMember?: (subject: string) => void;
   onOpenIdentity?: (subject: string) => void;
@@ -102,7 +103,7 @@ export function BetaTimelineItemRow({
   recordsActive,
   deviceLabel,
   onReply, onAnnotate, onHandoff, distinguishMembers, selection, citationMode = 'inline', citationSourceLabel,
-  author, authenticated, onMember, onOpenIdentity, delivery,
+  author, viewerSubject, authenticated, onMember, onOpenIdentity, delivery,
   onCorrect,
   onOpenReference,
   sourceLabel,
@@ -199,7 +200,9 @@ export function BetaTimelineItemRow({
 
   if (item.kind === 'capture') {
     const event = item.record;
-    const member = (distinguishMembers || !!handoff) && event.author_kind === 'human' && event.device_id !== deviceId;
+    const member = event.author_kind === 'human' && (viewerSubject ? event.author_id !== viewerSubject
+      : (distinguishMembers || !!handoff) && event.device_id !== deviceId);
+    const own = event.author_kind === 'human' && !member;
     return (
       <ChatMessageRowView
         eventId={event.event_id}
@@ -213,9 +216,9 @@ export function BetaTimelineItemRow({
         avatar={journal
           ? author && onOpenIdentity
             ? <button type="button" className="beta-now-who-button" aria-label={`打开身份：${author.alias}`} onClick={() => onOpenIdentity(author.subject)}>
-              <span className={`beta-now-who ${event.author_kind === 'human' ? 'me' : ''}`} aria-hidden="true">{author.alias.slice(0, 1)}</span>
+              <span className={`beta-now-who ${own ? 'me' : ''}`} aria-hidden="true">{author.alias.slice(0, 1)}</span>
             </button>
-            : <div className={`beta-now-who ${event.author_kind === 'human' ? 'me' : ''}`} aria-hidden="true">
+            : <div className={`beta-now-who ${own ? 'me' : ''}`} aria-hidden="true">
             {onMember ? author?.alias.slice(0, 1) || (event.author_kind === 'human' ? '人' : 'A')
               : event.author_kind === 'human' ? (member ? '人' : '我') : agent?.initial}
           </div>
@@ -223,7 +226,7 @@ export function BetaTimelineItemRow({
             <AvatarFallback className={event.author_kind === 'human'
               ? 'rounded-full bg-orange-100 text-[11px] font-semibold text-orange-800 dark:bg-orange-950 dark:text-orange-100'
               : 'bg-violet-600 text-white'}>
-              {event.author_kind === 'human' ? '我' : <Bot size={16} />}
+              {event.author_kind === 'human' ? (member ? '人' : '我') : <Bot size={16} />}
             </AvatarFallback>
           </Avatar>}
         metadata={journal ? <>
@@ -240,7 +243,7 @@ export function BetaTimelineItemRow({
           <span className="text-muted">{deviceLabel(event.device_id)}</span>
           <EventTimestamp timestamp={event.occurred_at_ms} now={now} mode={dateMode} />
           <span className="text-xs font-semibold text-strong">
-            {event.author_kind === 'human' ? '我' : 'Agent 记录'}
+            {event.author_kind === 'human' ? (member ? `成员 · ${event.author_id.slice(0, 8)}` : '我') : 'Agent 记录'}
           </span>
         </>}
         content={displayCaptureText || hasCaptureReferences || journalAttachments ? (
@@ -277,7 +280,9 @@ export function BetaTimelineItemRow({
         metadata={
           <>
             <span className="text-xs font-semibold text-strong">
-              {item.record.source.kind === 'scheduler' ? '计时服务' : '我 · 时间块'}
+              {item.record.source.kind === 'scheduler' ? '计时服务'
+                : viewerSubject && item.record.source.author_id !== viewerSubject
+                  ? `成员 ${item.record.source.author_id.slice(0, 8)} · 时间块` : '我 · 时间块'}
             </span>
             <EventTimestamp timestamp={item.record.occurred_at_ms} now={now} mode={dateMode} />
           </>

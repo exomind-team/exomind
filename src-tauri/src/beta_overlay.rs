@@ -366,7 +366,7 @@ fn overlay_url(url: &url::Url, origin: Option<&url::Origin>) -> bool {
         false
     }
 }
-fn trusted_overlay(window: &WebviewWindow, state: &NativeState) -> Result<(), Failure> {
+pub(super) fn trusted_overlay(window: &WebviewWindow, state: &NativeState) -> Result<(), Failure> {
     if overlay_caller(
         window.label(),
         &window.url().map_err(|_| denied())?,
@@ -825,7 +825,9 @@ pub(super) async fn beta_overlay_window(
     state: State<'_, Arc<NativeState>>,
     operation: WindowOperation,
 ) -> Result<(), Failure> {
-    match window_operation_caller(&operation, window.label()) {
+    let primary = super::primary_label(&app);
+    let caller = if window.label() == primary { "main" } else { window.label() };
+    match window_operation_caller(&operation, caller) {
         Some(WindowCaller::Main) => trusted_window(&window, state.inner())?,
         Some(WindowCaller::Overlay) => trusted_overlay(&window, state.inner())?,
         None => return Err(denied()),
@@ -873,7 +875,7 @@ pub(super) async fn beta_overlay_window(
                 }
             }
             WindowOperation::ReturnMain => {
-                let main = app.get_webview_window("main").ok_or_else(unavailable)?;
+                let main = app.get_webview_window(&super::primary_label(&app)).ok_or_else(unavailable)?;
                 main.show().map_err(|error| {
                     log::error!("Beta main window show failed: {error}");
                     Failure {
@@ -1006,7 +1008,7 @@ fn position_window(
         }
     }
     let monitor = app
-        .get_webview_window("main")
+        .get_webview_window(&super::primary_label(&app))
         .and_then(|main| main.current_monitor().ok().flatten())
         .or(app.primary_monitor().map_err(|_| unavailable())?);
     if let Some(monitor) = monitor {

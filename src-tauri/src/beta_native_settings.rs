@@ -459,7 +459,7 @@ fn activate(app: &AppHandle, state: &NativeState, event: ShortcutEvent) {
     // Callback never takes the preferences lock: shortcut registration waits
     // for the main thread while settings writes run on the blocking pool.
     let result = (|| -> tauri::Result<()> {
-        let Some(window) = app.get_webview_window("main") else {
+        let Some(window) = app.get_webview_window(&super::primary_label(app)) else {
             return Ok(());
         };
         let visible = window.is_visible()?;

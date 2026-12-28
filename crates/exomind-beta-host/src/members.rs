@@ -1,6 +1,9 @@
 mod login;
 mod proof;
 mod vault;
+mod window;
+pub use window::WindowIdentity;
+pub(crate) use window::check_window_subject;
 use crate::{BetaHost, HostError, Resources, Session, context, resources};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use exomind_core::{
@@ -453,11 +456,24 @@ impl BetaHost {
         profile: ProfileId,
         action: MemberAction,
     ) -> Result<MemberResult, HostError> {
+        self.manage_member_if(owner, human, profile, action, |_| true)
+    }
+
+    /// Native may veto a switch to an occupied writer before changing the saved
+    /// login. The predicate runs under the Host gate; it must not re-enter it.
+    pub fn manage_member_if(
+        &self,
+        owner: &Session,
+        human: &Session,
+        profile: ProfileId,
+        action: MemberAction,
+        allow_login: impl FnOnce(Uuid) -> bool,
+    ) -> Result<MemberResult, HostError> {
         self.owner(owner)?;
         let mut state = self.active_state()?;
         let store = state.resources.as_mut().ok_or(HostError::Stopped)?;
         let auth = self.profile_authority(store, human, profile, true)?;
-        if auth.kind != crate::GrantKind::Human {
+        if human.window_subject.is_some() || auth.kind != crate::GrantKind::Human {
             return Err(HostError::Forbidden);
         }
         let writer = context(&store.core, &auth)?;
@@ -473,6 +489,7 @@ impl BetaHost {
                     let session = Session {
                         runtime_id: self.runtime_id,
                         authority: crate::Authority::Grant(grant),
+                        window_subject: None,
                     };
                     let role = self.profile_authority(store, &session, profile, false)?;
                     if !matches!(
@@ -524,12 +541,15 @@ impl BetaHost {
                 )?;
             }
             MemberAction::LocalIdentity => {
+                if !allow_login(store.core.local_human(profile)?.attribution().1) {
+                    return Err(HostError::Forbidden);
+                }
                 store.persistence.auth.execute(
                     "DELETE FROM member_login WHERE profile=?1",
                     [profile.to_string()],
                 )?;
             }
-            other => return self.login(store, profile, &writer, other),
+            other => return self.login(store, profile, &writer, other, allow_login),
         }
         Ok(result)
     }

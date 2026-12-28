@@ -38,6 +38,11 @@ mod summary_commands;
 mod window_icon;
 #[path = "beta_native_voice.rs"]
 mod voice;
+#[cfg(desktop)]
+#[path = "beta_single_instance.rs"]
+mod single_instance;
+#[path = "beta_window_sessions/mod.rs"]
+mod windows_book;
 
 #[cfg(test)]
 #[path = "beta_native_original_lifecycle_tests.rs"]
@@ -405,6 +410,7 @@ struct NativeState {
     desktop_preferences: desktop_settings::DesktopPreferences,
     overlay: Mutex<overlay::Broker>,
     overlay_window_creation: Mutex<()>,
+    window_sessions: Mutex<windows_book::Book>,
 }
 
 impl NativeState {
@@ -438,6 +444,7 @@ impl NativeState {
             desktop_preferences: desktop_settings::DesktopPreferences::open(root),
             overlay: Mutex::new(overlay::Broker::default()),
             overlay_window_creation: Mutex::new(()),
+            window_sessions: Mutex::new(windows_book::Book::default()),
         })
     }
 
@@ -520,17 +527,17 @@ impl NativeState {
 }
 
 fn trusted_window(window: &WebviewWindow, state: &NativeState) -> Result<(), Failure> {
-    let url = window.url().map_err(|_| Failure {
-        code: "forbidden",
-        message: "窗口来源不可用",
-    })?;
-    if window.label() == "main" && trusted_url(&url, state.dev_origin.as_ref()) {
+    windows_book::registered(window, state)?;
+    if state.window_sessions.lock().is_ok_and(|book| book.is_primary(window.label())) {
         return Ok(());
     }
-    Err(Failure {
-        code: "forbidden",
-        message: "此窗口无权调用本机记录接口",
-    })
+    Err(Failure { code: "forbidden", message: "仅当前主窗口可执行此操作" })
+}
+
+pub(crate) fn primary_label(app: &AppHandle) -> String {
+    app.try_state::<Arc<NativeState>>()
+        .and_then(|s| s.window_sessions.lock().ok()?.primary())
+        .unwrap_or_else(|| "main".into())
 }
 
 fn trusted_url(url: &url::Url, dev_origin: Option<&url::Origin>) -> bool {
@@ -580,12 +587,36 @@ async fn work<T: Send + 'static>(
     .map_err(Failure::from)
 }
 
+struct StartupFailure(Failure);
+
+fn failed_startup(window: &WebviewWindow) -> Result<Failure, Failure> {
+    if window.label() == "main" && window.url().is_ok_and(|url| trusted_url(&url, None)) {
+        if let Some(error) = window.try_state::<StartupFailure>() { return Ok(error.0.clone()); }
+    }
+    Err(Failure { code: "forbidden", message: "仅启动受阻窗口可重试" })
+}
+
+#[tauri::command]
+async fn beta_retry_startup(window: WebviewWindow) -> Result<(), Failure> {
+    failed_startup(&window)?;
+    window.app_handle().request_restart();
+    Ok(())
+}
+
+#[tauri::command]
+async fn beta_close_startup(window: WebviewWindow) -> Result<(), Failure> {
+    failed_startup(&window)?;
+    window.app_handle().exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 async fn beta_native_ready(window: WebviewWindow) -> Result<bool, Failure> {
     let Some(state) = window.try_state::<Arc<NativeState>>() else {
+        if window.try_state::<StartupFailure>().is_some() { return Err(failed_startup(&window)?); }
         return Ok(false);
     };
-    trusted_window(&window, state.inner())?;
+    windows_book::registered(&window, state.inner())?;
     Ok(!state.closing.load(Ordering::Acquire))
 }
 
@@ -594,7 +625,7 @@ async fn beta_status(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
 ) -> Result<HostStatus, Failure> {
-    trusted_window(&window, state.inner())?;
+    windows_book::workspace(&window, state.inner())?;
     work(state.inner(), |state| state.host.status()).await
 }
 
@@ -739,9 +770,14 @@ async fn beta_read_local_intent(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
     key: String,
+    window_binding: Option<uuid::Uuid>,
 ) -> Result<Option<String>, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
+    access.check_binding(window_binding)?;
     work(state.inner(), move |state| {
+        if let Some((profile, session)) = state.intent_session(&access)? {
+            return state.host.read_window_intent(&session, profile, &key);
+        }
         state.host.read_local_intent(&state.owner, &key)
     })
     .await
@@ -753,9 +789,13 @@ async fn beta_write_local_intent(
     state: State<'_, Arc<NativeState>>,
     key: String,
     raw: String,
+    window_binding: Option<uuid::Uuid>,
 ) -> Result<(), Failure> {
     trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, &state)?;
+    access.check_binding(window_binding)?;
     work(state.inner(), move |state| {
+        if state.intent_session(&access)?.is_some() { return Err(HostError::Forbidden); }
         state.host.write_local_intent(&state.owner, &key, &raw)
     })
     .await
@@ -768,12 +808,15 @@ async fn beta_compare_local_intent(
     key: String,
     expected_raw: Option<String>,
     raw: String,
+    window_binding: Option<uuid::Uuid>,
 ) -> Result<(), Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
+    access.check_binding(window_binding)?;
     work(state.inner(), move |state| {
-        state
-            .host
-            .compare_local_intent(&state.owner, &key, expected_raw.as_deref(), &raw)
+        if let Some((profile, session)) = state.intent_session(&access)? {
+            return state.host.compare_window_intent(&session, profile, &key, expected_raw.as_deref(), &raw);
+        }
+        state.host.compare_local_intent(&state.owner, &key, expected_raw.as_deref(), &raw)
     })
     .await
 }
@@ -829,11 +872,11 @@ async fn beta_profile_writer(
     state: State<'_, Arc<NativeState>>,
     profile_id: ProfileId,
 ) -> Result<exomind_beta_host::ProfileWriter, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .profile_writer(&state.human(profile_id)?, profile_id)
+            .profile_writer(&state.human_for(&access, profile_id)?, profile_id)
     })
     .await
 }
@@ -843,14 +886,15 @@ async fn beta_capture(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
     command: CaptureCommand,
+    window_binding: Option<uuid::Uuid>,
 ) -> Result<Receipt, Failure> {
-    trusted_window(&window, state.inner())?;
-    work(state.inner(), move |state| {
-        state
-            .host
-            .capture(&state.human(command.profile_id)?, &command)
-    })
-    .await
+    let access = windows_book::workspace(&window, state.inner())?;
+    access.check_binding(window_binding)?;
+    let receipt = work(state.inner(), move |state| {
+        state.host.capture(&state.human_for(&access, command.profile_id)?, &command)
+    }).await?;
+    windows_book::committed(&window, &state, receipt.profile_id);
+    Ok(receipt)
 }
 
 #[tauri::command]
@@ -860,11 +904,11 @@ async fn beta_events_page(
     profile_id: ProfileId,
     query: EventQuery,
 ) -> Result<EventPage, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .events_page(&state.human(profile_id)?, profile_id, &query)
+            .events_page(&state.human_for(&access, profile_id)?, profile_id, &query)
     })
     .await
 }
@@ -874,14 +918,15 @@ async fn beta_timeblock_command(
     window: WebviewWindow,
     state: State<'_, Arc<NativeState>>,
     command: TimeblockCommand,
+    window_binding: Option<uuid::Uuid>,
 ) -> Result<Receipt, Failure> {
-    trusted_window(&window, state.inner())?;
-    work(state.inner(), move |state| {
-        state
-            .host
-            .apply_timeblock(&state.human(command.profile_id)?, &command)
-    })
-    .await
+    let access = windows_book::workspace(&window, state.inner())?;
+    access.check_binding(window_binding)?;
+    let receipt = work(state.inner(), move |state| {
+        state.host.apply_timeblock(&state.human_for(&access, command.profile_id)?, &command)
+    }).await?;
+    windows_book::committed(&window, &state, receipt.profile_id);
+    Ok(receipt)
 }
 
 #[tauri::command]
@@ -890,11 +935,11 @@ async fn beta_timeblock_snapshot(
     state: State<'_, Arc<NativeState>>,
     profile_id: ProfileId,
 ) -> Result<TimeblockSnapshot, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .timeblock_snapshot(&state.human(profile_id)?, profile_id)
+            .timeblock_snapshot(&state.human_for(&access, profile_id)?, profile_id)
     })
     .await
 }
@@ -906,11 +951,11 @@ async fn beta_timeblock_nodes(
     profile_id: ProfileId,
     query: EventQuery,
 ) -> Result<TimeblockNodePage, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .timeblock_nodes(&state.human(profile_id)?, profile_id, &query)
+            .timeblock_nodes(&state.human_for(&access, profile_id)?, profile_id, &query)
     })
     .await
 }
@@ -922,11 +967,11 @@ async fn beta_timeblock_intervals(
     profile_id: ProfileId,
     query: IntervalQuery,
 ) -> Result<IntervalPage, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .timeblock_intervals(&state.human(profile_id)?, profile_id, &query)
+            .timeblock_intervals(&state.human_for(&access, profile_id)?, profile_id, &query)
     })
     .await
 }
@@ -964,11 +1009,11 @@ async fn beta_timeline_page(
     profile_id: ProfileId,
     query: EventQuery,
 ) -> Result<TimelinePage, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .timeline_page(&state.human(profile_id)?, profile_id, &query)
+            .timeline_page(&state.human_for(&access, profile_id)?, profile_id, &query)
     })
     .await
 }
@@ -980,12 +1025,12 @@ async fn beta_timeline_period_page(
     profile_id: ProfileId,
     query: NativeTimelinePeriodQuery,
 ) -> Result<TimelinePage, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     let query = query.into_core();
     work(state.inner(), move |state| {
         state
             .host
-            .timeline_period_page(&state.human(profile_id)?, profile_id, &query)
+            .timeline_period_page(&state.human_for(&access, profile_id)?, profile_id, &query)
     })
     .await
 }
@@ -996,11 +1041,11 @@ async fn beta_deadline_envelope(
     state: State<'_, Arc<NativeState>>,
     profile_id: ProfileId,
 ) -> Result<DeadlineEnvelope, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .deadline_envelope(&state.human(profile_id)?, profile_id)
+            .deadline_envelope(&state.human_for(&access, profile_id)?, profile_id)
     })
     .await
 }
@@ -1012,11 +1057,11 @@ async fn beta_receipt(
     profile_id: ProfileId,
     command_id: CommandId,
 ) -> Result<Option<Receipt>, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .receipt(&state.human(profile_id)?, profile_id, command_id)
+            .receipt(&state.human_for(&access, profile_id)?, profile_id, command_id)
     })
     .await
 }
@@ -1137,7 +1182,8 @@ async fn beta_read_original_range(
 }
 
 fn request_exit(app: &AppHandle, code: i32) {
-    let state = app.state::<Arc<NativeState>>().inner().clone();
+    let Some(state) = app.try_state::<Arc<NativeState>>() else { return };
+    let state = state.inner().clone();
     if state.closing.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -1161,6 +1207,34 @@ fn request_exit(app: &AppHandle, code: i32) {
             }
         }
     });
+}
+
+#[tauri::command]
+async fn quick_exit_shortcut_get(
+    window: WebviewWindow,
+    native: State<'_, Arc<NativeState>>,
+    state: State<'_, QuickExitShortcutState>,
+) -> Result<shortcut_commands::QuickExitShortcutBinding, String> {
+    trusted_window(&window, &native)
+        .or_else(|_| overlay::trusted_overlay(&window, &native))
+        .map_err(|e| e.message.to_owned())?;
+    shortcut_commands::quick_exit_shortcut_get(state).await
+}
+
+#[tauri::command]
+async fn quick_exit_shortcut_set(
+    window: WebviewWindow,
+    native: State<'_, Arc<NativeState>>,
+    state: State<'_, QuickExitShortcutState>,
+    voice_state: State<'_, VoiceShortcutState>,
+    main_window_state: State<'_, MainWindowShortcutState>,
+    shortcut: Option<String>,
+    scope: Option<shortcut_commands::QuickExitShortcutScope>,
+) -> Result<shortcut_commands::QuickExitShortcutBinding, String> {
+    trusted_window(&window, &native).map_err(|e| e.message.to_owned())?;
+    shortcut_commands::quick_exit_shortcut_set(
+        window.app_handle().clone(), state, voice_state, main_window_state, shortcut, scope,
+    ).await
 }
 
 #[tauri::command]
@@ -1283,46 +1357,14 @@ fn data_root(app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(root)
 }
 
-fn report_startup_failure(app: &AppHandle, error: &HostError) {
-    log::error!("Beta storage startup failed: {error}");
-    #[cfg(target_os = "windows")]
-    {
-        use windows::core::PCWSTR;
-        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-        let reason = match error {
-            HostError::RootInUse => {
-                "这份资料正在由另一个外心 Beta 实例使用，请先退出该实例再重试。"
-            }
-            HostError::ForeignRoot => "资料目录包含此版本无法识别的条目，需要开发者核对目录归属。",
-            HostError::PrivatePermissions => {
-                "资料目录的访问权限未能确认，请保留目录并核对本机权限。"
-            }
-            _ => "本机资料未能打开，请保留启动日志供进一步核对。",
-        };
-        let log_dir = crate::dev_instance_paths::resolve_instance_log_dir_from_env()
-            .or_else(|| app.path().app_log_dir().ok());
-        let message = format!(
-            "{reason}\n\n现有资料已保留，请勿清空或重建档案。\n启动日志目录：{}",
-            log_dir
-                .as_ref()
-                .map(|path| path.to_string_lossy())
-                .unwrap_or_default()
-        );
-        let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-        let title: Vec<u16> = "外心 Beta 启动受阻".encode_utf16().chain(Some(0)).collect();
-        // Startup has no usable WebView/event loop yet. The OS dialog keeps
-        // this failure visible without blocking on a Tauri dialog callback.
-        unsafe {
-            MessageBoxW(
-                None,
-                PCWSTR(message.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_OK | MB_ICONERROR,
-            );
-        }
+#[cfg(desktop)]
+fn build_main(app: &tauri::App, config: &tauri::utils::config::WindowConfig) -> tauri::Result<()> {
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
+    if let Some(directory) = crate::dev_instance_paths::resolve_main_webview_data_dir() {
+        builder = builder.data_directory(directory);
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = app;
+    builder.build()?;
+    Ok(())
 }
 
 pub fn run(mut context: tauri::Context<tauri::Wry>) {
@@ -1344,19 +1386,19 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             file_name: Some("beta.log".into()),
         },
     };
-    // Explicit instance isolation also applies to the WebView's own storage.
+    // Defer desktop window creation until NativeState is ready. A failed second
+    // startup must never expose a half-initialized workspace shell.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let isolated_window =
-        crate::dev_instance_paths::resolve_main_webview_data_dir().and_then(|directory| {
-            let window = context
-                .config_mut()
-                .app
-                .windows
-                .iter_mut()
-                .find(|window| window.label == "main")?;
+    let deferred_main_window = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|window| window.label == "main")
+        .map(|window| {
             let config = window.clone();
             window.create = false;
-            Some((config, directory))
+            config
         });
     let mut builder = tauri::Builder::default()
         .on_page_load(|window, payload| {
@@ -1412,6 +1454,23 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
                     RuntimeAccessScope::Local
                 }
             };
+            let archive_root = profile_archive_paths::recovery_root(&native_root)?;
+            let state = match NativeState::open(&native_root, &archive_root, dev_origin.clone()) {
+                Ok(state) => Arc::new(state),
+                Err(error) => {
+                    #[cfg(desktop)]
+                    if matches!(error, HostError::RootInUse) && single_instance::forward(&native_root) {
+                        app.handle().exit(0);
+                        return Ok(());
+                    }
+                    let code = if matches!(error, HostError::RootInUse) { "root_in_use" } else { "startup_failed" };
+                    log::error!("Beta storage startup failed: {error}");
+                    app.manage(StartupFailure(Failure { code, message: "资料未打开，现有档案已保留" }));
+                    #[cfg(desktop)]
+                    if let Some(config) = &deferred_main_window { build_main(app, config)?; }
+                    return Ok(());
+                }
+            };
             let handoff_root = beta_handoff_root(&app_data_dir);
             let handoffs = share_handoff::Store::new(handoff_root);
             if let Err(error) =
@@ -1420,14 +1479,6 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
                 log::warn!("Beta share handoff recovery unavailable: {}", error.code);
             }
             app.manage(handoffs.clone());
-            let archive_root = profile_archive_paths::recovery_root(&native_root)?;
-            let state = match NativeState::open(&native_root, &archive_root, dev_origin.clone()) {
-                Ok(state) => Arc::new(state),
-                Err(error) => {
-                    report_startup_failure(app.handle(), &error);
-                    return Err(error.into());
-                }
-            };
             if let Err(error) = export::initialize_journal(app.handle(), &state.data_directory) {
                 log::warn!("Beta export task recovery unavailable: {}", error.code);
             }
@@ -1482,12 +1533,26 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
                 );
             }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if let Some((config, directory)) = isolated_window.as_ref() {
-                tauri::WebviewWindowBuilder::from_config(app, config)?
-                    .data_directory(directory.clone())
-                    .build()?;
+            if let Some(config) = deferred_main_window.as_ref() {
+                // A desktop WebView can later inherit the primary role. Do not
+                // grant mobile plugins, the dev bridge or event emission here.
+                app.add_capability(tauri::ipc::CapabilityBuilder::new("beta-desktop-sessions")
+                    .window("beta-session-*")
+                    .permission("core:event:allow-listen")
+                    .permission("core:event:allow-unlisten")
+                    .permission("core:window:allow-is-fullscreen")
+                    .permission("core:window:allow-set-fullscreen")
+                    .permission("clipboard-manager:allow-read-text")
+                    .permission("clipboard-manager:allow-read-image")
+                    .permission("clipboard-manager:allow-write-text")
+                    .permission("core:image:allow-size")
+                    .permission("core:image:allow-rgba")
+                    .permission("core:resources:allow-close")
+                    .permission("opener:default"))?;
+                build_main(app, config)?;
+                single_instance::start(app.handle(), &native_root);
             }
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(desktop)]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(error) = window_icon::install(&window) {
                     log::warn!("Beta taskbar logo was not applied: {error}");
@@ -1605,6 +1670,12 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             diagnostics::beta_diagnostics_storage,
             diagnostics::beta_diagnostics_storage_cancel,
             beta_profiles,
+            windows_book::commands::beta_window_state,
+            windows_book::commands::beta_window_action,
+            windows_book::commands::beta_window_profiles,
+            windows_book::commands::beta_window_identities,
+            beta_retry_startup,
+            beta_close_startup,
             grants::beta_grant_metadata_list,
             grants::beta_grant_issue,
             grants::beta_grant_recover,
@@ -1679,8 +1750,8 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             share_handoff::beta_share_handoff_discard,
             beta_receipt,
             beta_request_exit,
-            shortcut_commands::quick_exit_shortcut_set,
-            shortcut_commands::quick_exit_shortcut_get,
+            quick_exit_shortcut_set,
+            quick_exit_shortcut_get,
             beta_desktop_status,
             desktop_settings::beta_desktop_preferences,
             desktop_settings::beta_set_desktop_shortcut,
@@ -1717,11 +1788,13 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
                     voice.document_closed(window.label());
                 }
             }
-            if window.label() != "main" {
-                return;
+            let Some(state) = window.try_state::<Arc<NativeState>>() else { return };
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                windows_book::destroyed(window.app_handle(), &state, window.label());
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<Arc<NativeState>>();
+                if state.exit_ready.load(Ordering::Acquire) ||
+                    !windows_book::close_requested(window.app_handle(), &state, window.label(), api) { return; }
                 if !state.exit_ready.load(Ordering::Acquire) {
                     api.prevent_close();
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1752,7 +1825,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>) {
             }
         }
         tauri::RunEvent::ExitRequested { api, code, .. } => {
-            let state = app.state::<Arc<NativeState>>();
+            let Some(state) = app.try_state::<Arc<NativeState>>() else { return };
             if !state.exit_ready.load(Ordering::Acquire) {
                 api.prevent_exit();
                 request_exit(app, code.unwrap_or(0));

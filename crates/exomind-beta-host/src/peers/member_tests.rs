@@ -312,6 +312,8 @@ async fn identity_login_needs_explicit_pin_and_single_use_challenge() {
         .unwrap();
     join(&pad, &pc, &pc.invite(profile)).await;
     let owner = publish(&pc, profile, "本人的身份", None);
+    let local = human(&pad, profile);
+    let original_id = pad.host.profile_writer(&local, profile).unwrap().author_id;
     let original = message(profile, "before enrollment", vec![]);
     pad.host.capture(&human(&pad, profile), &original).unwrap();
     let old = original.event_id;
@@ -366,6 +368,17 @@ async fn identity_login_needs_explicit_pin_and_single_use_challenge() {
     let accept = || MemberAction::AcceptLogin {
         response: reply.clone(),
     };
+    // An occupied UI must not consume the pending, already approved login.
+    assert!(
+        pad.host
+            .manage_member_if(&pad.owner, &local, profile, accept(), |id| id
+                != owner.subject)
+            .is_err()
+    );
+    assert_eq!(
+        pad.host.profile_writer(&local, profile).unwrap().author_id,
+        original_id
+    );
     manage(&pad, profile, accept()).unwrap();
     assert!(manage(&pad, profile, accept()).is_err());
     let pad_member = publish(&pad, profile, "平板署名", None);
@@ -381,6 +394,107 @@ async fn identity_login_needs_explicit_pin_and_single_use_challenge() {
             .author_id,
         owner.subject
     );
+    let primary = human(&pad, profile);
+    let choices = pad.host.window_identities(&pad.owner, profile).unwrap();
+    assert_eq!(choices.len(), 2);
+    assert!(
+        choices
+            .iter()
+            .any(|item| item.subject == owner.subject && item.current)
+    );
+    assert!(
+        pad.host
+            .window_identity(&pad.owner, &primary, profile, Uuid::new_v4())
+            .is_err()
+    );
+    let secondary = pad
+        .host
+        .window_identity(&pad.owner, &primary, profile, original_id)
+        .unwrap();
+    let enrolled = pad
+        .host
+        .window_identity(&pad.owner, &primary, profile, owner.subject)
+        .unwrap();
+    let grant = pad
+        .host
+        .grant(
+            &pad.owner,
+            GrantRequest {
+                profile_id: profile,
+                kind: GrantKind::Human,
+                agent_id: None,
+            },
+        )
+        .unwrap();
+    let cli = pad.host.authenticate(&grant.token).unwrap();
+    assert!(
+        pad.host
+            .window_identity(&pad.owner, &cli, profile, owner.subject)
+            .is_err()
+    );
+    assert!(
+        pad.host
+            .window_identity(&pad.owner, &primary, ProfileId::new(), owner.subject)
+            .is_err()
+    );
+    let from_second = message(profile, "from the second window", vec![]);
+    let saved = pad.host.capture(&secondary, &from_second).unwrap();
+    let key = format!("exomind:beta:drafts:{}", pad.host.device_id);
+    pad.host
+        .compare_window_intent(&secondary, profile, &key, None, "{\"drafts\":{}}")
+        .unwrap();
+    assert_eq!(
+        pad.host
+            .read_window_intent(&secondary, profile, &key)
+            .unwrap()
+            .as_deref(),
+        Some("{\"drafts\":{}}")
+    );
+    assert_eq!(
+        pad.host
+            .read_window_intent(&enrolled, profile, &key)
+            .unwrap(),
+        None
+    );
+    assert_eq!(pad.host.read_local_intent(&pad.owner, &key).unwrap(), None);
+    assert!(
+        pad.host
+            .compare_window_intent(&secondary, profile, &key, None, "{}")
+            .is_err()
+    );
+    assert!(
+        pad.host
+            .read_window_intent(&secondary, profile, "exomind:beta:summary-consent:any")
+            .is_err()
+    );
+    let row = pad
+        .host
+        .events_page(&primary, profile, &EventQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|row| row.event_id == saved.event_id)
+        .unwrap();
+    assert_eq!(
+        row.author_id, original_id,
+        "the second window chose the local identity"
+    );
+    let replay = pad.host.capture(&cli, &from_second).unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.local_seq, saved.local_seq);
+    assert!(pad.host.capture(&primary, &from_second).is_err());
+    let independent = message(profile, &from_second.text, vec![]);
+    assert_ne!(
+        pad.host.capture(&primary, &independent).unwrap().event_id,
+        saved.event_id
+    );
+    assert_eq!(
+        pad.host
+            .profile_writer(&primary, profile)
+            .unwrap()
+            .author_id,
+        owner.subject
+    );
     let new = pad.record(profile, "signed");
     sync(&pc, &pad, profile).await;
     trust(&pc, profile, &pad_member);
@@ -390,7 +504,53 @@ async fn identity_login_needs_explicit_pin_and_single_use_challenge() {
             .unwrap(),
         vec![new]
     );
+    assert!(
+        pad.host
+            .manage_member_if(
+                &pad.owner,
+                &primary,
+                profile,
+                MemberAction::LocalIdentity,
+                |id| id != original_id
+            )
+            .is_err()
+    );
+    assert_eq!(
+        pad.host
+            .profile_writer(&primary, profile)
+            .unwrap()
+            .author_id,
+        owner.subject
+    );
     manage(&pad, profile, MemberAction::LocalIdentity).unwrap();
+    assert_eq!(
+        pad.host
+            .profile_writer(&enrolled, profile)
+            .unwrap()
+            .author_id,
+        owner.subject
+    );
+    assert_eq!(
+        pad.host
+            .profile_writer(&secondary, profile)
+            .unwrap()
+            .author_id,
+        original_id
+    );
+    pad.host
+        .revoke_grant(
+            &pad.owner,
+            match primary.authority {
+                crate::Authority::Grant(id) => id,
+                _ => unreachable!(),
+            },
+        )
+        .unwrap();
+    assert!(
+        pad.host
+            .capture(&secondary, &message(profile, "revoked", vec![]))
+            .is_err()
+    );
     assert_ne!(
         pad.host
             .profile_writer(&human(&pad, profile), profile)

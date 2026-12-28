@@ -30,6 +30,24 @@ flowchart TB
 
 保留 `ui_owner_generation` 这一内部 wire 字段名以兼容解析与已有夹具，其语义已变为 Native 工作区绑定代际，绝不能再由主文档重载生成。Native 仍核对窗口 label、精确 URL/origin、运行实例、设备、档案、代际、顺序、请求体和幂等回执；不是给任意窗口或 HTTP Actor 发放 owner 能力。
 
+## 桌面窗口登录与交接
+
+β56 之后的开发源码支持桌面登录窗。Android 仍走原单窗入口。首窗等 `beta_native_ready` 后恢复上次档案，无档案时可创建或加入。再次启动程序或点「当下 → 更多 → 新建登录窗口」，按窗口号、档案、署名与短标识辨认原会话。
+
+| 想做什么 | 操作与结果 |
+|---|---|
+| 等原窗口用完 | 点「等待登录」，激活后可取消。原窗关闭并暂存成功后自动接续。主窗无人等待时仍按原托盘行为处理。选择「退出应用」会停止整个实例 |
+| 立即接续 | 点「替换窗口」并确认。暂存完成后接过原草稿、当前计时和窗口角色，原窗转为等待。不会重放时间块开始命令，也不迁移麦克风、弹层或临时选区 |
+| 同时记录 | 点「进入新的登录」，先选档案再选可用身份。独立窗可记录、计时、查看成员。管理、同步控制、原件管理和全局快捷键仍由主窗承担。见[作者和去重](beta-member-access.md#桌面选择身份与多处使用) |
+
+**资料锁与权限**。每根一个 Host。[本机通道](../../src-tauri/src/beta_single_instance.rs)只接收打开登录窗的请求，收到成功确认后新进程退出，不转发命令行。若旧版持锁无法转交，关闭恢复页或在原实例正常退出后点「重新打开」。不要删除锁文件。`beta_retry_startup` 与 `beta_close_startup` 只供启动受阻的主窗使用。
+
+[窗口命令](../../src-tauri/src/beta_window_sessions/commands.rs)先核对注册窗口和来源。`beta_window_state` 返回本窗状态与可选会话，`beta_window_profiles` 和 `beta_window_identities` 提供选择项，`beta_window_action` 提交动作。业务写入另验活动绑定和档案授权。`beta-window-changed` 只唤醒重读。独立窗的[恢复流](../../crates/exomind-beta-host/src/local_intents.rs)按档案、身份和原始键隔离，不导入旧浏览器缓存或主窗草稿。主窗与浮窗保留原共享恢复流。同一系统账号下的 WebView 仍可共享浏览器偏好。
+
+**交接失败时**。`already_open` 表示同档身份正在使用，`already_waiting` 表示已有等待者。`window_changed` 后应重新选择，不能将旧请求指向新会话。原窗回到「当下」、处理未完成的录音和弹层，再重试。只接受原窗口对当次票据的确认。目标消失、暂存失败或 15 秒内未确认时保留原会话。切换档案或身份会取消旧目标的等待。每个实例上限 16 个工作或登录窗口，一次处理一笔交接。
+
+[Native 会话状态机](../../src-tauri/src/beta_window_sessions/tests.rs) · [选择与等待](../../tests/unit/beta/window-login.test.tsx) · [交接与编辑保护](../../tests/unit/beta/window-session.test.tsx)。实机需核对双侧署名、忙碌拒绝、关闭接回，再冷启核对草稿和时间块起始事实。
+
 ## 命令、草稿与失败
 
 Native 在执行 Core 变更前，先保存固定命令和未知结果状态；请求 ID 与 Native 票据固定命令/事件身份。Core 成功后只清理已提交草稿版本，较新的编辑保留。Core 事实库和私有草稿库不冒充一个跨库原子事务：若事实已提交而草稿确认失败，固定命令仍可按回执查证，不能换 ID 重发。

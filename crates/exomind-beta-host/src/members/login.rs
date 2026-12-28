@@ -81,6 +81,7 @@ impl BetaHost {
         profile: ProfileId,
         writer: &WriterContext,
         action: MemberAction,
+        allow_login: impl FnOnce(Uuid) -> bool,
     ) -> Result<MemberResult, HostError> {
         let mut pending = self
             .login_request
@@ -203,6 +204,9 @@ impl BetaHost {
                 )
                 .verify(&message, &decode(&reply.signature)?)
                 .map_err(|_| HostError::Unauthorized)?;
+                if !allow_login(challenge.subject) {
+                    return Err(HostError::Forbidden);
+                }
                 let active = pending.take().ok_or(HostError::Unauthorized)?;
                 let key = session_key(active.private, &reply.sender, &active.request)?;
                 let mut encrypted = vault::PrivateKey(decode(&reply.sealed)?);

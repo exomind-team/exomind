@@ -1,4 +1,5 @@
 import { Tooltip } from '@/components/ui/tooltip';
+import { independentClient, useWindowRelease, useWindowSession, windowAction } from './window-session';
 import { BetaTimelineItemRow } from './BetaTimelineItemRow';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MutableRefObject, type ReactNode } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
@@ -58,6 +59,7 @@ import { nativeBetaPeersClient, type BetaPeersClient } from './peers-client';
 import { getBetaPasteBlockSpacing, openBetaOverlayForProfile, setBetaDateDisplayMode, useBetaDateDisplayMode, useBetaThemePresentation, useBetaTimerStripClick, useBetaTimerStripPosition } from './preferences';
 import { mergeTimelineItems, refreshTimelineWindow } from './timeline-refresh';
 import { BetaProfileDialog } from './BetaProfileDialog';
+import { NativeIntentJournal, nativeIntentStorage } from './native-intent-journal';
 import { BetaProfileArchiveEntry } from './BetaProfileArchives';
 import { rememberLastBetaProfile, restoreLastBetaProfile } from './last-profile';
 import { BetaApiError } from './api-error';
@@ -136,13 +138,27 @@ export function BetaApp({ client: injected, sourceStore, intentJournal, intentPr
   useEffect(() => keepBetaEditableInViewport(), []);
   useBetaThemePresentation();
   const [native] = useState(() => isTauri());
+  const session = useWindowSession();
+  const [initialProfileId] = useState(() => session?.active.login?.profile);
+  const independent = session?.active.primary === false;
   const [nativePeers] = useState(() => native ? nativeBetaPeersClient() : null);
   const [nativeHandoffs] = useState(() => native ? nativeBetaDeadlineHandoffsClient() : null);
   const [nativeShareHandoffs] = useState(() => native ? nativeBetaShareHandoffsClient() : null);
   const peers = injectedPeers === undefined ? injected ? null : nativePeers : injectedPeers;
   const handoffs = injectedHandoffs === undefined ? injected ? null : nativeHandoffs : injectedHandoffs;
   const shareHandoffs = injectedShareHandoffs === undefined ? injected ? null : nativeShareHandoffs : injectedShareHandoffs;
-  const [client, setClient] = useState<BetaClient | null>(() => injected ?? (native ? nativeBetaClient() : null));
+  const binding = session?.active.binding;
+  const call = useMemo(() => binding ? <T,>(command: string, args?: Record<string, unknown>) =>
+    invoke<T>(command, { ...args, windowBinding: binding }) : undefined, [binding]);
+  const journal = useMemo(() => intentJournal ?? (call ? new NativeIntentJournal(call) : undefined), [call, intentJournal]);
+  const predecessor = !independent && call && !intentJournal ? nativeIntentStorage().predecessor : intentPredecessor;
+  const [client, setClient] = useState<BetaClient | null>(() => {
+    if (injected || !native) return injected ?? null;
+    const api = nativeBetaClient(call);
+    if (!independent) return api;
+    if (!session.active.login) throw new Error('本窗口尚未确认身份');
+    return independentClient(api, session.active.login);
+  });
   const [endpoint, setEndpoint] = useState(() => {
     try { return (JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? '{}') as { endpoint?: string }).endpoint ?? window.location.origin; }
     catch { return window.location.origin; }
@@ -161,7 +177,7 @@ export function BetaApp({ client: injected, sourceStore, intentJournal, intentPr
       setError(''); setClient(next);
     } catch (failure) { setError(errorMessage(failure)); }
   }
-  if (client) return <BetaFeedbackAdapters.Provider value={feedbackAdapters ?? {}}><ConnectedBeta key={native ? 'native' : undefined} endpoint={!native && !injected ? endpoint : undefined} client={client} peers={peers} handoffs={handoffs} shareHandoffs={shareHandoffs} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor}
+  if (client) return <BetaFeedbackAdapters.Provider value={feedbackAdapters ?? {}}><ConnectedBeta key={native ? 'native' : undefined} endpoint={!native && !injected ? endpoint : undefined} client={client} initialProfileId={initialProfileId} peers={independent ? null : peers} handoffs={independent ? null : handoffs} shareHandoffs={independent ? null : shareHandoffs} sourceStore={sourceStore} intentJournal={journal} intentPredecessor={predecessor}
     onDisconnect={!native && !injected ? () => { setClient(null); setToken(''); sessionStorage.removeItem(SESSION_KEY); } : undefined} /></BetaFeedbackAdapters.Provider>;
   return <PageShell title="外心" subtitle="Beta · 连接本机服务" contentClassName="overflow-y-auto">
     <form onSubmit={connect} className="mx-auto flex max-w-lg flex-col gap-4 px-5 py-8">
@@ -198,7 +214,10 @@ type BetaTimelinePageOwner = {client:BetaClient;profileId:string;query:string;ta
 type TagReturnView={client:BetaClient;profileId:string;query:string;search:string;tagSearch:string;tag:string;mode:BetaTimelineMode;from_ms:number|null;to_ms:number|null;page:BetaTimelinePage|null;top:number;followTail:boolean};
 type PreparingPreSend={profileId:string;revision:number;clipboardAttempt?:object};
 type QueuedClipboardPreSend={flight:object;profileId:string;revision:number};
-function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, sourceStore, intentJournal, intentPredecessor, endpoint }: { client: BetaClient; peers:BetaPeersClient|null; handoffs:BetaDeadlineHandoffsClient|null; shareHandoffs:BetaShareHandoffsClient|null; onDisconnect?: () => void; sourceStore?: FileSourceStore; intentJournal?: LocalIntentJournal; intentPredecessor?:IntentPredecessor; endpoint?: string }) {
+function ConnectedBeta({ client, initialProfileId, peers, handoffs, shareHandoffs, onDisconnect, sourceStore, intentJournal, intentPredecessor, endpoint }: { client: BetaClient; initialProfileId?: string; peers:BetaPeersClient|null; handoffs:BetaDeadlineHandoffsClient|null; shareHandoffs:BetaShareHandoffsClient|null; onDisconnect?: () => void; sourceStore?: FileSourceStore; intentJournal?: LocalIntentJournal; intentPredecessor?:IntentPredecessor; endpoint?: string }) {
+  const session = useWindowSession();
+  const independent = session?.active.primary === false;
+  const primary = session?.active.primary;
   const [status, setStatus] = useState<BetaStatus | null>(null);
   const [profiles, setProfiles] = useState<BetaProfile[]>([]);
   const [profileId, setProfileId] = useState('');
@@ -212,7 +231,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   const [section,setSection]=useState<BetaSection>('now');
   const [launch, setLaunch] = useState<ManagementLaunch>();
   const [managementDraftBusy, setManagementDraftBusy] = useState(true);
-  const management = useMemo(() => client.members ? {
+  const management = useMemo(() => client.members && !independent ? {
     open: () => setSection('manage'),
     openIdentity: () => {
       setLaunch(client.members?.manage ? { profile: profileId, tab: '署名' } : undefined);
@@ -220,7 +239,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     },
     openMember: (subject?: string) => { setLaunch({ profile: profileId, tab: '成员', subject }); setSection('manage'); },
     launch, consume: () => setLaunch(undefined), draftBusy: managementDraftBusy, setDraftBusy: setManagementDraftBusy,
-  } : null, [client.members, launch, profileId, managementDraftBusy]);
+  } : null, [client.members, launch, profileId, managementDraftBusy, independent]);
   const activityFailed = useSyncActivity(peers);
   const [inputFocusRequest, setInputFocusRequest] = useState(0);
   const workspace = useBetaWorkspacePresentation();
@@ -228,7 +247,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   const shareQueue=useBetaShareHandoffQueue(shareHandoffs,profileId,openIncomingShare);
   const pendingShareCount=countPendingBetaShareHandoffs(shareQueue.state.handoffs);
   useEffect(() => {
-    if (!isTauri() || /Android|iPhone|iPad/i.test(navigator.userAgent)) return;
+    if (independent || !isTauri() || /Android|iPhone|iPad/i.test(navigator.userAgent)) return;
     let active = true; let unlisten: (() => void) | undefined;
     const request = () => { if (active) { setSection('now'); setInputFocusRequest(value => value + 1); } };
     void listen<{quick_focus:boolean}>('beta-main-window-shortcut', event => {
@@ -264,6 +283,7 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
   const [profileDialog,setProfileDialog]=useState(false);
   const prepareSwitch=useMemo(()=>new ProfileSwitchGuardGate(),[]);
   const switchGuardReady=useSyncExternalStore(prepareSwitch.subscribe,prepareSwitch.snapshot,prepareSwitch.snapshot)!==null;
+  useWindowRelease(prepareSwitch, switching || creating || section !== 'now' || profileDialog);
   const switchFlight=useRef(false);
   const creation = useRef<{ name: string; id: string; client: BetaClient } | null>(null);
   const generation = useRef(0);
@@ -282,12 +302,16 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
         const hello = await client.status(); const list = await client.profiles();
         if (current !== generation.current) return;
         selectionScope.current={generation:current,deviceId:hello.device_id,profiles:list};
-        setStatus(hello); setProfiles(list); setProfileId(restoreLastBetaProfile(hello.device_id,list));
+        const selected = initialProfileId ?? restoreLastBetaProfile(hello.device_id, list);
+        if (selected && !list.some(p => p.profile_id === selected)) throw new Error('当前登录的档案不可用，未打开其他档案。');
+        if (primary && selected) await windowAction({ kind: 'announce', profile: selected });
+        if (current !== generation.current) return;
+        setStatus(hello); setProfiles(list); setProfileId(selected);
       } catch (failure) { if (current === generation.current) setError(errorMessage(failure)); }
       finally { if (current === generation.current) setLoading(false); }
     })();
     return () => { ++generation.current; };
-  }, [client, reload]);
+  }, [client, reload, initialProfileId, primary]);
   async function changeProfile(next:string,stillWanted:()=>boolean=()=>true){
     const scope=selectionScope.current;
     if(!scope||scope.generation!==generation.current||!scope.profiles.some(profile=>profile.profile_id===next)||!stillWanted())return false;
@@ -295,8 +319,23 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     if(switchFlight.current||!prepareSwitch.current)return false;
     const current=generation.current;const guard=prepareSwitch.current;
     switchFlight.current=true;setSwitching(true);setError('');
-    try{await guard();if(current!==generation.current||guard!==prepareSwitch.current||selectionScope.current!==scope||!scope.profiles.some(profile=>profile.profile_id===next)||!stillWanted())return false;setProfileId(next);rememberLastBetaProfile(scope.deviceId,next,scope.profiles);return true;}
-    catch(failure){if(current===generation.current&&guard===prepareSwitch.current)setError(`当前草稿尚未暂存，未切换档案；请保留窗口并重试：${errorMessage(failure)}`);return false;}
+    try {
+      await guard();
+      if (current !== generation.current || guard !== prepareSwitch.current || selectionScope.current !== scope || !stillWanted()) return false;
+      if (primary) await windowAction({ kind: 'announce', profile: next });
+      if (current !== generation.current || guard !== prepareSwitch.current || selectionScope.current !== scope) return false;
+      setProfileId(next);
+      rememberLastBetaProfile(scope.deviceId, next, scope.profiles);
+      return true;
+    }
+    catch (failure) {
+      if (current === generation.current && guard === prepareSwitch.current) {
+        const occupied = failure && typeof failure === 'object' && 'code' in failure && failure.code === 'already_open';
+        setError(occupied ? '该档案的默认身份正在另一窗口使用。请先在另一窗口退出登录，再切换档案。'
+          : `未切换档案，请保留窗口并重试：${errorMessage(failure)}`);
+      }
+      return false;
+    }
     finally{if(current===generation.current){switchFlight.current=false;setSwitching(false);}}
   }
   async function create(event: FormEvent) {
@@ -317,6 +356,8 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
       await guard();
       if(current!==generation.current||guard!==prepareSwitch.current||selectionScope.current!==scope)return;
       const nextProfiles=[...scope.profiles.filter(item=>item.profile_id!==result.profile_id),result];scope.profiles=nextProfiles;
+      if (primary) await windowAction({ kind: 'announce', profile: result.profile_id });
+      if (current !== generation.current || guard !== prepareSwitch.current) return;
       setProfiles(nextProfiles);
       rememberLastBetaProfile(scope.deviceId,result.profile_id,nextProfiles);
       setProfileId(result.profile_id); setName(''); creation.current = null;
@@ -422,19 +463,22 @@ function ConnectedBeta({ client, peers, handoffs, shareHandoffs, onDisconnect, s
     {loading && <p role="status" className="p-5 text-sm text-muted">正在连接…</p>}
     {error && <div role="alert" className="flex items-center gap-2 px-5 py-3 text-sm text-destructive">{error}
       {!status && <Button variant="outline" onClick={() => setReload(value => value + 1)}>重新连接</Button>}</div>}
-     {status && <DeviceWorkspace key={`${status.device_id}`} workspace={workspace} tools={workspaceTools} profileControl={profileControl} active={section==='now'} eventRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue.state} refreshShareHandoffs={shareQueue.refresh} deviceId={status.device_id} profileId={profileId} profiles={profiles} status={status} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor} onPersistenceBusy={setPersistenceBusy} prepareSwitch={prepareSwitch} deadlineLocation={deadlineLocation} onDeadlineLocated={(id,hint,attempt)=>{const waiter=locationWaiter.current;if(waiter?.id===id&&waiter.attempt===attempt)waiter.finish(undefined,hint);}} onConfigureSummary={()=>setSection('settings')} onOpenSettings={()=>setSection('settings')} onOpenProfileDialog={()=>setProfileDialog(true)} onOpenSync={()=>setSection('sync')} onReturnToProfile={target=>{void changeProfile(target);}} />}
+     {status && <DeviceWorkspace key={`${status.device_id}`} workspace={workspace} tools={independent ? null : workspaceTools} profileControl={independent ? null : profileControl} active={section==='now'} eventRevision={eventRevision} client={client} shareHandoffs={shareHandoffs} shareQueue={shareQueue.state} refreshShareHandoffs={shareQueue.refresh} deviceId={status.device_id} profileId={profileId} profiles={profiles} status={status} sourceStore={sourceStore} intentJournal={intentJournal} intentPredecessor={intentPredecessor} onPersistenceBusy={setPersistenceBusy} prepareSwitch={prepareSwitch} deadlineLocation={deadlineLocation} onDeadlineLocated={(id,hint,attempt)=>{const waiter=locationWaiter.current;if(waiter?.id===id&&waiter.attempt===attempt)waiter.finish(undefined,hint);}} onConfigureSummary={()=>setSection('settings')} onOpenSettings={()=>setSection('settings')} onOpenProfileDialog={()=>setProfileDialog(true)} onOpenSync={()=>setSection('sync')} onReturnToProfile={target=>{void changeProfile(target);}} />}
   </PageShell></DeviceNameSource.Provider>}/>
   </ForegroundReminderProvider></ManagementNavigation.Provider><BetaProfileDialog open={profileDialog} onOpenChange={setProfileDialog} profiles={profiles} profileId={profileId} loading={loading} disabled={persistenceBusy||switching||!switchGuardReady} creating={creating} name={name} onNameChange={setName} onCreate={create} onSelect={changeProfile} error={error} archiveActions={<BetaProfileArchiveEntry client={client.profileArchives} profileId={profileId} profileName={profileName} onProfilesChanged={refreshArchiveProfiles} />}/></>;
 }
 
 function DeviceWorkspace({ workspace, tools, profileControl, client, deviceId, profileId, profiles, status, sourceStore, intentJournal, intentPredecessor, onPersistenceBusy, prepareSwitch, active, eventRevision, deadlineLocation, onDeadlineLocated,onConfigureSummary,onOpenSync,onOpenSettings,onOpenProfileDialog,onReturnToProfile,shareHandoffs,shareQueue,refreshShareHandoffs }: { workspace: BetaWorkspacePresentation; tools?: ReactNode; profileControl?: ReactNode; client: BetaClient; deviceId: string; profileId: string; profiles:BetaProfile[]; status:BetaStatus; sourceStore?: FileSourceStore; intentJournal?:LocalIntentJournal; intentPredecessor?:IntentPredecessor; onPersistenceBusy:(busy:boolean)=>void; prepareSwitch:ProfileSwitchGuardGate; active:boolean;eventRevision:number;deadlineLocation:DeadlineLocation|null;onDeadlineLocated:(id:string,hint:string,attempt:number)=>void;onConfigureSummary:()=>void;onOpenSync:()=>void;onOpenSettings:()=>void;onOpenProfileDialog:()=>void;onReturnToProfile:(profileId:string)=>void;shareHandoffs:BetaShareHandoffsClient|null;shareQueue:BetaShareHandoffQueueSnapshot;refreshShareHandoffs:()=>Promise<void> }) {
+  const session = useWindowSession();
+  const independent = session?.active.primary === false;
+  const scope = independent ? ':' + profileId + ':' + session.active.login?.subject : '';
   const summaryOwner=useRef<SummaryTasksController|null>(null);
   const profileNames=useMemo(()=>new Map([...betaProfileLabels(profiles)].map(([profileId,label])=>[profileId,label.text])),[profiles]);
   const profileNameFor=useCallback((id:string)=>profileNames.get(id)??id,[profileNames]);
   const profileName=profileNameFor(profileId);
   type Owners={capture:BetaDraftController;focus:BetaTimeblockController|null;profileId:string};
   const [owners, setOwners] = useState<Owners | null>(null);
-  useForegroundReminders(owners?.profileId === profileId ? owners.focus : null, profileId, deviceId);
+  useForegroundReminders(!independent && owners?.profileId === profileId ? owners.focus : null, profileId, deviceId);
   const [correctionOwner, setCorrectionOwner] = useState<BetaRecordCorrectionOwner | null>(null);
   const [correctionOwnerError, setCorrectionOwnerError] = useState('');
   const [audioRecorder] = useState(() => new BetaAudioRecordingController());
@@ -492,15 +536,19 @@ function DeviceWorkspace({ workspace, tools, profileControl, client, deviceId, p
         // another window is still rejected with ifAvailable, never queued for.
         if (previous) await previous.catch(() => {});
         if (cancelled) return;
-        await locks.request(`exomind-beta-drafts:${deviceId}`, { ifAvailable: true }, async lock => {
+        const lockName = `exomind-beta-drafts:${deviceId}${scope}`;
+        // On transfer the previous WebView still drains its own lock callback.
+        const policy: LockOptions = session ? { signal: AbortSignal.timeout(5000) } : { ifAvailable: true };
+        await locks.request(lockName, policy, async lock => {
           if (cancelled) return;
           if (!lock) { setError('另一窗口正在编辑此设备的草稿，请先关闭该窗口，再重试草稿锁');onPersistenceBusy(false); return; }
           try {
-            capture=await BetaDraftController.open(client,deviceId,{journal:intentJournal,predecessor:intentPredecessor,allowLegacyImport,sources:sourceStore});
+            const legacy = independent ? { getItem: () => null } : undefined;
+            capture=await BetaDraftController.open(client,deviceId,{journal:intentJournal,predecessor:intentPredecessor,allowLegacyImport,legacy,sources:sourceStore});
             if(cancelled)return;
-            if(profileId&&client.timeblocks)focus=await BetaTimeblockController.open(client,deviceId,profileId,{journal:intentJournal,predecessor:intentPredecessor,allowLegacyImport});
+            if(profileId&&client.timeblocks)focus=await BetaTimeblockController.open(client,deviceId,profileId,{journal:intentJournal,predecessor:intentPredecessor,allowLegacyImport,legacy});
             if(cancelled)return;
-            if(focus&&isTauri()&&!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)){
+            if(!independent&&focus&&isTauri()&&!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)){
               unsubscribers.push(observeBetaTimeblockEnd(focus, cue=>{
                 void playBetaTimeblockEndSound().catch(()=>{
                   if(!cancelled)toast({title:'时间块结束提示音未能播放',description:`“${cue.name}”已结束；检查本机声音输出或应用提示音设置。`,variant:'destructive'});
@@ -535,7 +583,7 @@ function DeviceWorkspace({ workspace, tools, profileControl, client, deviceId, p
     }
     else {setError('当前浏览器不支持安全的草稿窗口锁，请使用支持 Web Locks 的浏览器');onPersistenceBusy(false);}
     return () => { cancelled = true;releaseSwitchGuard?.();capture?.dispose();focus?.dispose();summaryOwner.current?.dispose();release?.();setOwners(null); };
-  }, [client, deviceId, profileId, lockAttempt, sourceStore, intentJournal, intentPredecessor, allowLegacyImport, onPersistenceBusy, prepareSwitch]);
+  }, [client, deviceId, profileId, lockAttempt, sourceStore, intentJournal, intentPredecessor, allowLegacyImport, onPersistenceBusy, prepareSwitch, scope, independent]);
   if (error) return <div className="space-y-3 p-5">
     <p role="alert" className="text-sm text-destructive">{error}</p>
     {recoveryRequired&&<div className="space-y-2"><p className="text-xs text-secondary">旧缓存可能缺少最近输入或原件源，恢复不代表完整找回新稿。原缓存会保留；缺少的原文件需要重新选择。</p><Button variant="outline" onClick={()=>{setLegacyConsent({client,deviceId,profileId});setError('');setLockAttempt(value=>value+1);}}>恢复旧缓存（保留原缓存）</Button></div>}
@@ -616,6 +664,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     : undefined;
   const deferredRefresh = useRef(false);
   const inputSendMode = useBetaInputSendMode();
+  const session = useWindowSession();
+  const independent = session?.active.primary === false;
   const desktopShell = useDesktopNavigation();
   const [page, setPage] = useState<BetaTimelinePage | null>(null);
   const deviceAliases = useWorkspaceDeviceAliases(deviceId, status.runtime_id ?? '', profileId, recordsActive, page?.highwater);
@@ -1164,6 +1214,20 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
   const currentCommitted = draft?.text === '' && drafts.confirmed.some(item => item.receipt.profile_id === profileId && item.draft_revision + 1 === draft.revision);
   const hasDraftContent = !!draft?.text.trim() || !!draft?.files?.length || !!draft?.tags?.length;
   const identitySwitchBlocked = hasDraftContent || busy || !!pending.length || !!preparingPreSendCurrent || dictating || clipboardBusy;
+  const editing = session?.editing;
+  useLayoutEffect(() => {
+    if (!editing) return;
+    const update = () => {
+      const phase = audioRecorder.snapshot().phase;
+      editing.current = !!(dictating || clipboardBusy || preparingPreSendCurrent || pending.some(p => p.state === 'pending')
+        || attachmentsBusy || (phase !== 'idle' && phase !== 'failed') || nowDrawer || memberPanel !== null
+        || quickStart || correctionTarget || reviewsOpen || annotation || handoffEntry || rangeExportViewActive);
+    };
+    update();
+    const unsubscribe = audioRecorder.subscribe(update);
+    return () => { unsubscribe(); editing.current = false; };
+  }, [editing, audioRecorder, dictating, clipboardBusy, preparingPreSendCurrent, pending, attachmentsBusy, nowDrawer,
+    memberPanel, quickStart, correctionTarget, reviewsOpen, annotation, handoffEntry, rangeExportViewActive]);
   const setDraftBusy = navigation?.setDraftBusy;
   useLayoutEffect(() => {
     setDraftBusy?.(identitySwitchBlocked);
@@ -1254,7 +1318,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
 
   const mountDroppedFiles=useCallback(async(files:AttachmentSelection[])=>{if(!client.originals)throw new Error('当前服务尚不支持附件原件');await controller.addFiles(profileId,files);},[client,controller,profileId]);
   const dropError=useCallback((failure:unknown)=>{if(alive.current)setError(errorMessage(failure));},[]);
-  const nativeDropOver=useNativeAttachmentDrop({root:dropRoot,active:workspaceActive,onFiles:mountDroppedFiles,onError:dropError});
+  const nativeDropOver=useNativeAttachmentDrop({root:dropRoot,active:workspaceActive&&!independent,onFiles:mountDroppedFiles,onError:dropError});
   async function chooseFiles(target:string|null=null){
     reselectTarget.current=target;
     if(isTauri()&&!/Android|iPhone|iPad/i.test(navigator.userAgent)){
@@ -1271,8 +1335,9 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       author={item.kind === 'capture' ? membership.author(item.record) : undefined}
       delivery={item.kind === 'capture' ? delivery.button(item.record) : undefined}
       authenticated={membership.verified.has(item.record.event_id)}
-      onMember={client.members ? subject => navigation?.openMember(subject) : undefined}
-      onOpenIdentity={client.members ? subject => navigation?.openMember(subject) : undefined}
+      viewerSubject={session?.active.login?.subject ?? membership.directory?.subject ?? undefined}
+      onMember={client.members ? subject => navigation ? navigation.openMember(subject) : showMember(subject) : undefined}
+      onOpenIdentity={client.members ? subject => navigation ? navigation.openMember(subject) : showMember(subject) : undefined}
       distinguishMembers={distinguishMembers}
       deviceLabel={deviceNames.label} onOpenReference={openMessageReference} rangeExport={rangeExportActions}
       exportMode={timelineMode === 'select-export'}
@@ -1312,8 +1377,8 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     <BetaNowHeader profileName={profileName} now={now}
       onMembers={client.members ? () => showMember('', '提到我') : undefined}
       onOpenRecords={()=>openDrawer('records')} onOpenSearch={openSearch} onOpenTimer={openTimer}
-      onProfile={onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}
-      showDestinations={!desktopShell}/>
+      onProfile={independent ? undefined : onOpenProfileDialog} onSync={onOpenSync} onSettings={onOpenSettings}
+      showDestinations={!desktopShell && !independent}/>
     {timerExpanded && focus && <BetaNowTimerDock controller={focus} onCollapse={()=>setTimerExpanded(false)}
       onRequestFeedback={blockId=>{
         // The feedback form opens on the card itself. Routing through the
@@ -1335,7 +1400,10 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
     </div>}
     <div ref={scroll} className="beta-now-scroll" aria-label="记录历史" aria-busy={loading}
       onScroll={event=>{if(!recordsActive)return;const element=event.currentTarget;readingTop.current=element.scrollTop;followTail.current=element.scrollHeight-element.clientHeight-element.scrollTop<64;}}>
-      <MainOverlayBridge profileId={profileId} onCommitted={()=>setRevision(value=>value+1)}/>
+      <MainOverlayBridge profileId={profileId} observeOnly={independent} onCommitted={() => {
+        setRevision(value => value + 1);
+        void focus?.refresh();
+      }}/>
       {messageLocation?.state.kind==='profile-mismatch'&&messageLocationBoundary}
       {historyError && <div className="flex flex-wrap items-center gap-2 px-2 py-2 text-sm">
         <p role="alert" className="min-w-0 break-words text-destructive">{historyError}</p>
@@ -1399,7 +1467,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
                   <Button variant="outline" type="submit">搜索</Button>
                 </form>
                 <Button size="sm" variant="ghost" onClick={()=>setRevision(value=>value+1)}>刷新记录</Button>
-                <Button size="sm" variant="ghost" onClick={()=>{setReviewTarget(null);setReviewsOpen(true);}}>回顾</Button>
+                {!independent && <Button size="sm" variant="ghost" onClick={()=>{setReviewTarget(null);setReviewsOpen(true);}}>回顾</Button>}
                 {(query||tagFilter)&&<Button size="sm" variant="ghost" onClick={clearAllFilters}>清除筛选</Button>}
                 <FieldSelect label="日期显示" value={mode} onValueChange={next => {
                   const value = next as EventDateDisplayMode;
@@ -1442,7 +1510,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
           <section hidden={nowDrawer!=='timer'} aria-label="时间块面板">
             {focus
               ? <BetaFocusTimer controller={focus} client={client} profileId={profileId} visible={visible} shortcutActive
-                onCommitted={()=>setRevision(value=>value+1)} onOpenSync={onOpenSync}
+                onCommitted={()=>setRevision(value=>value+1)} onOpenSync={independent ? undefined : onOpenSync}
                 handoffTarget={visible && nowDrawer==='timer' && deadlineLocation?.profileId===profileId?deadlineLocation:undefined}
                 onHandoffReady={(id,hint,attempt)=>{
                   const region=dropRoot.current?.querySelector<HTMLElement>('section[aria-label="时间块"]');
@@ -1515,6 +1583,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       } catch { setError('草稿暂存失败，输入未确认。请保留窗口并重试。'); return false; } }}
       onPaste={event => {
         const files = clipboardImageFiles(event.clipboardData);
+        if (independent) return;
         if (!files.length) {if(isTauri()){event.preventDefault();captureEditorSelection();void pasteClipboard(readBetaClipboard);}return;}
         event.preventDefault();
         if (clipboardFlight.current) { setError('正在读取剪贴板，请稍候再试'); return; }
@@ -1549,7 +1618,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       onImages={client.originals ? images => { void controller.addFiles(profileId, images).catch(dropError); } : undefined}
       dictating={dictating}
       audioController={audioRecorder}
-      onStartAudio={() => {
+      onStartAudio={!client.originals ? undefined : () => {
         const phase = audioRecorder.snapshot().phase;
         if (phase === 'recording') { void audioRecorder.stop().catch(failure => setError(errorMessage(failure))); return; }
         if (phase === 'idle' || phase === 'failed') {
@@ -1562,7 +1631,7 @@ function ProfileWorkspace({ workspace, tools, profileControl, client, shareHando
       beforeControls={<>
       {trigger && visible && !dictating && <BetaReferencePicker profile={profileId} device={deviceId} client={client}
         directory={membership.directory} editor={editorRef.current?.element ?? null} error={membership.error}
-        trigger={trigger} onDismiss={() => setTrigger(null)} onManage={() => navigation?.openMember(membership.directory?.subject ?? undefined)}
+        trigger={trigger} onDismiss={() => setTrigger(null)} onManage={() => navigation ? navigation.openMember(membership.directory?.subject ?? undefined) : showMember()}
         onPick={(ref, label) => {
           const editor = editorRef.current;
           const end = trigger.start + trigger.query.length + 1;

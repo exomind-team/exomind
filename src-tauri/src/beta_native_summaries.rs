@@ -14,11 +14,11 @@ pub(super) async fn beta_timeline_event(
     profile_id: ProfileId,
     event_id: EventId,
 ) -> Result<Option<exomind_core::TimelineItem>, Failure> {
-    trusted_window(&window, state.inner())?;
+    let access = super::windows_book::workspace(&window, state.inner())?;
     work(state.inner(), move |state| {
         state
             .host
-            .timeline_event(&state.human(profile_id)?, profile_id, event_id)
+            .timeline_event(&state.human_for(&access, profile_id)?, profile_id, event_id)
     })
     .await
 }

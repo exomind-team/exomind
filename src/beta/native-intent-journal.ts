@@ -34,7 +34,14 @@ export class NativeIntentJournal implements LocalIntentJournal {
     this.listening??=listen<{keys:string[]}>('beta-native-intent-changed',event=>{
       if(Array.isArray(event.payload?.keys))for(const key of event.payload.keys)if(typeof key==='string')this.watchers.get(key)?.forEach(watcher=>watcher());
     });void this.listening.catch(()=>{});
-    return()=>{watchers!.delete(changed);if(!watchers!.size)this.watchers.delete(key);};
+    return()=>{
+      watchers!.delete(changed);
+      if(!watchers!.size)this.watchers.delete(key);
+      if(!this.watchers.size&&this.listening){
+        void this.listening.then(stop=>stop()).catch(()=>{});
+        this.listening=undefined;
+      }
+    };
   }
 }
 let primary:NativeIntentJournal|undefined;

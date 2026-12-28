@@ -8,6 +8,21 @@ beforeEach(()=>{localStorage.clear();native.invoke.mockClear();native.unlisten.m
 afterEach(()=>vi.restoreAllMocks());
 
 describe('B12-07: Main is an application client, never the overlay state owner',()=>{
+  it('independent windows catch up after subscribing and only observe their own profile', async () => {
+    const { listen } = await import('@tauri-apps/api/event');
+    const refresh = vi.fn();
+    const view = render(<MainOverlayBridge observeOnly profileId="P" onCommitted={refresh}/>);
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    const [event, notify] = vi.mocked(listen).mock.calls.at(-1)!;
+    expect(event).toBe('beta-workspace-committed');
+    notify({ event, id: 1, payload: { profile_id: 'Q' } });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    notify({ event, id: 2, payload: { profile_id: 'P' } });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(native.invoke).not.toHaveBeenCalled();
+    view.unmount();
+    expect(native.unlisten).toHaveBeenCalledOnce();
+  });
   it('changing Main profile or unmounting cannot retarget, publish, execute for, or revoke the overlay',async()=>{
     const view=render(<MainOverlayBridge profileId="P" onCommitted={()=>{}}/>);
     await waitFor(()=>expect(native.invoke).toHaveBeenCalledWith('beta_workspace_preferences',expect.any(Object)));

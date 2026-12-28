@@ -7,6 +7,7 @@ import { useIsDesktop } from '@/ui/app/hooks/useIsDesktop';
 import { observeBetaCompactEditing } from './compact-editing';
 import { useBetaDesktopAdaptiveEnabled } from './preferences';
 import { betaBrandLabel } from './app-identity';
+import { useWindowSession } from './window-session';
 
 export type BetaSection = 'now' | 'sync' | 'manage' | 'settings';
 
@@ -53,6 +54,7 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
   settings: ReactNode;
   management?: ReactNode;
 }) {
+  const independent = useWindowSession()?.active.primary === false;
   const wide = useIsDesktop(1024);
   const desktop = useBetaDesktopAdaptiveEnabled() && wide;
   const [compactEditing, setCompactEditing] = useState(false);
@@ -87,6 +89,7 @@ export function BetaAppShell({ section, onSectionChange, profileName, onProfileC
     if (active instanceof HTMLElement && active.closest('[data-beta-view]')) active.blur();
     onSectionChange(next);
   };
+  if (independent) return <section data-beta-view="now" className="h-full min-h-0 overflow-hidden">{now}</section>;
   const content = <>
     {preferenceError && <p role="alert" className="px-5 py-2 text-xs text-destructive">{preferenceError}</p>}
     {/* Navigation changes visibility, not the sole draft writer's lifecycle. */}
