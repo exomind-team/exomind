@@ -20,6 +20,25 @@ test('plays the configured advance alert and then the countdown end sound', asyn
   await page.clock.runFor(10_000);
   await expect(page.locator('html')).toHaveAttribute('data-played', /space-center-alert.*timer-end-dang/);
   expect((await page.locator('html').getAttribute('data-played'))?.match(/space-center-alert/g)).toHaveLength(1);
+  await page.getByRole('button', { name: '关闭前台提醒' }).click();
+  await page.getByTestId('desktop-sidebar-item-settings').click();
+  const history = page.getByRole('region', { name: '本机提醒记录' });
+  await history.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  const entry = history.getByRole('listitem');
+  await expect(entry).toHaveCount(1);
+  await expect(entry).toContainText('demo-advance');
+  await expect(entry).toContainText('横幅已呈现');
+  await expect(entry).toContainText('播放器已起播');
+  await expect(entry).toContainText('已关闭');
+  const trace = page.getByRole('region', { name: '提醒调试日志' });
+  await expect(trace.getByRole('switch', { name: '记录提醒调试日志' })).toBeChecked();
+  await trace.locator('summary').click();
+  await expect(trace.getByText(/跨过提前阈值/).first()).toBeVisible();
+  await page.setViewportSize({ width: 350, height: 740 });
+  await expect(entry).toBeVisible();
+  await expect(trace.locator('details')).toHaveAttribute('open', '');
+  for (const section of [history, trace]) expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test('a soft deadline stays active until the user ends it in place', async ({ page }) => {

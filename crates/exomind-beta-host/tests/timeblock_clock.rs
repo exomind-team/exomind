@@ -152,6 +152,76 @@ fn native_without_http_has_one_idempotent_scheduler_and_revoked_human_intent_sur
 }
 
 #[test]
+fn reopened_countdown_can_cross_an_advance_threshold_while_the_previous_epoch_flag_stays_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("host");
+    let clock = Arc::new(ManualClock::new());
+    let host = BetaHost::open_with_clock(&root, clock.clone()).unwrap();
+    let owner = host.owner_session().unwrap();
+    let p = ProfileId::new();
+    host.provision_profile(&owner, p, "recovered countdown")
+        .unwrap();
+    let human = host.native_human_session(&owner, p).unwrap();
+    let block_id = TimeblockId::new();
+    host.apply_timeblock(
+        &human,
+        &TimeblockCommand {
+            command_id: CommandId::new(),
+            event_id: EventId::new(),
+            profile_id: p,
+            expected_revision: host.timeblock_snapshot(&human, p).unwrap().revision,
+            action: TimeblockAction::Start {
+                block_id,
+                name: "synthetic".into(),
+                note: String::new(),
+                timer: TimerSpec::CountDown {
+                    duration_ms: 360_000,
+                    end_mode: CountdownEndMode::Soft,
+                },
+            },
+        },
+    )
+    .unwrap();
+    let deadline = host
+        .timeblock_snapshot(&human, p)
+        .unwrap()
+        .active
+        .unwrap()
+        .deadline
+        .unwrap()
+        .deadline_id;
+    host.stop().unwrap();
+    drop(host);
+    clock.set(32, 59_000, 0);
+    let host = Arc::new(BetaHost::open_with_clock(&root, clock.clone()).unwrap());
+    let human = host
+        .native_human_session(&host.owner_session().unwrap(), p)
+        .unwrap();
+    host.start_services().unwrap();
+    for ms in [0, 1000, 2000, 3000, 32000] {
+        clock.set(32, 59_000 + ms, ms as u64);
+        let snapshot = host.timeblock_snapshot(&human, p).unwrap();
+        assert!(snapshot.clock.epoch_changed);
+        assert!(!snapshot.clock.wall_clock_moved_back);
+        let block = snapshot.active.unwrap();
+        assert_eq!(block.block_id, block_id);
+        assert_eq!(block.phase, TimeblockPhase::Running);
+        let due = block.deadline.unwrap();
+        assert!(due.eligible);
+        assert_eq!(due.deadline_id, deadline);
+        assert_eq!(due.remaining_ms, (302_000 - ms) as u64);
+    }
+    assert_eq!(
+        host.timeblock_nodes(&human, p, &EventQuery::default())
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    host.stop().unwrap();
+}
+
+#[test]
 fn delayed_clock_sample_cannot_append_or_restart_services_after_request_stop() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("host");

@@ -67,7 +67,7 @@ test('menu, shortcut recorder and open select own their keys before the timer', 
   await page.keyboard.press(end);
   await expect(page.getByText('这个组合键已分配给其他操作')).toBeVisible();
   await page.keyboard.press('Escape');
-  await page.locator('summary').filter({ hasText: '新块默认值与本机声音' }).click();
+  await page.locator('summary').filter({ hasText: '新规则与试跑默认值' }).click();
   await page.getByRole('combobox', { name: '新规则默认启用' }).click();
   const popup = page.locator('[role="listbox"][data-state="open"]');
   await expect(popup).toBeVisible();

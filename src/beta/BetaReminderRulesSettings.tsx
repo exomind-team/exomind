@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, ChevronDown, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { Bell, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FieldSelect } from '@/components/ui/field-select';
 import { Input } from '@/components/ui/input';
@@ -11,6 +11,7 @@ import {
   type IdleReminderRule, type ReminderPresetId, type ReminderRule, type ReminderSound, type TrialInput, type WeeklyReminderRule,
 } from './reminder-rules';
 import { useReminderReport } from './foreground-reminders';
+import { ReminderResults } from './ReminderResults';
 
 type ViewMode = 'list' | 'timeline' | 'group';
 const DEFAULTS_KEY = 'exomind:timerReminderDefaults:v1';
@@ -165,6 +166,7 @@ export function BetaReminderRulesSettings({ profileId, deviceId, profileName, an
       {androidPermission && <p>安卓通知权限：{androidPermission}。前台横幅不请求系统通知；到点通知请在「安卓系统提醒」刷新资格。</p>}
     </div>
 
+    {live && <ReminderResults report={live}/>}
     <div className="flex flex-wrap items-center gap-1">
       {([['list', '列表 + 预览'], ['timeline', '时间轴'], ['group', '按事件分组']] as const).map(([value, label]) =>
         <Button key={value} size="sm" variant={view === value ? 'secondary' : 'ghost'} aria-pressed={view === value} onClick={() => setView(value)}>{label}</Button>)}
@@ -175,7 +177,7 @@ export function BetaReminderRulesSettings({ profileId, deviceId, profileName, an
     </div>
 
     <details className="rounded-xl border border-border-page px-3 py-2">
-      <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium"><ChevronDown size={14} aria-hidden="true"/>新块默认值与本机声音</summary>
+      <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium">新规则与试跑默认值</summary>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         <label className="text-xs text-secondary">默认结束模式
           <FieldSelect label="默认结束模式" value={defaults.mode} onValueChange={value => saveDefaults({ mode: value === 'hard' ? 'hard' : 'soft' })} options={[{ value: 'soft', label: 'soft · 到点继续' }, { value: 'hard', label: 'hard · 到点结束' }]} className="mt-1 w-full"/>
@@ -202,7 +204,7 @@ export function BetaReminderRulesSettings({ profileId, deviceId, profileName, an
           <Input type="number" min={0} max={86400} value={defaults.minIdleSeconds} onChange={event => saveDefaults({ minIdleSeconds: Math.min(86400, Math.max(0, Number(event.target.value) || 0)) })}/>
         </label>
       </div>
-      <p className="mt-2 text-xs text-muted">默认模式与时长用于新建试跑样例；跟随偏好的规则读取本机计时提示音。</p>
+      <p className="mt-2 text-xs text-muted">默认模式用于新建规则和试跑，时长只用于试跑。这里不改变当前倒计时的结束模式。跟随偏好的规则读取本机计时提示音。</p>
     </details>
 
     {editing && <RuleEditor rule={editing} isNew={editingNew} defaults={defaults} onChange={setEditing} onCancel={() => setEditing(null)} onSave={() => save(editingNew ? [...rules, editing] : rules.map(rule => rule.id === editing.id ? editing : rule), editingNew ? '已新增规则' : '已保存')}
@@ -212,7 +214,7 @@ export function BetaReminderRulesSettings({ profileId, deviceId, profileName, an
     {notice && <p role="status" className="text-xs text-muted">{notice}</p>}
     {error && !editing && <p role="alert" className="text-xs text-destructive">{error}</p>}
 
-    {view === 'list' && <div className="space-y-2">{filtered.map(rule => <RuleRow key={rule.id} rule={rule} next={live?.next[rule.id]} deletePending={deleteId === rule.id}
+    {view === 'list' && <div className="space-y-2">{filtered.map(rule => <RuleRow key={rule.id} rule={rule} next={live?.next[rule.id]} reason={live?.reasons[rule.id]} deletePending={deleteId === rule.id}
       onToggle={() => update(rule.id, value => ({ ...value, enabled: !value.enabled }))}
       onEdit={() => { setEditing(cloneRule(rule)); setEditingNew(false); setError(''); }}
       onReset={BUILTIN_RULE_IDS.has(rule.id) ? () => reset(rule.id) : undefined}
@@ -254,7 +256,7 @@ export function BetaReminderRulesSettings({ profileId, deviceId, profileName, an
   </section>;
 }
 
-function RuleRow({ rule, next, deletePending, onToggle, onEdit, onReset, onDelete, onConfirmDelete, onCancelDelete }: { rule: ReminderRule; next?: string; deletePending: boolean; onToggle: () => void; onEdit: () => void; onReset?: () => void; onDelete?: () => void; onConfirmDelete: () => void; onCancelDelete: () => void }) {
+function RuleRow({ rule, next, reason, deletePending, onToggle, onEdit, onReset, onDelete, onConfirmDelete, onCancelDelete }: { rule: ReminderRule; next?: string; reason?: string; deletePending: boolean; onToggle: () => void; onEdit: () => void; onReset?: () => void; onDelete?: () => void; onConfirmDelete: () => void; onCancelDelete: () => void }) {
   return <article className="rounded-xl border border-border-page bg-card px-3 py-2">
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" role="switch" aria-label={`${rule.enabled ? '停用' : '启用'} ${rule.id}`} aria-checked={rule.enabled} onClick={onToggle} className={`h-5 w-9 rounded-full p-0.5 transition-colors ${rule.enabled ? 'bg-brand-accent' : 'bg-muted/40'}`}><span className={`block h-4 w-4 rounded-full bg-white transition-transform ${rule.enabled ? 'translate-x-4' : ''}`}/></button>
@@ -269,7 +271,7 @@ function RuleRow({ rule, next, deletePending, onToggle, onEdit, onReset, onDelet
     </div>
     <p className="mt-1 text-xs text-secondary">{describeTrigger(rule)} · {describeConditions(rule)} · {describeSound(rule)}</p>
     <p className="text-xs text-muted">{!rule.enabled || rule.action.kind === 'none' ? '规则已停用'
-      : next ? `前台 · ${next}` : isWeeklyRule(rule) || (isDeadlineRule(rule) && rule.trigger.offsetSeconds < 0)
+      : next ? `前台 · ${next}` : reason ? reason : isWeeklyRule(rule) || (isDeadlineRule(rule) && rule.trigger.offsetSeconds < 0)
         ? '等待符合条件的前台时刻' : '仅试跑 · 未接入自定义调度'}</p>
   </article>;
 }

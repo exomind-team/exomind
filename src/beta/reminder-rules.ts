@@ -225,7 +225,7 @@ export function runReminderTrial(rules: ReminderRule[], input: TrialInput): Tria
       if (fire < start) return skip('触发早于示例开始');
       if (idleHistory === 'active') return skip('当天已有活动块，空闲检查跳过');
       if (idleHistory === 'unknown') return { id: rule.id, title, fireAt: clockText(fire), fireAtMinutes: fire, status: 'check', reason: '活动历史未知，暂缓提醒' };
-      return { id: rule.id, title, fireAt: clockText(fire), fireAtMinutes: fire, status: fire <= now ? 'fire' : 'wait', reason: fire <= now ? '空闲条件成立，会登记普通通知' : '尚未到检查时刻' };
+      return { id: rule.id, title, fireAt: clockText(fire), fireAtMinutes: fire, status: fire <= now ? 'fire' : 'wait', reason: fire <= now ? '试算符合空闲条件，不登记通知' : '尚未到检查时刻' };
     }
     if (input.mode === 'count_up') return skip('CountUp 没有截止');
     if (rule.conditions.blockMode !== 'any' && rule.conditions.blockMode !== input.mode) return skip(`模式不匹配（规则 ${rule.conditions.blockMode}）`);
@@ -236,7 +236,7 @@ export function runReminderTrial(rules: ReminderRule[], input: TrialInput): Tria
     return {
       id: rule.id, title, fireAt: clockText(fire), fireAtMinutes: fire,
       status: fire <= now ? 'fire' : 'wait',
-      reason: fire <= now ? `会登记普通通知（${input.mode === 'soft' ? 'soft 到点后继续' : 'hard 原路径结束'}）` : '尚未到触发时刻',
+      reason: fire <= now ? (rule.trigger.offsetSeconds < 0 ? '试算符合提前条件，实际触发还需前台连续确认' : '仅试算，不登记自定义通知') : '尚未到触发时刻',
     };
   });
 
